@@ -19,6 +19,9 @@ internal static class Program
                 System.Runtime.InteropServices.Architecture.X64)
                 throw new PlatformNotSupportedException("This experiment is for Windows x64");
             if (args.Length == 0) return SmokeTest();
+            if (args is ["check-fixture", var node, var git]) return CheckFixture.Run(node, git);
+            if (args is ["launch-check", var checkSid, var runMode] && runMode is "pass" or "fail" or "timeout" or "cancel")
+                return checked((int)WindowsIsolation.RunFixtureCheck(new SecurityIdentifier(checkSid), runMode));
             if (args is ["probe", var mode, var port, var address] && int.TryParse(port, out int portNumber))
                 return ProbePayload.Run(mode, portNumber, IPEndPoint.Parse(address));
             if (args is ["launch", var sid, var launchMode, var launchPort, var launchAddress] &&
@@ -102,7 +105,7 @@ internal static class Program
         return 0;
     }
 
-    private static void RemoveFixture(DirectoryInfo root)
+    internal static void RemoveFixture(DirectoryInfo root)
     {
         string parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
         string relative = Path.GetRelativePath(parent, root.FullName);
@@ -111,7 +114,7 @@ internal static class Program
         root.Delete(recursive: true);
     }
 
-    private static string StageFixture(DirectoryInfo root, SecurityIdentifier sid)
+    internal static string StageFixture(DirectoryInfo root, SecurityIdentifier sid)
     {
         string publish = AppContext.BaseDirectory;
         Assert(File.Exists(Path.Combine(publish, "coreclr.dll")), "publish this experiment self-contained before running");
@@ -131,7 +134,7 @@ internal static class Program
         return Path.Combine(bin.FullName, "IsolationProbe.exe");
     }
 
-    private static void Grant(DirectoryInfo directory, SecurityIdentifier sid, FileSystemRights rights, InheritanceFlags inheritance)
+    internal static void Grant(DirectoryInfo directory, SecurityIdentifier sid, FileSystemRights rights, InheritanceFlags inheritance)
     {
         DirectorySecurity descriptor = directory.GetAccessControl();
         descriptor.AddAccessRule(new FileSystemAccessRule(sid, rights, inheritance, PropagationFlags.None, AccessControlType.Allow));
@@ -153,9 +156,9 @@ internal static class Program
         try
         {
             // Open native process handles while every fixture process is still held at its barrier.
-            using var parent = WaitProcess(root, mode + ".root", launcher);
-            using var child = WaitProcess(root, mode + ".child", launcher);
-            using var grandchild = WaitProcess(root, mode + ".grandchild", launcher);
+            using var parent = WaitProcess(Path.Combine(root.FullName, "work", mode + ".root"), launcher);
+            using var child = WaitProcess(Path.Combine(root.FullName, "work", mode + ".child"), launcher);
+            using var grandchild = WaitProcess(Path.Combine(root.FullName, "work", mode + ".grandchild"), launcher);
             if (killLauncher) launcher.Kill(entireProcessTree: false);
             else File.WriteAllText(Path.Combine(root.FullName, "work", mode + ".go"), "go");
             int code = WaitLauncher(launcher, mode);
@@ -174,9 +177,9 @@ internal static class Program
         }
     }
 
-    private static Process WaitProcess(DirectoryInfo root, string marker, Process launcher)
+    internal static Process WaitProcess(string file, Process launcher)
     {
-        string file = Path.Combine(root.FullName, "work", marker);
+
         var watch = Stopwatch.StartNew();
         while (!launcher.HasExited && watch.ElapsedMilliseconds < DeadlineMs)
         {
@@ -188,7 +191,7 @@ internal static class Program
             }
             Thread.Sleep(25);
         }
-        throw new InvalidOperationException($"Missing live process marker: {marker}");
+        throw new InvalidOperationException($"Missing live process marker: {file}");
     }
 
     private static IPAddress FindLanAddress() => NetworkInterface.GetAllNetworkInterfaces()
@@ -226,7 +229,7 @@ internal static class Program
         return code;
     }
 
-    private static int WaitExit(Process process, string operation)
+    internal static int WaitExit(Process process, string operation)
     {
         if (!process.WaitForExit(DeadlineMs))
         {

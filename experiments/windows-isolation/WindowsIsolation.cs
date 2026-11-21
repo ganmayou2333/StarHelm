@@ -8,6 +8,8 @@ using Microsoft.Win32.SafeHandles;
 internal static unsafe class WindowsIsolation
 {
     private const nuint SecurityCapabilitiesAttribute = 0x00020009;
+    private const nuint HandleListAttribute = 0x00020002;
+    internal const int DeadlineExit = 123;
     private const nuint JobListAttribute = 0x0002000D;
 
     internal sealed class Profile : IDisposable
@@ -44,31 +46,48 @@ internal static unsafe class WindowsIsolation
         string work = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "work"));
         // Only these harness-controlled arguments may reach CreateProcessW.
         var command = new StringBuilder($"\"{exe}\" probe {mode} {port} {address}");
+        return Run(sid, exe, command, work, 15_000, mode == "reject", forwardOutput: false);
+    }
+
+    internal static uint RunFixtureCheck(SecurityIdentifier sid, string mode)
+    {
+        string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+        string exe = Path.Combine(AppContext.BaseDirectory, "node.exe");
+        string work = Path.Combine(root, "check worktree");
+        var command = new StringBuilder($"\"{exe}\" --preserve-symlinks-main \"check suite.cjs\" {mode}");
+        return Run(sid, exe, command, work, mode == "timeout" ? 4500u : 15_000u, false, forwardOutput: true);
+    }
+
+    private static uint Run(SecurityIdentifier sid, string exe, StringBuilder command, string work,
+        uint timeoutMs, bool rejectInvalidJob, bool forwardOutput)
+    {
         // LOCALAPPDATA is needed at process creation on the tested host. Windows supplies
         // profile-specific TEMP/TMP for the AppContainer; the harness verifies the result.
         string environment = $"DOTNET_EnableDiagnostics=0\0LOCALAPPDATA={Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)}\0SystemRoot={Environment.GetFolderPath(Environment.SpecialFolder.Windows)}\0\0";
         using var job = NewJob();
-        // The launcher itself owns the only Job handle; nothing is inherited.
-        nint jobValue = mode == "reject" ? 0 : job.DangerousGetHandle();
+        // The Job handle is not inheritable. Check mode allowlists only the three stdio handles.
+        nint jobValue = rejectInvalidJob ? 0 : job.DangerousGetHandle();
+        using var stdio = forwardOutput ? new CheckStdio() : null;
         byte[] sidBytes = new byte[sid.BinaryLength];
         sid.GetBinaryForm(sidBytes, 0);
         fixed (byte* sidPointer = sidBytes)
         {
             var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
-            return CreateAndWait(exe, command, work, environment, job, &jobValue, &caps);
+            return CreateAndWait(exe, command, work, environment, job, &jobValue, &caps, stdio, timeoutMs);
         }
     }
 
     private static uint CreateAndWait(string exe, StringBuilder command, string work, string environment,
-        SafeFileHandle job, nint* jobValue, SecurityCapabilities* caps)
+        SafeFileHandle job, nint* jobValue, SecurityCapabilities* caps, CheckStdio? stdio, uint timeoutMs)
     {
         nuint size = 0;
-        if (InitializeProcThreadAttributeList(0, 2, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
+        int attributeCount = stdio is null ? 2 : 3;
+        if (InitializeProcThreadAttributeList(0, attributeCount, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
             throw new InvalidOperationException("Could not size process attributes");
         nint list = Marshal.AllocHGlobal(checked((nint)size));
         try
         {
-            Require(InitializeProcThreadAttributeList(list, 2, 0, ref size), "InitializeProcThreadAttributeList");
+            Require(InitializeProcThreadAttributeList(list, attributeCount, 0, ref size), "InitializeProcThreadAttributeList");
             try
             {
                 Require(UpdateProcThreadAttribute(list, 0, SecurityCapabilitiesAttribute, (nint)caps, (nuint)sizeof(SecurityCapabilities), 0, 0),
@@ -76,12 +95,24 @@ internal static unsafe class WindowsIsolation
                 // JOB_LIST puts even the suspended primary process in the Job at creation time.
                 Require(UpdateProcThreadAttribute(list, 0, JobListAttribute, (nint)jobValue, (nuint)sizeof(nint), 0, 0), "JOB_LIST");
                 var startup = new StartupInfoEx { Info = new StartupInfo { Size = (uint)sizeof(StartupInfoEx) }, Attributes = list };
+                nint* handles = stackalloc nint[3];
+                if (stdio is not null)
+                {
+                    handles[0] = stdio.InputHandle;
+                    handles[1] = stdio.OutputHandle;
+                    handles[2] = stdio.ErrorHandle;
+                    Require(UpdateProcThreadAttribute(list, 0, HandleListAttribute, (nint)handles, (nuint)(3 * sizeof(nint)), 0, 0), "HANDLE_LIST");
+                    startup.Info.Flags = 0x00000100; // STARTF_USESTDHANDLES
+                    startup.Info.StdIn = handles[0];
+                    startup.Info.StdOut = handles[1];
+                    startup.Info.StdErr = handles[2];
+                }
                 const uint flags = 0x00000004 /* CREATE_SUSPENDED */ | 0x00000400 /* CREATE_UNICODE_ENVIRONMENT */ |
                     0x00080000 /* EXTENDED_STARTUPINFO_PRESENT */ | 0x08000000 /* CREATE_NO_WINDOW */;
                 ProcessInfo info;
                 fixed (char* env = environment)
                 {
-                    bool created = CreateProcessW(exe, command, 0, 0, false, flags, (nint)env, work, ref startup, out info);
+                    bool created = CreateProcessW(exe, command, 0, 0, stdio is not null, flags, (nint)env, work, ref startup, out info);
                     if (!created && *jobValue == 0 && Marshal.GetLastWin32Error() is 6 or 87) return 124;
                     Require(created, "CreateProcessW");
                 }
@@ -93,8 +124,15 @@ internal static unsafe class WindowsIsolation
                     VerifyBeforeResume(process, job, caps->AppContainerSid);
                     Require(ResumeThread(thread) == 1, "ResumeThread");
                     resumed = true;
-                    uint wait = WaitForSingleObject(process, 15_000);
-                    if (wait == 258) throw new TimeoutException("Probe did not exit before launcher deadline");
+                    uint wait = WaitForSingleObject(process, timeoutMs);
+                    if (wait == 258)
+                    {
+                        // Terminate via the Job, not a PID. The host separately checks every fixture handle.
+                        Require(TerminateJobObject(job, DeadlineExit), "TerminateJobObject (deadline)");
+                        Require(WaitForSingleObject(process, 5000) == 0, "wait for timed-out primary process");
+                        Console.Error.WriteLine("StarHelm probe: check deadline reached");
+                        return DeadlineExit;
+                    }
                     Require(wait == 0, "WaitForSingleObject");
                     Require(GetExitCodeProcess(process, out uint exitCode), "GetExitCodeProcess");
                     return exitCode;
@@ -108,6 +146,42 @@ internal static unsafe class WindowsIsolation
             finally { DeleteProcThreadAttributeList(list); }
         }
         finally { Marshal.FreeHGlobal(list); }
+    }
+
+    // Only hand the fixture an EOF stdin and the two output pipe writers. No general handle inheritance.
+    private sealed class CheckStdio : IDisposable
+    {
+        private readonly SafeFileHandle input;
+        private readonly SafeFileHandle output;
+        private readonly SafeFileHandle error;
+
+        internal CheckStdio()
+        {
+            var inherit = new SecurityAttributes { Size = (uint)sizeof(SecurityAttributes), Inherit = 1 };
+            Require(CreatePipe(out input, out SafeFileHandle writer, ref inherit, 0), "CreatePipe (stdin)");
+            writer.Dispose(); // Child sees EOF, and never gets a write end.
+            try
+            {
+                output = DuplicateStandardWriter(-11);
+                try { error = DuplicateStandardWriter(-12); }
+                catch { output.Dispose(); throw; }
+            }
+            catch { input.Dispose(); throw; }
+        }
+
+        internal nint InputHandle => input.DangerousGetHandle();
+        internal nint OutputHandle => output.DangerousGetHandle();
+        internal nint ErrorHandle => error.DangerousGetHandle();
+        public void Dispose() { error.Dispose(); output.Dispose(); input.Dispose(); }
+    }
+
+    private static SafeFileHandle DuplicateStandardWriter(int stream)
+    {
+        nint process = GetCurrentProcess();
+        nint handle = GetStdHandle(stream);
+        if (GetFileType(handle) != 3) throw new InvalidOperationException("Fixture stdout and stderr must be pipes");
+        Require(DuplicateHandle(process, handle, process, out SafeFileHandle duplicate, 0, true, 2 /* DUPLICATE_SAME_ACCESS */), "DuplicateHandle (stdio)");
+        return duplicate;
     }
 
     private static void VerifyBeforeResume(SafeFileHandle process, SafeFileHandle job, nint expectedSid)
@@ -161,6 +235,8 @@ internal static unsafe class WindowsIsolation
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes { public uint Size; public nint Descriptor; public int Inherit; }
     [StructLayout(LayoutKind.Sequential)]
     private struct SecurityCapabilities { public nint AppContainerSid, Capabilities; public uint Count, Reserved; }
     [StructLayout(LayoutKind.Sequential)]
@@ -231,6 +307,19 @@ internal static unsafe class WindowsIsolation
     private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes attributes, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint GetStdHandle(int stream);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetFileType(nint handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DuplicateHandle(nint srcProcess, nint srcHandle, nint destProcess,
+        out SafeFileHandle destHandle, uint access, bool inherit, uint options);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(SafeFileHandle process, uint code);
 }
