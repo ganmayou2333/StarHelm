@@ -130,9 +130,10 @@ export interface LaunchReceipt {
 }
 
 export interface LaunchEvidence {
-  host: HostLaunchRecord;
+  /** Null when a receipt exists without its host record (orphaned evidence). */
+  host: HostLaunchRecord | null;
   receipt: LaunchReceipt | null;
-  status: 'confirmed' | 'unconfirmed';
+  status: 'never-started' | 'confirmed' | 'unconfirmed';
   reason: string;
 }
 
@@ -230,25 +231,50 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
   const result: LaunchEvidence[] = [];
   for (const dir of auditDirs) {
     if (!existsSync(dir)) continue;
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    const receiptIds = new Set(
+      names.filter((name) => name.endsWith('.receipt.json')).map((name) => name.slice(0, -'.receipt.json'.length)),
+    );
+    const hostIds = new Set<string>();
+    for (const name of names) {
       if (!name.startsWith('host-') || !name.endsWith('.json')) continue;
       const host = JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as HostLaunchRecord;
       if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') continue;
-      const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
+      hostIds.add(host.launchId);
+      // A missing receipt is not "unknown": the launcher writes its claim before
+      // CreateProcessW and aborts by itself when the host is gone, so no receipt
+      // means this launch never created a payload process.
       let receipt: LaunchReceipt | null = null;
-      try { receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as LaunchReceipt; } catch { receipt = null; }
+      try { receipt = JSON.parse(readFileSync(path.join(dir, `${host.launchId}.receipt.json`), 'utf8')) as LaunchReceipt; } catch { receipt = null; }
       let status: LaunchEvidence['status'] = 'unconfirmed';
       let reason = 'no durable exit receipt';
-      if (receipt && receipt.schemaVersion === 1 && receipt.launchId === host.launchId &&
+      if (!receipt) {
+        status = 'never-started';
+        reason = 'launcher recorded no claim; no payload process was created';
+      } else if (receipt.schemaVersion === 1 && receipt.launchId === host.launchId &&
           receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0 &&
           receipt.launcherSha256.toLowerCase() === host.launcherSha256.toLowerCase() &&
           receipt.configSha256.toLowerCase() === host.configSha256.toLowerCase()) {
         status = 'confirmed';
         reason = 'closed receipt bound to this launch';
-      } else if (receipt && receipt.stage !== 'closed') {
+      } else if (receipt.launchId !== host.launchId ||
+          receipt.launcherSha256.toLowerCase() !== host.launcherSha256.toLowerCase() ||
+          receipt.configSha256.toLowerCase() !== host.configSha256.toLowerCase()) {
+        reason = 'receipt is not bound to this host record';
+      } else if (receipt.stage !== 'closed') {
         reason = `receipt reached ${receipt.stage}, not closed`;
+      } else if (receipt.activeProcesses !== 0) {
+        reason = `receipt reports ${receipt.activeProcesses} active processes`;
       }
       result.push({ host, receipt, status, reason });
+    }
+    // A receipt whose host record is gone still proves a launch happened, and
+    // nothing proves it exited.
+    for (const launchId of receiptIds) {
+      if (hostIds.has(launchId)) continue;
+      let receipt: LaunchReceipt | null = null;
+      try { receipt = JSON.parse(readFileSync(path.join(dir, `${launchId}.receipt.json`), 'utf8')) as LaunchReceipt; } catch { receipt = null; }
+      result.push({ host: null, receipt, status: 'unconfirmed', reason: 'receipt has no host record binding it to a launch' });
     }
   }
   return result;
@@ -377,6 +403,7 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
       '--audit', auditPath,
       '--launch-id', launchId,
       '--timeout-ms', String(timeoutMs),
+      '--host-pid', String(process.pid),
       '--', ...args.map(String),
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true });
     Object.defineProperties(child, {

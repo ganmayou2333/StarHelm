@@ -545,6 +545,14 @@ internal static unsafe class IsolationEngine
     return duplicate;
   }
 
+  /// <summary>
+  /// Records that the launcher refused to create a payload because the host that
+  /// asked for it is gone. Nothing ran, so this is a closed receipt with zero
+  /// active processes; a later recovery can treat it as confirmed exit.
+  /// </summary>
+  internal static void WriteHostGoneReceipt(RunRequest request) =>
+    WriteReceipt(request, "closed", null, 0, "host-gone", 0);
+
   private static void WriteReceipt(RunRequest request, string stage, uint? pid, int? exitCode, string? disposition, uint activeProcesses = 0)
   {
     string path = Path.Combine(request.Config.AuditDir, $"{request.LaunchId}.receipt.json");

@@ -137,3 +137,93 @@ test('only a launch-bound closed receipt with zero active processes clears the b
   assert.equal(next.status, 'awaiting_approval');
   assert.ok(readFileSync(path.join(auditDir, 'host-launch-mismatch-1.json'), 'utf8').length > 0);
 });
+
+test('a host record without any claim means the launch never started', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const first = await openInstance(workspace);
+  const task = await first.createTask({ goal: 'host died before the launcher ran' });
+  await first.rejectTask(task.id, { rejectedBy: 'test', reason: 'never launched' });
+  first.close();
+
+  const launchId = 'launch-never-started';
+  writeJson(path.join(auditDir, `host-${launchId}.json`), {
+    schemaVersion: 1,
+    launchId,
+    taskId: task.id,
+    checkId: null,
+    receiptPath: path.join(auditDir, `${launchId}.receipt.json`),
+    auditPath: path.join(auditDir, `${launchId}.audit.json`),
+    launcherSha256: 'a'.repeat(64),
+    configSha256: 'b'.repeat(64),
+    startedAt: new Date().toISOString(),
+  });
+
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'never-started');
+  assert.match(evidence[0].reason, /no claim/iu);
+
+  const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => second.close());
+  const next = await second.createTask({ goal: 'allowed because nothing ever started' });
+  assert.equal(next.status, 'awaiting_approval');
+});
+
+test('a receipt without its host record blocks new tasks', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const launchId = 'launch-orphan';
+  writeJson(path.join(auditDir, `${launchId}.receipt.json`), {
+    schemaVersion: 1,
+    launchId,
+    stage: 'armed',
+    confirmed: false,
+    activeProcesses: 1,
+    pid: 4242,
+    exitCode: null,
+    disposition: null,
+    purpose: 'checks',
+    profileSid: 'S-1-15-2-1-2-3-4-5-6-7',
+    launcherSha256: 'a'.repeat(64),
+    configSha256: 'b'.repeat(64),
+    cwd: auditDir,
+    generatedAt: new Date().toISOString(),
+  });
+
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.equal(evidence[0].host, null);
+
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  await rejectsWith(instance.createTask({ goal: 'orphan receipt must block' }), 'PROCESS_UNCONFIRMED');
+});
+
+test('worktree cleanup reads launch evidence even when no barrier was persisted', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  const task = await instance.createTask({ goal: 'cleanup must consult evidence' });
+  await instance.rejectTask(task.id, { rejectedBy: 'test', reason: 'no launch happened while opening' });
+
+  // The instance opened before any evidence existed, so there is no barrier at
+  // all. The armed receipt appears afterwards: only a direct read can catch it.
+  writeReceipt(auditDir, 'launch-after-open', task.id);
+
+  await rejectsWith(
+    instance.cleanupTask(task.id, { confirm: true }),
+    'PROCESS_UNCONFIRMED',
+  );
+});

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { loadWindowsLauncherEnforcement, preflightWindowsLauncher } from '../src/windows-launcher.js';
+import { loadWindowsLauncherEnforcement, preflightWindowsLauncher, readLaunchEvidence } from '../src/windows-launcher.js';
 
 const execFileAsync = promisify(execFile);
 const launcher = process.env.STARHELM_LAUNCHER_EXE;
@@ -422,6 +422,9 @@ while (Date.now() < end) { /* stay alive until the launcher is killed */ }
   await new Promise((resolve) => setTimeout(resolve, 1500));
 
   assert.equal(ledgerRecordsFor(fixture.root).length, 1, 'record vanished without a verified release');
+  const killedEvidence = readLaunchEvidence([fixture.audit]);
+  assert.ok(killedEvidence.some((item) => item.status === 'unconfirmed' && item.host !== null),
+    'a killed launcher produced no unconfirmed launch evidence');
   const sid = profileSid(fixture.configPath);
   assert.ok(execFileSync(icacls, [fixture.workA], { encoding: 'utf8' }).includes(sid),
     'killed launch did not leave its ACE, so the dangerous precondition is missing');
@@ -650,6 +653,36 @@ console.log(JSON.stringify({ wroteOld, readOld }));
   assert.deepEqual(JSON.parse(line ?? ''), { wroteOld: false, readOld: false },
     'a new profile reached the retained old worktree');
   assert.ok(!existsSync(path.join(old.work, 'written-by-new.txt')), 'new profile wrote into the old worktree');
+});
+
+test('a launcher whose host is gone records a closed receipt and starts nothing', { skip: !launcher || !manifestPath, timeout: 120_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+
+  const dead = spawn(process.execPath, ['-e', 'process.exit(0)']);
+  const deadPid = dead.pid!;
+  await once(dead, 'close');
+
+  const build = (launchId: string, hostPid: number) => [
+    'run', '--config', fixture.configPath, '--purpose', 'checks', '--executable', process.execPath,
+    '--cwd', fixture.work, '--audit', path.join(fixture.audit, `${launchId}.audit.json`),
+    '--launch-id', launchId, '--timeout-ms', '15000', '--host-pid', String(hostPid),
+    '--', '--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside,
+  ];
+
+  const gone = spawnSync(launcher!, build('host-gone-1', deadPid), { encoding: 'utf8', windowsHide: true });
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');
+  const receipt = JSON.parse(readFileSync(path.join(fixture.audit, 'host-gone-1.receipt.json'), 'utf8')) as Record<string, unknown>;
+  assert.equal(receipt.stage, 'closed');
+  assert.equal(receipt.disposition, 'host-gone');
+  assert.equal(receipt.activeProcesses, 0);
+  assert.equal(receipt.confirmed, true);
+
+  // Positive control: the same command with a live host does run the payload.
+  const alive = spawnSync(launcher!, build('host-alive-1', process.pid), { encoding: 'utf8', windowsHide: true });
+  assert.equal(alive.status, 0, alive.stderr);
+  assert.ok(existsSync(path.join(fixture.work, 'inside.txt')), 'payload did not run for a live host');
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {

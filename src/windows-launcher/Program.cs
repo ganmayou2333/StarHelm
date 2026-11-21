@@ -51,6 +51,7 @@ internal static class Program
     string cwd = Path.GetFullPath(Option(args, "--cwd"));
     string audit = Path.GetFullPath(Option(args, "--audit"));
     string launchId = OptionalOption(args, "--launch-id") ?? Guid.NewGuid().ToString("N");
+    int hostPid = int.TryParse(OptionalOption(args, "--host-pid"), out int parsedHost) ? parsedHost : 0;
     if (!uint.TryParse(Option(args, "--timeout-ms"), out uint timeoutMs) || timeoutMs == 0)
       return Refuse(["run:invalid-timeout"]);
 
@@ -82,6 +83,26 @@ internal static class Program
     Console.Error.WriteLine($"profile lifecycle: {Describe(profile.Info)}");
     var request = new RunRequest(config, launcherPath, configPath, launchId, purpose, executable, payloadArgs, cwd,
       audit, timeoutMs, new SecurityIdentifier(profile.Sid));
+
+    // If the host that asked for this launch is already gone, do not create a
+    // payload: record a closed receipt instead so a later recovery can prove
+    // that nothing ran.
+    if (hostPid > 0 && !HostAlive(hostPid))
+    {
+      IsolationEngine.WriteHostGoneReceipt(request);
+      Console.WriteLine(JsonSerializer.Serialize(new
+      {
+        trusted = true,
+        purpose,
+        exitCode = 0,
+        timedOut = false,
+        activeProcesses = 0,
+        disposition = "host-gone",
+        audit,
+      }, Json));
+      return 0;
+    }
+
     var result = IsolationEngine.Run(request);
     Console.WriteLine(JsonSerializer.Serialize(new
     {
@@ -100,6 +121,19 @@ internal static class Program
     var list = reasons.Distinct().ToList();
     Console.Error.WriteLine(JsonSerializer.Serialize(new { trusted = false, reasons = list }, Json));
     return 2;
+  }
+
+  private static bool HostAlive(int pid)
+  {
+    try
+    {
+      using var process = System.Diagnostics.Process.GetProcessById(pid);
+      return !process.HasExited;
+    }
+    catch
+    {
+      return false;
+    }
   }
 
   private static string Describe(ProfileInfo? info) => info is null

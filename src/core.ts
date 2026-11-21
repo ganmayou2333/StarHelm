@@ -419,8 +419,31 @@ export class StarHelm {
   }
 
   private unconfirmedLaunches(taskId?: string): LaunchEvidence[] {
-    const evidence = readLaunchEvidence(this.launchReceiptDirs);
-    return evidence.filter((item) => item.status === 'unconfirmed' && (!taskId || item.host.taskId === taskId));
+    return readLaunchEvidence(this.launchReceiptDirs).filter((item) => {
+      if (item.status !== 'unconfirmed') return false;
+      // Receipts without a host record cannot be attributed to one task, so they
+      // only block admission of new work, not cleanup of unrelated tasks.
+      if (!taskId) return true;
+      return item.host?.taskId === taskId;
+    });
+  }
+
+  /**
+   * Reads the durable launch evidence directly. The persisted barrier is only a
+   * cached projection: a missing or stale barrier must never admit a launch whose
+   * process tree exit is unconfirmed.
+   */
+  private assertNoUnconfirmedLaunches(taskId?: string): void {
+    const pending = this.unconfirmedLaunches(taskId);
+    if (pending.length === 0) return;
+    const launchId = pending[0].host?.launchId ?? 'receipt-only';
+    fail(
+      ErrorCode.ProcessUnconfirmed,
+      taskId
+        ? `task ${taskId} has a launch without a bound exit proof: ${pending[0].reason}`
+        : `new tasks are blocked: launch ${launchId} has no bound exit proof (${pending[0].reason})`,
+      { taskId: taskId ?? null, launchId, reason: pending[0].reason },
+    );
   }
 
   private assertNoBarrier(): void {
@@ -486,6 +509,7 @@ export class StarHelm {
 
     return this.withLock('create', async () => {
       this.assertNoBarrier();
+      this.assertNoUnconfirmedLaunches();
       this.assertNoActiveTask();
 
       const facts = await assertRepository(this.config.repoPath);
@@ -1523,10 +1547,11 @@ export class StarHelm {
       }
 
       for (const launch of this.unconfirmedLaunches()) {
-        const taskId = launch.host.taskId ?? 'unknown';
+        const taskId = launch.host?.taskId ?? 'unknown';
+        const launchId = launch.host?.launchId ?? 'receipt-only';
         this.persistProcessBarrier(taskId, [],
-          `launch ${launch.host.launchId} has no bound exit receipt (${launch.reason}); new tasks and cleanup are blocked`);
-        this.emit(taskId, 'instance.blocked', { launchId: launch.host.launchId, reason: launch.reason });
+          `launch ${launchId} has no bound exit receipt (${launch.reason}); new tasks and cleanup are blocked`);
+        this.emit(taskId, 'instance.blocked', { launchId, reason: launch.reason });
       }
 
       const activeId = this.store.getMeta(ACTIVE_TASK_KEY);
@@ -1569,9 +1594,10 @@ export class StarHelm {
       }
       const unconfirmed = this.unconfirmedLaunches(taskId);
       if (unconfirmed.length > 0) {
+        const launchId = unconfirmed[0].host?.launchId ?? 'receipt-only';
         fail(ErrorCode.ProcessUnconfirmed,
-          `launch ${unconfirmed[0].host.launchId} lacks a bound exit receipt; process tree exit is unconfirmed`,
-          { taskId, launchId: unconfirmed[0].host.launchId, reason: unconfirmed[0].reason });
+          `launch ${launchId} lacks a bound exit receipt; process tree exit is unconfirmed`,
+          { taskId, launchId, reason: unconfirmed[0].reason });
       }
       for (const process of this.processes.open(taskId)) {
         this.store.endProcess(process.id, this.now().toISOString(), null);
@@ -1607,6 +1633,7 @@ export class StarHelm {
       if (barrier?.taskId === taskId) {
         fail(ErrorCode.ProcessUnconfirmed, 'confirm process exit before cleaning up this worktree', { barrier });
       }
+      this.assertNoUnconfirmedLaunches(taskId);
       const worktreePath = row.worktree_path;
       let worktreeRemoved = false;
       if (existsSync(worktreePath)) {

@@ -62,6 +62,18 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 只有 `stage=closed`、`confirmed=true`、`activeProcesses=0`，且 `launcherSha256` / `configSha256` 与宿主记录一致的收据才算确认退出。重启恢复时，未闭合收据会阻止新任务和清理；PID 消失或人工确认不算证明。
 
+判定分三种结果，新任务准入与 worktree 清理都直接读这套证据，不依赖内存屏障或任务终态：
+
+| 结果 | 依据 | 效果 |
+| --- | --- | --- |
+| 从未启动 | 有宿主记录但没有任何收据（启动器在 `CreateProcessW` 前写 `claim`，因此无 `claim` 即未创建进程） | 放行 |
+| 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致 | 放行 |
+| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、或只有收据没有宿主记录 | 阻止新任务；该任务的 worktree 清理也被阻止 |
+
+宿主在拉起启动器时传 `--host-pid`。启动器发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。这让“无 `claim` 即从未启动”成立：任何真正创建过载荷的启动都会先留下 `claim`。
+
+仍不成立的边界：启动器自身被杀时不会留下任何收据，该启动永远是“无法确认”，实例会一直阻止新任务与该任务的清理，本轮不提供人工放行开关。
+
 ## 工作目录授权生命周期（Issue #2）
 
 同一用途的多个任务共用一个 AppContainer profile，也就是共用同一个 SID。因此工作目录的 Modify 授权必须与单次启动同生共死，否则后续任务能读写前一任务保留的 worktree。
