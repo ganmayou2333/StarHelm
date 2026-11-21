@@ -102,6 +102,10 @@ internal static unsafe class IsolationEngine
   internal static RunResult Run(RunRequest request)
   {
     var clock = System.Diagnostics.Stopwatch.StartNew();
+    // The profile gate runs first: a refused launch must not stage files, add
+    // ACEs or touch the audit directory before it is rejected.
+    using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
+      request.Config.AuditDir, request.LaunchId);
     string stagedExecutable = StageExecutable(request);
     string command = BuildCommand(stagedExecutable, request.Arguments);
     using var job = NewJob();
@@ -110,8 +114,6 @@ internal static unsafe class IsolationEngine
     GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
     GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
     GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
-    using var profile = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
-      request.Config.AuditDir, request.LaunchId);
 
     byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
     request.ProfileSid.GetBinaryForm(sidBytes, 0);
@@ -298,25 +300,30 @@ internal static unsafe class IsolationEngine
 
   /// <summary>
   /// Grants the launch profile write access to exactly one work directory and
-  /// removes that grant again before the launcher exits. The profile SID is
-  /// shared by every task of one purpose, so a grant that outlives its launch
-  /// would let a later task read and write an earlier task's retained worktree.
-  /// A durable record is written before the ACE is added and deleted only after
-  /// the ACE is proven gone; a record left behind by an unclean exit makes the
-  /// next launch on that directory refuse instead of assuming isolation.
+  /// removes that grant again before the launcher exits. The gate is keyed on
+  /// the profile SID, not on the work directory: one unreleased grant blocks
+  /// every later launch of that profile, so switching to another directory,
+  /// config file or audit directory cannot bypass it. A lease file serialises
+  /// "check records" and "register a new grant" across processes. Records are
+  /// only cleared by a verified ACE removal; a dead payload, a closed exit
+  /// receipt or a vanished PID never counts as proof that the ACL is gone.
   /// </summary>
   private sealed class WorkDirectoryGrant : IDisposable
   {
-    private static readonly FileSystemRights WriteRights = FileSystemRights.Write | FileSystemRights.Modify |
-      FileSystemRights.FullControl | FileSystemRights.WriteData | FileSystemRights.CreateFiles |
-      FileSystemRights.CreateDirectories | FileSystemRights.AppendData | FileSystemRights.Delete |
-      FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
-      FileSystemRights.TakeOwnership;
+    private const string RecordPattern = "*.json";
+    private const string LeaseName = "lease.lock";
+
+    private static readonly JsonSerializerOptions RecordJson = new()
+    {
+      WriteIndented = true,
+      PropertyNameCaseInsensitive = true,
+    };
 
     private readonly DirectoryInfo directory;
     private readonly SecurityIdentifier sid;
     private readonly string recordPath;
     private readonly FileSystemAccessRule rule;
+    private readonly FileStream lease;
     private bool disposed;
 
     internal WorkDirectoryGrant(string path, SecurityIdentifier sid, string auditDir, string launchId)
@@ -326,44 +333,42 @@ internal static unsafe class IsolationEngine
       rule = new FileSystemAccessRule(sid, FileSystemRights.Modify,
         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
 
-      string grantDir = Path.Combine(auditDir, "grants");
-      Directory.CreateDirectory(grantDir);
-      recordPath = Path.Combine(grantDir, ConfigLoader.Sha256Text(directory.FullName) + ".json");
-      if (File.Exists(recordPath))
-      {
-        throw new InvalidOperationException(
-          $"work-directory grant from an earlier launch was never released: {recordPath}; " +
-          "refusing to start until that grant is cleaned up and the record is removed");
-      }
-
-      if (HasWriteAccess(directory.GetAccessControl()))
-      {
-        throw new InvalidOperationException(
-          $"work directory already grants write access to the launch profile: {directory.FullName}");
-      }
-
-      File.WriteAllText(recordPath, JsonSerializer.Serialize(new
-      {
-        schemaVersion = 1,
-        workDirectory = directory.FullName,
-        profileSid = sid.Value,
-        launchId,
-        pid = Environment.ProcessId,
-        addedAt = DateTimeOffset.UtcNow,
-      }, new JsonSerializerOptions { WriteIndented = true }));
+      string profileDir = ProfileGrantDirectory(sid);
+      Directory.CreateDirectory(profileDir);
+      Harden(profileDir);
+      lease = AcquireLease(profileDir);
+      recordPath = Path.Combine(profileDir, ConfigLoader.Sha256Text(directory.FullName) + ".json");
 
       try
       {
+        RefuseUnreleasedRecords(profileDir);
+        RefuseLegacyRecords(auditDir);
+        if (AclPolicy.HasWrite(directory.GetAccessControl(), sid))
+        {
+          throw new InvalidOperationException(
+            $"work directory already grants write access to the launch profile: {directory.FullName}");
+        }
+
+        File.WriteAllText(recordPath, JsonSerializer.Serialize(new
+        {
+          schemaVersion = 1,
+          workDirectory = directory.FullName,
+          profileSid = sid.Value,
+          launchId,
+          pid = Environment.ProcessId,
+          addedAt = DateTimeOffset.UtcNow,
+        }, RecordJson));
+
         var acl = directory.GetAccessControl();
         acl.AddAccessRule(rule);
         directory.SetAccessControl(acl);
         LabelLow(directory);
-        if (!HasWriteAccess(directory.GetAccessControl()))
+        if (!AclPolicy.HasWrite(directory.GetAccessControl(), sid))
           throw new InvalidOperationException("work-directory grant did not take effect");
       }
       catch
       {
-        Release();
+        try { Release(); } catch { /* the record and lease must survive a failed release */ }
         throw;
       }
     }
@@ -376,6 +381,99 @@ internal static unsafe class IsolationEngine
       Release();
     }
 
+    internal static string ProfileGrantDirectory(SecurityIdentifier sid) => Path.Combine(
+      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+      "StarHelm", "grants", sid.Value.ToLowerInvariant());
+
+    private static FileStream AcquireLease(string profileDir)
+    {
+      string leasePath = Path.Combine(profileDir, LeaseName);
+      try
+      {
+        return new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+      }
+      catch (IOException error)
+      {
+        throw new InvalidOperationException(
+          $"another launch for this profile is in progress ({leasePath}); refusing to start", error);
+      }
+    }
+
+    /// <summary>Only the launching user, SYSTEM and Administrators may edit the ledger.</summary>
+    private static void Harden(string profileDir)
+    {
+      var security = new DirectorySecurity();
+      security.SetAccessRuleProtection(true, false);
+      var current = WindowsIdentity.GetCurrent().User!;
+      foreach (SecurityIdentifier principal in new[] { current, new SecurityIdentifier("S-1-5-18"), new SecurityIdentifier("S-1-5-32-544") })
+      {
+        security.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl,
+          InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+      }
+      new DirectoryInfo(profileDir).SetAccessControl(security);
+    }
+
+    /// <summary>Any record for this SID blocks the launch; unreadable state also blocks.</summary>
+    private void RefuseUnreleasedRecords(string profileDir)
+    {
+      string[] records;
+      try
+      {
+        records = Directory.GetFiles(profileDir, RecordPattern);
+      }
+      catch (Exception error)
+      {
+        throw new InvalidOperationException($"cannot read the profile grant ledger in {profileDir}: {error.Message}", error);
+      }
+      if (records.Length == 0) return;
+
+      var details = new List<string>();
+      foreach (string file in records)
+      {
+        string text;
+        try { text = File.ReadAllText(file); }
+        catch (Exception error)
+        {
+          throw new InvalidOperationException($"cannot read the profile grant record {file}: {error.Message}", error);
+        }
+        GrantRecord? record;
+        try { record = JsonSerializer.Deserialize<GrantRecord>(text, RecordJson); }
+        catch (Exception error)
+        {
+          throw new InvalidOperationException($"cannot parse the profile grant record {file}: {error.Message}", error);
+        }
+        if (record is null) throw new InvalidOperationException($"profile grant record is empty: {file}");
+        details.Add($"{file} (workDirectory={record.WorkDirectory}, launchId={record.LaunchId}, pid={record.Pid})");
+      }
+      throw new InvalidOperationException(
+        "an earlier launch for this profile never released its work-directory grant: " +
+        string.Join("; ", details) +
+        "; every launch for this profile is refused until those ACEs are removed and the records deleted");
+    }
+
+    /// <summary>Grants recorded by the previous build lived beside the audit dir.</summary>
+    private void RefuseLegacyRecords(string auditDir)
+    {
+      string legacyDir = Path.Combine(auditDir, "grants");
+      if (!Directory.Exists(legacyDir)) return;
+      string[] records;
+      try { records = Directory.GetFiles(legacyDir, RecordPattern); }
+      catch (Exception error)
+      {
+        throw new InvalidOperationException($"cannot read the legacy grant records in {legacyDir}: {error.Message}", error);
+      }
+      foreach (string file in records)
+      {
+        GrantRecord? record;
+        try { record = JsonSerializer.Deserialize<GrantRecord>(File.ReadAllText(file), RecordJson); }
+        catch { continue; }
+        if (record is null || !string.Equals(record.ProfileSid, sid.Value, StringComparison.OrdinalIgnoreCase)) continue;
+        throw new InvalidOperationException(
+          $"a legacy grant record for this profile is still present: {file} " +
+          $"(workDirectory={record.WorkDirectory}); remove that ACE and the record before starting");
+      }
+    }
+
     private void Release()
     {
       try
@@ -383,28 +481,21 @@ internal static unsafe class IsolationEngine
         var acl = directory.GetAccessControl();
         acl.RemoveAccessRule(rule);
         directory.SetAccessControl(acl);
-        if (HasWriteAccess(directory.GetAccessControl()))
+        if (AclPolicy.HasWrite(directory.GetAccessControl(), sid))
           throw new InvalidOperationException($"work-directory grant is still effective: {directory.FullName}");
         File.Delete(recordPath);
       }
       catch (Exception error)
       {
-        // Keep the record: the next launch on this directory must refuse rather
-        // than treat an unverified cleanup as isolation.
+        // Keep the record: the gate must refuse rather than treat an unverified
+        // cleanup as isolation.
         throw new InvalidOperationException(
           $"failed to release the work-directory grant for {directory.FullName}: {error.Message}", error);
       }
-    }
-
-    private bool HasWriteAccess(DirectorySecurity acl)
-    {
-      foreach (FileSystemAccessRule existing in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+      finally
       {
-        if (existing.AccessControlType != AccessControlType.Allow) continue;
-        if (!existing.IdentityReference.Equals(sid)) continue;
-        if ((existing.FileSystemRights & WriteRights) != 0) return true;
+        lease.Dispose();
       }
-      return false;
     }
 
     private static void LabelLow(DirectoryInfo target)
@@ -419,6 +510,8 @@ internal static unsafe class IsolationEngine
       process.WaitForExit(10_000);
       if (process.ExitCode != 0) throw new InvalidOperationException("icacls failed to set the low integrity label");
     }
+
+    private sealed record GrantRecord(string? WorkDirectory, string? ProfileSid, string? LaunchId, int Pid);
   }
 
   private sealed class CheckStdio : IDisposable

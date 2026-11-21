@@ -200,9 +200,51 @@ console.log(JSON.stringify({ wroteEarlier, readEarlier }));
   return { root, workA, workB, audit, configPath, payloadA, payloadB };
 }
 
-function grantRecords(audit: string): string[] {
-  const dir = path.join(audit, 'grants');
-  return existsSync(dir) ? readdirSync(dir) : [];
+function ledgerRoot(): string {
+  const base = process.env.LOCALAPPDATA;
+  assert.ok(base, 'LOCALAPPDATA is required to locate the profile grant ledger');
+  return path.join(base, 'StarHelm', 'grants');
+}
+
+/** Records are keyed by profile SID, not by config or audit directory. */
+function ledgerRecords(): string[] {
+  const root = ledgerRoot();
+  if (!existsSync(root)) return [];
+  const files: string[] = [];
+  for (const sid of readdirSync(root)) {
+    const dir = path.join(root, sid);
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (name.endsWith('.json')) files.push(path.join(dir, name));
+    }
+  }
+  return files;
+}
+
+/** Only records that point inside this fixture, so a real install is never touched. */
+function ledgerRecordsFor(root: string): string[] {
+  const prefix = root.toLowerCase();
+  return ledgerRecords().filter((file) => {
+    try {
+      const record = JSON.parse(readFileSync(file, 'utf8')) as { workDirectory?: unknown };
+      return typeof record.workDirectory === 'string' && record.workDirectory.toLowerCase().startsWith(prefix);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function clearLedgerFor(root: string): void {
+  for (const file of ledgerRecordsFor(root)) {
+    try { rmSync(file, { force: true }); } catch { /* best effort */ }
+  }
+}
+
+function profileSid(configPath: string): string {
+  const output = execFileSync(launcher!, ['verify', '--config', configPath], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+  });
+  return (JSON.parse(output) as { profileSid: string }).profileSid;
 }
 
 async function runIn(
@@ -281,7 +323,7 @@ test('a later task of the same purpose cannot read or write a retained worktree'
   assert.equal(readFileSync(path.join(fixture.workA, 'own.txt'), 'utf8'), 'task A');
 
   // Its grant must be gone once the launcher exits, and the record released.
-  assert.deepEqual(grantRecords(fixture.audit), [], 'work-directory grant record was left behind');
+  assert.deepEqual(ledgerRecordsFor(fixture.root), [], 'work-directory grant record was left behind');
 
   // Task B runs in a different worktree under the same purpose profile.
   const second = await runIn(fixture, 'checks', fixture.workB, fixture.payloadB, [fixture.workA, fixture.workB]);
@@ -294,7 +336,7 @@ test('a later task of the same purpose cannot read or write a retained worktree'
   assert.ok(existsSync(path.join(fixture.workA, 'own.txt')), 'task A worktree was removed');
   assert.ok(!existsSync(path.join(fixture.workA, 'written-by-task-b.txt')), 'task B wrote into task A worktree');
   assert.equal(readFileSync(path.join(fixture.workA, 'own.txt'), 'utf8'), 'task A');
-  assert.deepEqual(grantRecords(fixture.audit), [], 'work-directory grant record was left behind');
+  assert.deepEqual(ledgerRecordsFor(fixture.root), [], 'work-directory grant record was left behind');
 });
 
 test('a timed-out launch still releases its work-directory grant', { skip: !launcher || !manifestPath, timeout: 60_000 }, async (t) => {
@@ -314,17 +356,18 @@ console.log(JSON.stringify({ slow: true }));
   });
   const [code] = await once(child, 'close');
   assert.equal(code, 123, 'launcher did not report its timeout exit code');
-  assert.deepEqual(grantRecords(fixture.audit), [], 'timed-out launch kept its work-directory grant');
+  assert.deepEqual(ledgerRecordsFor(fixture.root), [], 'timed-out launch kept its work-directory grant');
 });
 
 test('a leftover grant record blocks the next launch instead of assuming isolation', { skip: !launcher || !manifestPath, timeout: 60_000 }, async (t) => {
   const fixture = makeFixture();
-  t.after(() => cleanup(fixture));
-  const grants = path.join(fixture.audit, 'grants');
-  mkdirSync(grants, { recursive: true });
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+  const sid = profileSid(fixture.configPath);
+  const ledger = path.join(ledgerRoot(), sid.toLowerCase());
+  mkdirSync(ledger, { recursive: true });
   const grantKey = createHash('sha256').update(fixture.work.toUpperCase()).digest('hex');
-  writeFileSync(path.join(grants, `${grantKey}.json`), JSON.stringify({
-    schemaVersion: 1, workDirectory: fixture.work, profileSid: 'S-1-15-2-0', launchId: 'leftover', pid: 0,
+  writeFileSync(path.join(ledger, `${grantKey}.json`), JSON.stringify({
+    schemaVersion: 1, workDirectory: fixture.work, profileSid: sid, launchId: 'leftover', pid: 0,
   }));
   const enforcement = await loadWindowsLauncherEnforcement(loadOptions(fixture.configPath));
   const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
@@ -334,8 +377,126 @@ test('a leftover grant record blocks the next launch instead of assuming isolati
   child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
   const [code] = await once(child, 'close');
   assert.notEqual(code, 0, 'launcher accepted a leftover grant record');
-  assert.match(stderr, /never released|grant/iu, 'launcher refused for an unrelated reason');
+  assert.match(stderr, /never released|refus/iu, 'launcher refused for an unrelated reason');
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started while a leftover grant record existed');
+});
+
+test('an unreleased grant blocks every launch of the profile, even in another directory', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
+  const fixture = makeTwoTaskFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+  const icacls = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe');
+
+  const started = path.join(fixture.workA, 'started.marker');
+  const slowA = path.join(fixture.workA, 'slow-a.cjs');
+  writeFileSync(slowA, `
+const fs = require('node:fs');
+const path = require('node:path');
+fs.writeFileSync(path.join(process.argv[2], 'own.txt'), 'task A');
+fs.writeFileSync(${JSON.stringify(started)}, 'started');
+const end = Date.now() + 120000;
+while (Date.now() < end) { /* stay alive until the launcher is killed */ }
+`);
+
+  const enforcementA = await loadWindowsLauncherEnforcement({
+    ...loadOptions(fixture.configPath), timeoutMs: 120_000,
+  });
+  const childA = enforcementA.spawn(process.execPath, ['--preserve-symlinks-main', slowA, fixture.workA], {
+    cwd: fixture.workA, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  childA.stderr!.setEncoding('utf8').on('data', () => { /* refusal output is irrelevant while running */ });
+  for (let i = 0; i < 300 && !existsSync(started); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(existsSync(started), 'payload A did not start');
+  assert.equal(ledgerRecordsFor(fixture.root).length, 1, 'grant record was not registered before the payload started');
+
+  // Kill the launcher: Dispose never runs, so the ACE and its record survive.
+  childA.kill();
+  await once(childA, 'close');
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  assert.equal(ledgerRecordsFor(fixture.root).length, 1, 'record vanished without a verified release');
+  const sid = profileSid(fixture.configPath);
+  assert.ok(execFileSync(icacls, [fixture.workA], { encoding: 'utf8' }).includes(sid),
+    'killed launch did not leave its ACE, so the dangerous precondition is missing');
+
+  // Same profile, different directory: must be refused before any payload runs.
+  const markerB = path.join(fixture.workB, 'b-started.marker');
+  const payloadB = path.join(fixture.workB, 'blocked-b.cjs');
+  writeFileSync(payloadB, `require('node:fs').writeFileSync(${JSON.stringify(markerB)}, 'started');\n`);
+  const enforcementB = await loadWindowsLauncherEnforcement({
+    ...loadOptions(fixture.configPath), timeoutMs: 20_000,
+  });
+  const childB = enforcementB.spawn(process.execPath, ['--preserve-symlinks-main', payloadB], {
+    cwd: fixture.workB, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stderrB = '';
+  childB.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderrB += chunk; });
+  const [codeB] = await once(childB, 'close');
+  assert.notEqual(codeB, 0, 'launcher accepted a launch while the profile grant was unreleased');
+  assert.match(stderrB, /never released|refus/iu, 'refusal did not come from the profile grant gate');
+  assert.ok(!existsSync(markerB), 'payload B started despite the unreleased profile grant');
+});
+
+test('a read-only ACE on the work directory is allowed and preserved', { skip: !launcher || !manifestPath, timeout: 120_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const icacls = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  execFileSync(icacls, [fixture.work, '/grant', '*S-1-5-32-545:(OI)(CI)R', '/Q'], { stdio: 'ignore', windowsHide: true });
+
+  const result = await runEnforced(fixture);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+  assert.ok(existsSync(path.join(fixture.work, 'inside.txt')), 'payload did not start with a read-only ACE present');
+
+  const sid = profileSid(fixture.configPath);
+  const acl = execFileSync(icacls, [fixture.work], { encoding: 'utf8' });
+  assert.match(acl, /BUILTIN\\Users/iu, 'pre-existing read-only ACE was removed');
+  assert.ok(!acl.includes(sid), 'launch profile kept write access after a normal exit');
+  assert.deepEqual(ledgerRecordsFor(fixture.root), [], 'grant record was left behind');
+});
+
+test('a concurrent launch for the same profile is refused while the lease is held', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
+  const fixture = makeTwoTaskFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+
+  const started = path.join(fixture.workA, 'started.marker');
+  const slowA = path.join(fixture.workA, 'slow-a.cjs');
+  writeFileSync(slowA, `
+const fs = require('node:fs');
+const path = require('node:path');
+fs.writeFileSync(${JSON.stringify(started)}, 'started');
+const end = Date.now() + 120000;
+while (Date.now() < end) { /* hold the profile lease */ }
+`);
+
+  const enforcementA = await loadWindowsLauncherEnforcement({ ...loadOptions(fixture.configPath), timeoutMs: 120_000 });
+  const childA = enforcementA.spawn(process.execPath, ['--preserve-symlinks-main', slowA], {
+    cwd: fixture.workA, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  childA.stderr!.setEncoding('utf8').on('data', () => { /* ignored */ });
+  for (let i = 0; i < 300 && !existsSync(started); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(existsSync(started), 'payload A did not start');
+  assert.equal(ledgerRecordsFor(fixture.root).length, 1, 'grant record was not registered');
+
+  const markerB = path.join(fixture.workB, 'b-started.marker');
+  const payloadB = path.join(fixture.workB, 'blocked-b.cjs');
+  writeFileSync(payloadB, `require('node:fs').writeFileSync(${JSON.stringify(markerB)}, 'started');\n`);
+  const enforcementB = await loadWindowsLauncherEnforcement({ ...loadOptions(fixture.configPath), timeoutMs: 20_000 });
+  const childB = enforcementB.spawn(process.execPath, ['--preserve-symlinks-main', payloadB], {
+    cwd: fixture.workB, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stderrB = '';
+  childB.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderrB += chunk; });
+  const [codeB] = await once(childB, 'close');
+  assert.notEqual(codeB, 0, 'launcher allowed two launches on one profile');
+  assert.match(stderrB, /in progress|never released|refus/iu, 'refusal did not come from the profile lease');
+  assert.ok(!existsSync(markerB), 'payload B started while another launch held the profile');
+
+  childA.kill();
+  await once(childA, 'close');
+  await new Promise((resolve) => setTimeout(resolve, 1500));
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {

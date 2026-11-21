@@ -17,6 +17,8 @@
 
 没有普通子进程回退、全权限开关，也不接受任意命令。固定测试载荷只用于验收，不注册为生产执行器。
 
+写权限判定只看原子写位（`WriteData`/`AppendData`/`WriteExtendedAttributes`/`WriteAttributes`/`Delete`/`DeleteSubdirectoriesAndFiles`/`ChangePermissions`/`TakeOwnership`）。`Modify`、`FullControl` 这类组合值同时包含读位，放进相交掩码会把只读 ACE 误判成写权限，因此不参与判定。
+
 ## 安装
 
 在 Windows x64、.NET 10 SDK 环境，从仓库根目录运行：
@@ -64,10 +66,16 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 同一用途的多个任务共用一个 AppContainer profile，也就是共用同一个 SID。因此工作目录的 Modify 授权必须与单次启动同生共死，否则后续任务能读写前一任务保留的 worktree。
 
-- 启动前：如果 `<auditDir>/grants/<hash>.json` 已存在，直接拒绝启动，不把未确认的清理当作隔离；如果工作目录已经对该 SID 有写权限（显式或继承），同样拒绝。
-- 授权：先写授权记录，再加 `Modify (OI)(CI)` 与 Low IL。只添加本次需要的 ACE，不动原有 ACL。
-- 释放：Job 归零后移除本次添加的那条 ACE（继承 ACE 会随目录写回传播到子项），复查该 SID 已无写权限，再删除授权记录。释放失败时保留记录并让启动器以非零码退出。
-- 覆盖范围：正常退出、超时（退出码 `123`）、载荷崩溃、CreateProcessW 失败都会走同一释放路径。宿主直接杀死启动器时释放无法执行，记录会留下，下一次同目录启动按上一段规则拒绝，需要人工清理该 ACE 后删除记录。
+**门禁作用域是 profile，不是工作目录。** 台账位于 `%LOCALAPPDATA%\StarHelm\grants\<profileSid>\`，与配置文件、审计目录无关，换目录、换配置或换审计目录都绕不过去：
+
+- 互斥：启动前先独占打开该目录下的 `lease.lock`（`FileShare.None`）。拿不到就说明同 profile 已有启动在进行，直接拒绝；检查台账与登记新授权都在这个租约内完成，两个启动不可能同时通过。
+- 拒绝：台账里只要存在任一 `*.json`（包括别的目录的、上一次遗留的），就拒绝本次启动，并在错误里列出记录路径、workDirectory、launchId 与 pid。记录无法读取或无法解析同样拒绝，不猜测状态。
+- 迁移：上一版把记录写在 `<auditDir>/grants/`。启动时也会扫描该目录，发现属于同一 SID 的旧记录即拒绝，避免升级后漏掉未释放的授权。
+- 授权：先写记录，再加 `Modify (OI)(CI)` 与 Low IL。只添加本次需要的 ACE，不动原有 ACL；工作目录本来就对该 SID 有写权限时直接拒绝。
+- 释放：Job 归零后移除本次添加的那条 ACE（继承 ACE 会随目录写回传播到子项），复查该 SID 已无写权限，再删除记录并释放租约。任一步失败都保留记录、释放租约并以非零码退出。
+- 证明边界：Job 已结束、载荷 PID 消失、退出收据已闭合都**不能**代替“ACL 已释放”。只有复查通过并删掉记录才算释放；否则该 profile 的后续启动一律拒绝。
+- 覆盖范围：正常退出、超时（退出码 `123`）、载荷崩溃、CreateProcessW 失败都会走同一释放路径。宿主直接杀死启动器时释放无法执行，记录与 ACE 都会留下，之后该 profile 的任何启动都会被拒，需要人工处理。
+- 人工处理：先确认对应进程已退出，用 `icacls <workDirectory> /remove:<profileSid>` 去掉该 ACE，再删除该 SID 台账目录下的对应 `*.json`。只删记录而不删 ACE 会让旧目录继续可写，属于错误操作。
 - 仍在的残留：为到达工作目录、审计目录与运行时目录添加的 `Traverse` ACE，以及 Low IL 标签，退出后不回收。它们只允许穿过目录，不授予读取、写入或列目录；回收会与并发启动的其他任务冲突。
 
 ## 审计与未验证边界

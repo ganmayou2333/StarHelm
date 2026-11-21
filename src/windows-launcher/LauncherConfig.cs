@@ -35,12 +35,6 @@ internal static class ConfigLoader
 {
   private static readonly string[] Purposes = ["checks", "codex-readonly", "codex-write"];
   private const string Mechanism = "windows-appcontainer-token";
-  private const FileSystemRights WriteBits =
-    FileSystemRights.WriteData | FileSystemRights.CreateFiles | FileSystemRights.AppendData |
-    FileSystemRights.CreateDirectories | FileSystemRights.WriteExtendedAttributes |
-    FileSystemRights.WriteAttributes | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
-    FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl;
 
   internal static (LauncherConfig? Config, List<string> Reasons) Load(string configPath, string launcherPath)
   {
@@ -171,7 +165,7 @@ internal static class ConfigLoader
       var admins = new SecurityIdentifier("S-1-5-32-544");
       foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
       {
-        if (rule.AccessControlType != AccessControlType.Allow || (rule.FileSystemRights & WriteBits) == 0) continue;
+        if (rule.AccessControlType != AccessControlType.Allow || (rule.FileSystemRights & AclPolicy.WriteBits) == 0) continue;
         var sid = (SecurityIdentifier)rule.IdentityReference;
         if (sid.Equals(current) || sid.Equals(system) || sid.Equals(admins)) continue;
         // AppContainer SIDs are the intended least-privilege writers inside the
@@ -185,5 +179,31 @@ internal static class ConfigLoader
     {
       return false;
     }
+  }
+}
+
+/// <summary>
+/// One definition of "can write" for both the launcher's trust checks and the
+/// work-directory grant. Only atomic write bits are consulted: combined values
+/// such as Modify and FullControl also contain read bits, so intersecting them
+/// would report a read-only ACE as a write grant.
+/// </summary>
+internal static class AclPolicy
+{
+  internal static readonly FileSystemRights WriteBits =
+    FileSystemRights.WriteData | FileSystemRights.AppendData |
+    FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes |
+    FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+
+  internal static bool HasWrite(FileSystemSecurity acl, SecurityIdentifier sid)
+  {
+    foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+    {
+      if (rule.AccessControlType != AccessControlType.Allow) continue;
+      if (!rule.IdentityReference.Equals(sid)) continue;
+      if ((rule.FileSystemRights & WriteBits) != 0) return true;
+    }
+    return false;
   }
 }
