@@ -1,0 +1,55 @@
+# 可信 Windows 隔离启动路径（Issue #2）
+
+这是 StarHelm 的**启动路径实现**，不是生产执行器。它只证明一个真实启动器能在 Windows 上施加 AppContainer + Job Object 限制，并且在不满足信任条件时于子进程创建前拒绝。正式检查、Codex 只读和 Codex 写入仍由各自的闸门拒绝，直到对应 Issue 单独验收。
+
+## 受信任主体与边界
+
+| 对象 | 信任规则 |
+| --- | --- |
+| 安装者 | 运行安装脚本的本地交互用户；只有该用户、SYSTEM、Administrators 能写安装目录。更新必须发布到新版本目录并更新配置哈希。 |
+| 启动器 | 自包含 `win-x64` 发布的 `StarHelmLauncher.exe`。配置固定其 SHA-256；替换或篡改后 `verify` 失败，且 `spawn` 不会创建。 |
+| 配置 | 必须位于仓库外，目录 ACL 不允许其他 SID 写入。配置固定用途、可执行文件、允许根目录、审计目录与证据路径。 |
+| 可执行文件 | 按绝对路径 + SHA-256 白名单；不在名单内即拒绝。启动器在恢复子进程前验证其令牌属于指定 AppContainer、零 capability，并且已在 Job 中。 |
+| 工作目录 | 必须在 `allowedRoots` 内且 ACL 可信；AppContainer 只获得该目录的 Modify 权限和 Low IL。 |
+| 审计目录 | 必须位于仓库外且 ACL 可信；每次启动写独立 JSON 记录退出码、耗时、Job 活跃进程数与配置哈希。 |
+| 证明文件 | `evidencePath` 只是测量记录，不能替代启动器、配置或 ACL 校验。只有证明文件而无可信启动器时一律拒绝。 |
+| 用途 | `checks`、`codex-readonly`、`codex-write` 是三个独立用途；配置用途与调用用途不一致时拒绝。 |
+
+没有普通子进程回退、全权限开关，也不接受任意命令。固定测试载荷只用于验收，不注册为生产执行器。
+
+## 安装
+
+在 Windows x64、.NET 10 SDK 环境，从仓库根目录运行：
+
+```powershell
+pwsh .\scripts\install-windows-launcher.ps1 `
+  -ConfigPath C:\starhelm-instance\launcher.json `
+  -AuditDir C:\starhelm-instance\audit `
+  -EvidencePath C:\starhelm-instance\launcher-evidence.txt `
+  -AllowedRoot G:\tmp\starhelm-worktrees `
+  -Executable (Get-Command node.exe).Source
+```
+
+脚本会自包含发布、把启动器安装到 `%LOCALAPPDATA%\StarHelm\launcher\v1`，收紧 ACL，写入带正确启动器哈希的配置，并执行 `verify`。输出包含安装路径和 `LAUNCHER_SHA256`。
+
+其他用途需要各自独立的配置与证据；不要用 `checks` 配置启动 Codex。
+
+## AppContainer profile 生命周期
+
+启动器先调用 `CreateAppContainerProfile`；只有明确返回 `0x800700B7`（已存在）时才调用 `DeriveAppContainerSidFromAppContainerName`。其他创建错误直接拒绝。创建和重用两条路径都必须用 `GetAppContainerFolderPath` 解析 profile 目录；只拿到 SID 不算初始化成功。`verify` 的 JSON 和 stderr 会记录 `created/reused`、`createHResult`、`deriveHResult` 与 `folderResolved`。
+
+固定载荷在本机 AppContainer 中需要用 `--preserve-symlinks-main` 运行，否则 Node 对 `C:\` 的 `lstat` 会得到 `EPERM`。这是被测工具链的限制，不是生产放行规则。
+
+## 验证
+
+```powershell
+& "$env:LOCALAPPDATA\StarHelm\launcher\v1\StarHelmLauncher.exe" verify --config C:\starhelm-instance\launcher.json
+```
+
+成功时返回 `trusted: true`、绑定后的 `profileSid` 与启动器哈希。Node 侧通过 `loadWindowsLauncherEnforcement()` 再次核对二进制哈希、配置用途和验证结果，然后才铸出带私有 brand 的 `IsolationEnforcement`。配置或普通对象不能构造该对象。
+
+## 审计与未验证边界
+
+每次 `run` 的审计 JSON 位于 `auditDir`。退出码 `2` 表示信任校验拒绝（载荷尚未启动），`123` 表示超时，其余为子进程退出码。
+
+本启动路径尚不等于：正式检查执行器、Codex 只读/写入执行器、任意工具链兼容、跨重启进程树证明（Issue #3）、或全面网络隔离。工具有限环境中的 Node 路径解析限制仍需单独处理。

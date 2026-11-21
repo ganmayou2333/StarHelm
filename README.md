@@ -179,7 +179,7 @@ worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件�
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **强制启动路径（enforcing launch path）未实现**：本构建没有可用于绑定的隔离启动器，真实 Codex 与正式检查一律硬拒绝。应分别验证正式检查和 Codex 各自的实际启动路径；单一机制探针或证明文件不构成放行。
+1. **生产用途的强制启动路径尚未绑定**：Issue #2 已交付可安装、可验证的 Windows 可信启动器（`src/windows-launcher/`），但正式检查、Codex 只读和 Codex 写入仍未各自接入并实测，因此三个生产用途继续硬拒绝。启动器、配置文件或证明文件都不能自动放行；每个用途需要单独验收。
 2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
 3. **Windows 隔离原型**：独立的 [AppContainer + Job Object 探针](experiments/windows-isolation/README.md) 已在 Windows x64 上完成固定测试，覆盖临时工作区、受控 TCP 对照和进程树退出，并在一次性 Git worktree 中验证了固定 Node 检查的日志、退出码、超时和取消。固定 Node 检查也通过测试适配器走过 StarHelm 的审批、SQLite 日志哈希、取消及崩溃恢复。没有接入生产启动路径，也不能用来为真实任务放行。
 4. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
@@ -200,6 +200,9 @@ src/
   lock.ts        跨进程锁文件
   processes.ts   子进程登记、存活探测、树杀
   isolation.ts   强制启动路径模型（私有 brand + 硬拒绝状态）
+  windows-launcher.ts  Windows 可信启动器的验证与 binding（仅代码调用，不由配置注册）
+src/windows-launcher/  AppContainer + Job Object 启动器与安装/验证说明
+scripts/install-windows-launcher.ps1  发布、安装并校验启动器
   permissions.ts 权限闸门：验证记录 + enforcement 绑定
   checks.ts      独立正式检查执行器（默认，受闸门保护）
   codex.ts       真实 Codex 适配器（受闸门保护，尚未实测）

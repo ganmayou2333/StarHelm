@@ -1,0 +1,98 @@
+#Requires -Version 7
+<#
+.SYNOPSIS
+  Publish, install and verify the trusted StarHelm Windows launcher.
+.DESCRIPTION
+  The launcher is installed in a per-user directory whose ACL grants write only
+  to the current user, SYSTEM and Administrators. The config records the exact
+  launcher SHA-256 and must live outside any task repository. This script never
+  registers an executor and never enables a real check or Codex path.
+#>
+param(
+  [Parameter(Mandatory = $true)][string] $ConfigPath,
+  [string] $InstallRoot = "$env:LOCALAPPDATA\StarHelm\launcher",
+  [string] $Version = 'v1',
+  [string] $ProjectPath = (Join-Path $PSScriptRoot '..\src\windows-launcher\StarHelm.Launcher.csproj'),
+  [string] $AuditDir,
+  [string] $EvidencePath,
+  [string[]] $AllowedRoot = @(),
+  [string[]] $Executable = @()
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
+  throw 'This installer only runs on Windows.'
+}
+if ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64) {
+  throw 'This installer requires x64.'
+}
+foreach ($required in @($ProjectPath, $ConfigPath, $AuditDir, $EvidencePath)) {
+  if ([string]::IsNullOrWhiteSpace($required)) { throw 'ConfigPath, AuditDir and EvidencePath are required.' }
+}
+if ($AllowedRoot.Count -eq 0 -or $Executable.Count -eq 0) {
+  throw 'Specify at least one -AllowedRoot and one -Executable.'
+}
+
+$current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$icacls = Join-Path $env:WINDIR 'System32\icacls.exe'
+function Secure-Directory([string] $Directory) {
+  if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { New-Item -ItemType Directory -Path $Directory -Force | Out-Null }
+  & $icacls $Directory /inheritance:r /Q | Out-Null
+  & $icacls $Directory '/grant:r' "*$current`:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "failed to secure directory: $Directory" }
+}
+function Secure-File([string] $File) {
+  & $icacls $File /inheritance:r '/grant:r' "*$current`:F" '*S-1-5-18:F' '*S-1-5-32-544:F' /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "failed to secure file: $File" }
+}
+
+$publish = Join-Path ([IO.Path]::GetTempPath()) ('starhelm-launcher-publish-' + [guid]::NewGuid().ToString('N'))
+try {
+  dotnet publish $ProjectPath -c Release -r win-x64 --self-contained --nologo -o $publish
+  if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
+  $exe = Join-Path $publish 'StarHelmLauncher.exe'
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Published launcher executable is missing.' }
+  $dll = [IO.Path]::ChangeExtension($exe, '.dll')
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $bytes = [IO.File]::ReadAllBytes($exe) + [IO.File]::ReadAllBytes($dll)
+  $hash = [Convert]::ToHexString($sha.ComputeHash($bytes)).ToLowerInvariant()
+
+  $install = Join-Path $InstallRoot $Version
+  Secure-Directory $install
+  Get-ChildItem -LiteralPath $publish | Copy-Item -Destination $install -Recurse -Force
+
+  $executables = foreach ($item in $Executable) {
+    $resolved = (Resolve-Path -LiteralPath $item -ErrorAction Stop).Path
+    [pscustomobject]@{ path = $resolved; sha256 = (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash.ToLowerInvariant() }
+  }
+  $config = [ordered]@{
+    schemaVersion   = 1
+    purpose         = 'checks'
+    mechanism       = 'windows-appcontainer-token'
+    launcherSha256  = $hash
+    profileName     = "StarHelmLauncher-$Version"
+    executables     = @($executables)
+    allowedRoots    = @($AllowedRoot | ForEach-Object { (Resolve-Path -LiteralPath $_ -ErrorAction Stop).Path })
+    auditDir        = (Resolve-Path -LiteralPath $AuditDir -ErrorAction Stop).Path
+    evidencePath    = (Resolve-Path -LiteralPath $EvidencePath -ErrorAction Stop).Path
+    measuredAt      = (Get-Date).ToUniversalTime().ToString('o')
+  }
+  $configDir = Split-Path -Parent $ConfigPath
+  Secure-Directory $configDir
+  Secure-Directory $AuditDir
+  foreach ($root in $AllowedRoot) { Secure-Directory $root }
+  if (Test-Path -LiteralPath $ConfigPath) { Secure-File $ConfigPath }
+  $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
+  Secure-File $ConfigPath
+
+  $installedExe = Join-Path $install 'StarHelmLauncher.exe'
+  & $installedExe verify --config $ConfigPath
+  if ($LASTEXITCODE -ne 0) { throw "launcher verification failed: $LASTEXITCODE" }
+  "INSTALLED=$installedExe"
+  "LAUNCHER_SHA256=$hash"
+  "CONFIG=$ConfigPath"
+  "TRUSTED_SUBJECTS=current-user($current),SYSTEM,Administrators"
+}
+finally {
+  if (Test-Path -LiteralPath $publish) { Remove-Item -LiteralPath $publish -Recurse -Force -ErrorAction SilentlyContinue }
+}

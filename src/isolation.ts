@@ -77,6 +77,38 @@ export function isIsolationEnforcement(value: unknown): value is IsolationEnforc
   );
 }
 
+/**
+ * Mints a branded enforcement. Only code that has verified an actual OS-level
+ * launcher may call this; configuration files and plain objects cannot create
+ * an enforcement because they cannot supply the branded object returned here.
+ */
+export function createIsolationEnforcement(input: {
+  id: string;
+  purpose: SpawnPurpose;
+  mechanism: IsolationMechanism;
+  measuredAt: string;
+  evidencePath: string;
+  spawn: EnforcedSpawn;
+}): IsolationEnforcement {
+  if (!input.id.trim()) throw new Error('enforcement id is required');
+  if (!SPAWN_PURPOSES.includes(input.purpose)) throw new Error('invalid enforcement purpose');
+  if (!(ALLOWED_ISOLATION_MECHANISMS as readonly string[]).includes(input.mechanism)) {
+    throw new Error('invalid enforcement mechanism');
+  }
+  if (!input.measuredAt.trim()) throw new Error('enforcement measurement time is required');
+  if (!input.evidencePath.trim()) throw new Error('enforcement evidence path is required');
+  if (typeof input.spawn !== 'function') throw new Error('enforcement spawn function is required');
+  return Object.freeze({
+    [ENFORCEMENT_BRAND]: true as const,
+    id: input.id,
+    purpose: input.purpose,
+    mechanism: input.mechanism,
+    measuredAt: input.measuredAt,
+    evidencePath: input.evidencePath,
+    spawn: input.spawn,
+  });
+}
+
 export interface LaunchPathStatus {
   implemented: boolean;
   reason: string;

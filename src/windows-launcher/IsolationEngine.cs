@@ -1,0 +1,443 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+namespace StarHelm.Launcher;
+
+internal sealed record ProfileInfo(
+  bool Created,
+  bool Reused,
+  string CreateHResult,
+  string DeriveHResult,
+  bool FolderResolved,
+  string FolderPath);
+
+internal sealed class AppContainer : IDisposable
+{
+  // HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS). Only this result permits deriving
+  // an existing SID; a successful derive alone never proves profile existence.
+  private const int AlreadyExists = unchecked((int)0x800700B7);
+
+  internal SecurityIdentifier Sid { get; }
+  internal ProfileInfo Info { get; }
+
+  internal AppContainer(string name)
+  {
+    int create = CreateAppContainerProfile(name, name, "StarHelm trusted launcher", 0, 0, out nint sid);
+    bool created = create == 0;
+    int derive = -1;
+    nint identity;
+    if (created)
+    {
+      identity = sid;
+    }
+    else if (create == AlreadyExists)
+    {
+      derive = DeriveAppContainerSidFromAppContainerName(name, out nint derived);
+      if (derive != 0) Marshal.ThrowExceptionForHR(derive);
+      identity = derived;
+    }
+    else
+    {
+      Marshal.ThrowExceptionForHR(create);
+      throw new InvalidOperationException("CreateAppContainerProfile failed without an HRESULT");
+    }
+
+    try
+    {
+      Sid = new SecurityIdentifier(identity);
+      int folderHr = GetAppContainerFolderPath(Sid.Value, out nint folder);
+      string path = folderHr == 0 && folder != 0 ? Marshal.PtrToStringUni(folder) ?? string.Empty : string.Empty;
+      if (folder != 0) Marshal.FreeCoTaskMem(folder);
+      if (folderHr != 0 || string.IsNullOrWhiteSpace(path))
+        throw new InvalidOperationException($"AppContainer profile folder is not resolvable (hr=0x{folderHr:X8})");
+      Info = new ProfileInfo(created, !created, $"0x{create:X8}",
+        derive < 0 ? "not-called" : $"0x{derive:X8}", true, path);
+    }
+    finally { FreeSid(identity); }
+  }
+
+  // Profiles are deliberately persistent: a launch must not depend on a
+  // short-lived profile that disappears with one verification process.
+  public void Dispose() { }
+
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int CreateAppContainerProfile(string name, string displayName, string description, nint caps, uint count, out nint sid);
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int DeriveAppContainerSidFromAppContainerName(string name, out nint sid);
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int GetAppContainerFolderPath(string sid, out nint path);
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+  private static extern int DeleteAppContainerProfile(string name);
+  [DllImport("advapi32.dll")]
+  private static extern nint FreeSid(nint sid);
+}
+
+internal sealed record RunRequest(
+  LauncherConfig Config,
+  string LauncherPath,
+  string ConfigPath,
+  string Purpose,
+  string Executable,
+  IReadOnlyList<string> Arguments,
+  string WorkingDirectory,
+  string AuditPath,
+  uint TimeoutMs,
+  SecurityIdentifier ProfileSid);
+
+internal sealed record RunResult(int ExitCode, bool TimedOut, uint ActiveProcesses, long DurationMs, string Status);
+
+internal static unsafe class IsolationEngine
+{
+  private const nuint SecurityCapabilitiesAttribute = 0x00020009;
+  private const nuint HandleListAttribute = 0x00020002;
+  private const nuint JobListAttribute = 0x0002000D;
+  private const uint TimeoutExitCode = 123;
+
+  internal static RunResult Run(RunRequest request)
+  {
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    string stagedExecutable = StageExecutable(request);
+    string command = BuildCommand(stagedExecutable, request.Arguments);
+    using var job = NewJob();
+    using var stdio = new CheckStdio();
+    GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
+    GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
+    GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
+    GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
+    GrantTraverseOn(request.WorkingDirectory, request.ProfileSid);
+    using var profile = new DirectoryGrant(request.WorkingDirectory, request.ProfileSid);
+
+    byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
+    request.ProfileSid.GetBinaryForm(sidBytes, 0);
+    uint exitCode;
+    bool timedOut = false;
+    fixed (byte* sidPointer = sidBytes)
+    {
+      var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
+      exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio);
+      if (exitCode == TimeoutExitCode) timedOut = true;
+    }
+    uint active = DrainJob(job);
+    clock.Stop();
+    var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, timedOut ? "timeout" : "exited");
+    WriteAudit(request, result, command);
+    return result;
+  }
+
+  private static string BuildCommand(string executable, IReadOnlyList<string> args)
+  {
+    var text = new StringBuilder(Quote(executable));
+    foreach (string arg in args) text.Append(' ').Append(Quote(arg));
+    return text.ToString();
+  }
+
+  private static string Quote(string value)
+  {
+    var text = value.Replace("\"", "\\\"", StringComparison.Ordinal);
+    if (text.EndsWith("\\", StringComparison.Ordinal)) text += '\\';
+    return '"' + text + '"';
+  }
+
+  private static string BuildEnvironment()
+  {
+    string systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    return $"DOTNET_EnableDiagnostics=0\0LOCALAPPDATA={local}\0SystemRoot={systemRoot}\0\0";
+  }
+
+  private static SafeFileHandle NewJob()
+  {
+    SafeFileHandle job = CreateJobObjectW(0, null);
+    try
+    {
+      Require(!job.IsInvalid, "CreateJobObjectW");
+      var limits = new ExtendedJobLimits { Basic = new BasicJobLimits { Flags = 0x00002000 /* KILL_ON_JOB_CLOSE */ } };
+      Require(SetInformationJobObject(job, 9, ref limits, (uint)sizeof(ExtendedJobLimits)), "SetInformationJobObject");
+      return job;
+    }
+    catch { job.Dispose(); throw; }
+  }
+
+  private static uint CreateAndWait(RunRequest request, string stagedExecutable, SafeFileHandle job, string command, string environment,
+    SecurityCapabilities* caps, CheckStdio stdio)
+  {
+    nuint size = 0;
+    if (InitializeProcThreadAttributeList(0, 3, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
+      throw new InvalidOperationException("Could not size process attributes");
+    nint list = Marshal.AllocHGlobal(checked((nint)size));
+    try
+    {
+      Require(InitializeProcThreadAttributeList(list, 3, 0, ref size), "InitializeProcThreadAttributeList");
+      try
+      {
+        Require(UpdateProcThreadAttribute(list, 0, SecurityCapabilitiesAttribute, (nint)caps, (nuint)sizeof(SecurityCapabilities), 0, 0), "SECURITY_CAPABILITIES");
+        nint jobValue = job.DangerousGetHandle();
+        Require(UpdateProcThreadAttribute(list, 0, JobListAttribute, (nint)(&jobValue), (nuint)sizeof(nint), 0, 0), "JOB_LIST");
+        nint* handles = stackalloc nint[3] { stdio.InputHandle, stdio.OutputHandle, stdio.ErrorHandle };
+        Require(UpdateProcThreadAttribute(list, 0, HandleListAttribute, (nint)handles, (nuint)(3 * sizeof(nint)), 0, 0), "HANDLE_LIST");
+        var startup = new StartupInfoEx
+        {
+          Info = new StartupInfo
+          {
+            Size = (uint)sizeof(StartupInfoEx), Flags = 0x00000100,
+            StdIn = handles[0], StdOut = handles[1], StdErr = handles[2],
+          },
+          Attributes = list,
+        };
+        const uint flags = 0x00000004 | 0x00000400 | 0x00080000 | 0x08000000;
+        ProcessInfo info;
+        fixed (char* env = environment)
+        {
+          if (!CreateProcessW(stagedExecutable, new StringBuilder(command), 0, 0, true, flags, (nint)env, request.WorkingDirectory, ref startup, out info))
+          {
+            int code = Marshal.GetLastWin32Error();
+            throw new Win32Exception(code, $"CreateProcessW failed for [{command}] in [{request.WorkingDirectory}]: {new Win32Exception(code).Message}");
+          }
+        }
+        using var process = new SafeFileHandle(info.Process, ownsHandle: true);
+        using var thread = new SafeFileHandle(info.Thread, ownsHandle: true);
+        bool resumed = false;
+        try
+        {
+          VerifyBeforeResume(process, job, request.ProfileSid);
+          Require(ResumeThread(thread) == 1, "ResumeThread");
+          resumed = true;
+          uint wait = WaitForSingleObject(process, request.TimeoutMs);
+          if (wait == 258)
+          {
+            Require(TerminateJobObject(job, TimeoutExitCode), "TerminateJobObject (timeout)");
+            Require(WaitForSingleObject(process, 5000) == 0, "wait for timed-out process");
+            return TimeoutExitCode;
+          }
+          Require(wait == 0, "WaitForSingleObject");
+          Require(GetExitCodeProcess(process, out uint code), "GetExitCodeProcess");
+          return code;
+        }
+        finally { if (!resumed) Require(TerminateProcess(process, 2), "TerminateProcess (rejected suspended payload)"); }
+      }
+      finally { DeleteProcThreadAttributeList(list); }
+    }
+    finally { Marshal.FreeHGlobal(list); }
+  }
+
+  private static uint DrainJob(SafeFileHandle job)
+  {
+    Require(TerminateJobObject(job, TimeoutExitCode), "TerminateJobObject (drain)");
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    do
+    {
+      Require(QueryInformationJobObject(job, 1, out JobAccounting accounting, (uint)sizeof(JobAccounting), 0), "QueryInformationJobObject");
+      if (accounting.ActiveProcesses == 0) return 0;
+      Thread.Sleep(20);
+    } while (clock.ElapsedMilliseconds < 5000);
+    throw new TimeoutException("Job did not report zero active processes");
+  }
+
+  private static void VerifyBeforeResume(SafeFileHandle process, SafeFileHandle job, SecurityIdentifier expected)
+  {
+    Require(IsProcessInJob(process, job, out bool assigned), "IsProcessInJob");
+    if (!assigned) throw new InvalidOperationException("payload is not in the Job");
+    Require(OpenProcessToken(process, 0x0008, out SafeFileHandle token), "OpenProcessToken");
+    using (token)
+    {
+      Require(GetTokenInformation(token, 29, out uint isAppContainer, 4, out _), "TokenIsAppContainer");
+      if (isAppContainer != 1 || !QueryToken(token, 31, p => new SecurityIdentifier(Marshal.ReadIntPtr(p)).Equals(expected)) ||
+          !QueryToken(token, 30, p => Marshal.ReadInt32(p) == 0))
+        throw new InvalidOperationException("payload token is not the expected capability-free AppContainer token");
+    }
+  }
+
+  private static bool QueryToken(SafeFileHandle token, int kind, Func<nint, bool> predicate)
+  {
+    if (GetTokenInformation(token, kind, 0, 0, out uint length) || Marshal.GetLastWin32Error() != 122 || length == 0)
+      throw new InvalidOperationException($"Could not size token information class {kind}");
+    nint buffer = Marshal.AllocHGlobal(checked((nint)length));
+    try
+    {
+      Require(GetTokenInformation(token, kind, buffer, length, out _), $"GetTokenInformation({kind})");
+      return predicate(buffer);
+    }
+    finally { Marshal.FreeHGlobal(buffer); }
+  }
+
+  private static string StageExecutable(RunRequest request)
+  {
+    string source = Path.GetFullPath(request.Executable);
+    string hash = ConfigLoader.Sha256(source);
+    string directory = Path.Combine(request.Config.AuditDir, "runtime", hash[..12]);
+    Directory.CreateDirectory(directory);
+    foreach (string file in Directory.EnumerateFiles(Path.GetDirectoryName(source)!))
+      File.Copy(file, Path.Combine(directory, Path.GetFileName(file)), overwrite: true);
+    string target = Path.Combine(directory, Path.GetFileName(source));
+    if (!File.Exists(target) || ConfigLoader.Sha256(target) != hash) throw new InvalidOperationException("staged executable hash mismatch");
+    var acl = new DirectoryInfo(directory).GetAccessControl();
+    acl.AddAccessRule(new FileSystemAccessRule(request.ProfileSid, FileSystemRights.ReadAndExecute,
+      InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+    new DirectoryInfo(directory).SetAccessControl(acl);
+    return target;
+  }
+
+  private static void GrantTraverseOn(string? path, SecurityIdentifier sid)
+  {
+    if (string.IsNullOrWhiteSpace(path)) return;
+    var directory = new DirectoryInfo(Path.GetFullPath(path));
+    if (!directory.Exists) return;
+    var acl = directory.GetAccessControl();
+    acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Traverse, AccessControlType.Allow));
+    directory.SetAccessControl(acl);
+  }
+
+  private sealed class DirectoryGrant : IDisposable
+  {
+    private readonly DirectoryInfo directory;
+    private readonly SecurityIdentifier sid;
+    private readonly bool labeled;
+
+    internal DirectoryGrant(string path, SecurityIdentifier sid)
+    {
+      directory = new DirectoryInfo(path);
+      this.sid = sid;
+      var acl = directory.GetAccessControl();
+      acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Modify,
+        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+      directory.SetAccessControl(acl);
+      string icacls = Path.Combine(Environment.SystemDirectory, "icacls.exe");
+      using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(icacls)
+      {
+        UseShellExecute = false, CreateNoWindow = true,
+        ArgumentList = { directory.FullName, "/setintegritylevel", "(OI)(CI)L", "/T", "/Q" },
+      }) ?? throw new InvalidOperationException("Could not start icacls");
+      process.WaitForExit(10_000);
+      labeled = process.ExitCode == 0;
+      if (!labeled) throw new InvalidOperationException("icacls failed to set the low integrity label");
+    }
+
+    public void Dispose() { _ = sid; _ = labeled; _ = directory; }
+  }
+
+  private sealed class CheckStdio : IDisposable
+  {
+    private readonly SafeFileHandle input;
+    private readonly SafeFileHandle output;
+    private readonly SafeFileHandle error;
+    internal CheckStdio()
+    {
+      var inherit = new SecurityAttributes { Size = (uint)sizeof(SecurityAttributes), Inherit = 1 };
+      Require(CreatePipe(out input, out SafeFileHandle writer, ref inherit, 0), "CreatePipe(stdin)");
+      writer.Dispose();
+      output = DuplicateStandardWriter(-11);
+      try { error = DuplicateStandardWriter(-12); }
+      catch { output.Dispose(); throw; }
+    }
+    internal nint InputHandle => input.DangerousGetHandle();
+    internal nint OutputHandle => output.DangerousGetHandle();
+    internal nint ErrorHandle => error.DangerousGetHandle();
+    public void Dispose() { error.Dispose(); output.Dispose(); input.Dispose(); }
+  }
+
+  private static SafeFileHandle DuplicateStandardWriter(int stream)
+  {
+    nint process = GetCurrentProcess();
+    nint handle = GetStdHandle(stream);
+    if (GetFileType(handle) != 3) throw new InvalidOperationException("launcher stdout/stderr must be pipes");
+    Require(DuplicateHandle(process, handle, process, out SafeFileHandle duplicate, 0, true, 2), "DuplicateHandle(stdio)");
+    return duplicate;
+  }
+
+  private static void WriteAudit(RunRequest request, RunResult result, string command)
+  {
+    var record = new
+    {
+      schemaVersion = 1,
+      status = result.Status,
+      purpose = request.Purpose,
+      executable = request.Executable,
+      commandLine = command,
+      cwd = request.WorkingDirectory,
+      exitCode = result.ExitCode,
+      timedOut = result.TimedOut,
+      durationMs = result.DurationMs,
+      activeProcesses = result.ActiveProcesses,
+      profileSid = request.ProfileSid.Value,
+      launcherSha256 = ConfigLoader.LauncherIdentity(request.LauncherPath),
+      configSha256 = ConfigLoader.Sha256(request.ConfigPath),
+      generatedAt = DateTimeOffset.UtcNow.ToString("o"),
+    };
+    var json = JsonSerializer.Serialize(record, new JsonSerializerOptions { WriteIndented = true });
+    using var stream = new FileStream(request.AuditPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+    var bytes = Encoding.UTF8.GetBytes(json);
+    stream.Write(bytes);
+    stream.Flush(flushToDisk: true);
+  }
+
+  private static void Require(bool ok, string operation)
+  {
+    if (!ok)
+    {
+      int code = Marshal.GetLastWin32Error();
+      throw new Win32Exception(code, $"{operation}: {new Win32Exception(code).Message} ({code})");
+    }
+  }
+
+  [StructLayout(LayoutKind.Sequential)] private struct SecurityAttributes { public uint Size; public nint Descriptor; public int Inherit; }
+  [StructLayout(LayoutKind.Sequential)] private struct SecurityCapabilities { public nint AppContainerSid, Capabilities; public uint Count, Reserved; }
+  [StructLayout(LayoutKind.Sequential)] private struct StartupInfoEx { public StartupInfo Info; public nint Attributes; }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct StartupInfo
+  {
+    public uint Size; public nint Reserved, Desktop, Title;
+    public uint X, Y, XSize, YSize, XCount, YCount, FillAttribute, Flags;
+    public ushort ShowWindow, ReservedSize;
+    public nint Reserved2, StdIn, StdOut, StdErr;
+  }
+  [StructLayout(LayoutKind.Sequential)] private struct ProcessInfo { public nint Process, Thread; public uint Pid, Tid; }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct JobAccounting
+  {
+    public long TotalUserTime, TotalKernelTime, PeriodTotalUserTime, PeriodTotalKernelTime;
+    public uint PageFaultCount, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct BasicJobLimits
+  {
+    public long ProcessUserTimeLimit, JobUserTimeLimit; public uint Flags;
+    public nuint MinWorkingSetSize, MaxWorkingSetSize; public uint ActiveProcessLimit;
+    public nuint Affinity; public uint PriorityClass, SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ExtendedJobLimits
+  {
+    public BasicJobLimits Basic;
+    public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+    public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+  }
+
+  [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(SafeFileHandle process, uint access, out SafeFileHandle token);
+  [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(SafeFileHandle token, int kind, nint buffer, uint size, out uint returned);
+  [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(SafeFileHandle token, int kind, out uint value, uint size, out uint returned);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)] private static extern SafeFileHandle CreateJobObjectW(nint attributes, string? name);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref ExtendedJobLimits limits, uint size);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool IsProcessInJob(SafeFileHandle process, SafeFileHandle job, out bool assigned);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool InitializeProcThreadAttributeList(nint list, int count, int flags, ref nuint size);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, nint value, nuint size, nint prev, nint returned);
+  [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(nint list);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  private static extern bool CreateProcessW(string application, StringBuilder command, nint processAttributes, nint threadAttributes,
+    bool inherit, uint flags, nint env, string directory, ref StartupInfoEx startup, out ProcessInfo result);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern uint ResumeThread(SafeFileHandle thread);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int informationClass, out JobAccounting information, uint length, nint returnedLength);
+  [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes attributes, uint size);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern nint GetStdHandle(int stream);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetFileType(nint handle);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DuplicateHandle(nint srcProcess, nint srcHandle, nint destProcess, out SafeFileHandle destHandle, uint access, bool inherit, uint options);
+  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateProcess(SafeFileHandle process, uint code);
+}
