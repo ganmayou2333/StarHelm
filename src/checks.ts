@@ -1,0 +1,169 @@
+import { spawn } from 'node:child_process';
+import { createWriteStream, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import type { CheckExecutor, CheckRunContext, CheckRunResult } from './agents.js';
+import { commandLineOf, type CheckConfig } from './config.js';
+import { messageOf } from './errors.js';
+import type { PermissionGate } from './permissions.js';
+import type { ProcessControl, ProcessRegistry } from './processes.js';
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === 'function') timer.unref();
+  });
+}
+
+/**
+ * Runs a formal check as an independent child process, streaming its output into
+ * StarHelm's own log file. It refuses to start at all until the permission
+ * boundary is verified: a plain subprocess is not isolation, and this adapter
+ * does not pretend otherwise.
+ */
+export class LocalCheckExecutor implements CheckExecutor {
+  readonly kind = 'local-process';
+  private readonly gate: PermissionGate;
+  private readonly processes: ProcessRegistry;
+  private readonly control: ProcessControl;
+  private readonly now: () => Date;
+  private readonly killGraceMs: number;
+
+  constructor(options: {
+    gate: PermissionGate;
+    processes: ProcessRegistry;
+    control: ProcessControl;
+    now: () => Date;
+    killGraceMs?: number;
+  }) {
+    this.gate = options.gate;
+    this.processes = options.processes;
+    this.control = options.control;
+    this.now = options.now;
+    this.killGraceMs = options.killGraceMs ?? 10_000;
+  }
+
+  async run(check: CheckConfig, context: CheckRunContext): Promise<CheckRunResult> {
+    // Refuse before spawning anything; this is the only place a formal check
+    // could execute locally, so the guard cannot be bypassed accidentally.
+    this.gate.assert('checks');
+    if (context.signal.aborted) {
+      return { status: 'cancelled', exitCode: null, durationMs: 0 };
+    }
+    mkdirSync(path.dirname(context.logPath), { recursive: true });
+
+    const startedAt = this.now();
+    const log = createWriteStream(context.logPath, { flags: 'w' });
+    const write = (text: string): void => {
+      if (!log.destroyed) log.write(text);
+    };
+    write('# StarHelm formal check\n');
+    write(`# id: ${check.id}\n`);
+    write(`# title: ${check.title}\n`);
+    write(`# required: ${check.required}\n`);
+    write(`# command: ${commandLineOf(check)}\n`);
+    write(`# cwd: ${path.join(context.worktreePath, check.cwd)}\n`);
+    write(`# started: ${startedAt.toISOString()}\n\n`);
+
+    let exitCode: number | null = null;
+    let timedOut = false;
+    let cancelled = false;
+    let spawnError: string | null = null;
+    let exitObserved = false;
+
+    const child = spawn(check.command, check.args, {
+      cwd: path.join(context.worktreePath, check.cwd),
+      env: {
+        ...process.env,
+        STARHELM_TASK_ID: context.taskId,
+        STARHELM_CHECK_ID: check.id,
+      },
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+
+    const pid = child.pid;
+    let finishHandle: ((code: number | null) => void) | null = null;
+    if (typeof pid === 'number') {
+      finishHandle = context.track(pid, `check:${check.id}`, {
+        command: check.command,
+        args: check.args,
+      });
+    }
+
+    child.stdout.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
+
+    const kill = (): void => {
+      if (typeof pid === 'number') void this.control.killTree(pid);
+    };
+
+    const closed = new Promise<{ code: number | null }>((resolve) => {
+      child.once('error', (error) => {
+        spawnError = messageOf(error);
+        resolve({ code: null });
+      });
+      child.once('close', (code) => {
+        exitObserved = true;
+        resolve({ code });
+      });
+    });
+
+    const abortHandler = (): void => {
+      cancelled = true;
+      kill();
+    };
+    context.signal.addEventListener('abort', abortHandler, { once: true });
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, check.timeoutMs);
+
+    // A killed process should close, but never let a stuck child hang the run.
+    const raced = await Promise.race([
+      closed,
+      delay(check.timeoutMs + this.killGraceMs).then(() => ({ code: null, stuck: true as const })),
+    ]);
+    exitCode = raced.code;
+    clearTimeout(timeoutTimer);
+    context.signal.removeEventListener('abort', abortHandler);
+
+    if ('stuck' in raced && raced.stuck) {
+      kill();
+      spawnError ??= 'child process did not exit after the kill signal';
+    }
+    if (!exitObserved && typeof pid === 'number') {
+      // The close event may arrive slightly later; ask the OS once more.
+      if (this.control.isAlive(pid)) spawnError ??= 'child process is still running';
+    }
+    if (finishHandle) finishHandle(exitCode);
+
+    const durationMs = Math.max(0, this.now().getTime() - startedAt.getTime());
+    let status: CheckRunResult['status'];
+    if (cancelled) status = 'cancelled';
+    else if (spawnError) status = 'error';
+    else if (timedOut) status = 'timed_out';
+    else if (exitCode === 0) status = 'passed';
+    else status = 'failed';
+
+    write(`\n# exit code: ${exitCode === null ? 'none' : exitCode}\n`);
+    write(`# duration_ms: ${durationMs}\n`);
+    write(`# status: ${status}\n`);
+    if (spawnError) write(`# error: ${spawnError}\n`);
+    if (timedOut) write(`# timed out after ${check.timeoutMs}ms\n`);
+
+    await new Promise<void>((resolve) => {
+      log.end(() => resolve());
+    });
+
+    return {
+      status,
+      exitCode,
+      durationMs,
+      logPath: context.logPath,
+      ...(spawnError ? { error: spawnError } : {}),
+    };
+  }
+}

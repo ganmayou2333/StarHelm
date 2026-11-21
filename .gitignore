@@ -1,9 +1,6 @@
-# Local configuration and secrets
-.env
-.env.*
-!.env.example
+# Build output
+dist/
+node_modules/
 
-# Operating system files
-.DS_Store
-Thumbs.db
-Desktop.ini
+# StarHelm local test instances
+.starhelm/
