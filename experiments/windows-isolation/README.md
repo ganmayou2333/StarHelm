@@ -58,6 +58,24 @@ if ($LASTEXITCODE -ne 0) { throw "worktree check fixture failed: $LASTEXITCODE" 
 
 **工具链限制实测：** 默认的 Node 主脚本路径解析会对 `C:\` 调用 `lstat`，在该 AppContainer 中得到 `EPERM`。固定测试使用 `--preserve-symlinks-main` 运行自己生成的普通文件，不扩大目录 ACL。这不是对任意项目、链接或依赖树的兼容方案。
 
-这些是单机、固定检查的结果，不等同于通用沙箱验证。未覆盖 `npm test` 工具链、任意 `.git` 元数据读取、重解析点与真实仓库、全面网络边界、生产日志和取消恢复；也未验证 Codex 客户端连模型而代理命令禁网的分层方案。正式检查与真实 Codex 继续硬拒绝。接入生产前应单独设计工具链策略、日志证据与 Job 生命周期，不能用固定探针结果为二者放行。
+## StarHelm 完整任务集成测试
+
+仍使用上面发布的 `IsolationProbe.exe`。在仓库根目录显式指定可信的本地发布目录后运行：
+
+```powershell
+$env:STARHELM_WINDOWS_TEST_PUBLISH = (Resolve-Path .\experiments\windows-isolation\bin\Release\net10.0-windows\win-x64\publish).Path
+npm test
+```
+
+不设置该环境变量时，普通测试不会启动原生帮助程序。这个设置只被测试读取，不是 StarHelm 配置项或生产放行开关。测试将帮助程序和 Node 复制到自建临时仓库旁；通过已有 `CheckExecutor` 接口注入测试适配器，工作树、人工审批、SQLite、状态机与报告均使用实际核心代码。Helm 和写入型代理仍为 fake。
+
+- 启动器在收到宿主通过控制管道发出的启动字节前，不授予工作树权限、不启动检查。宿主先登记启动器 PID；登记失败时不发启动字节。
+- 检查只能执行随测试发布的固定脚本。工作树和运行时只读，写入探针仅使用 AppContainer 的临时目录。检查进程继承的 stdin 是 EOF，不是宿主的控制管道。
+- 宿主取消时关闭控制管道，不对这个 Job 调用 `taskkill`。启动器超时或观察到控制管道 EOF 后，通过 Job 结束进程并查询活跃进程数。启动器确认归零后才在宿主侧写完成凭据；它和脚本退出码分开，脚本输出不能替代凭据。核心持久化已关闭日志的 SHA-256，并在 JSON 报告中引用。
+- 真实 Windows 验证包含成功、检查退出 `42`、超时、取消、非白名单参数拒绝，以及只强制终止 StarHelm 宿主的崩溃测试。崩溃后，重启将未完成检查记为错误、保留未验证日志且不补算哈希，不重新执行任务。
+
+这条集成路径仅支持测试夹具，不是面向操作者的通用 Windows 检查入口。生产接入仍需可信帮助程序的安装/身份策略、真实工具链的只读输入与临时输出策略，以及启动器异常死亡（而不仅是 StarHelm 宿主死亡）后对 Job 完整退出的持久确认。当前生产闸门和两条 Codex 路径均未开启。
+
+这些是单机、固定检查的结果，不等同于通用沙箱验证。未覆盖 `npm test` 工具链、任意 `.git` 元数据读取、重解析点与真实仓库、全面网络边界、生产帮助程序故障与恢复；也未验证 Codex 客户端连模型而代理命令禁网的分层方案。正式检查与真实 Codex 继续硬拒绝。接入生产前应单独设计工具链策略、日志证据与 Job 生命周期，不能用固定探针结果为二者放行。
 
 Win32 参考（Microsoft）：[AppContainer 启动](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer)、[Job Objects](https://learn.microsoft.com/windows/win32/procthread/job-objects)、[进程属性](https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)。

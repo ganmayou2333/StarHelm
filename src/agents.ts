@@ -169,8 +169,8 @@ export interface CheckRunContext {
   logPath: string;
   signal: AbortSignal;
   taskId: string;
-  /** Finish the registration only after the process has exited. */
-  track(pid: number, role: string, command?: unknown): (exitCode: number | null) => void;
+  /** A supervised launcher may provide an idempotent stop request tied to its live control channel. */
+  track(pid: number, role: string, command?: unknown, stop?: () => void): (exitCode: number | null) => void;
 }
 
 export type CheckRunStatus = 'passed' | 'failed' | 'timed_out' | 'error' | 'cancelled';

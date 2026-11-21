@@ -1000,7 +1000,7 @@ export class StarHelm {
               logPath,
               signal: checkSignal,
               taskId,
-              track: (pid, role, command) => this.trackProcess(taskId, pid, role, command),
+              track: (pid, role, command, stop) => this.trackProcess(taskId, pid, role, command, stop),
             }),
             checkGuard.promise,
           ]);
@@ -1345,12 +1345,13 @@ export class StarHelm {
     pid: number,
     role: string,
     command?: unknown,
+    stop?: () => void,
   ): (exitCode: number | null) => void {
     let handle: number | null = null;
     try {
-      handle = this.processes.track(taskId, pid, role, command);
-    } catch {
-      handle = null;
+      handle = this.processes.track(taskId, pid, role, command, stop);
+    } catch (error) {
+      if (stop) throw error; // A supervised launcher must not arm before durable registration.
     }
     return (exitCode: number | null) => {
       if (handle === null) return;
@@ -1480,6 +1481,17 @@ export class StarHelm {
         const uncertainPids = this.confirmTrackedProcessExits(row.id);
         const at = this.now().toISOString();
         const reason = `任务在 ${row.status} 阶段被中断；StarHelm 未自动续跑或重派`;
+        // A file may have been flushed by the check when the host died, but the host
+        // did not commit a result. Preserve it as diagnostics, never hash it as evidence.
+        for (const check of this.store.listCheckRuns(row.id, row.attempt)) {
+          if (check.status !== 'running') continue;
+          this.store.updateCheckRun(check.id, {
+            status: 'error',
+            finished_at: at,
+            log_sha256: null,
+            error: 'host interrupted before confirming check completion',
+          });
+        }
         this.store.updateTask(row.id, {
           status: 'interrupted',
           outcome: 'interrupted',

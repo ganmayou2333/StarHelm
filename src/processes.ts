@@ -54,6 +54,7 @@ export class ProcessRegistry {
   private readonly store: Store;
   private readonly control: ProcessControl;
   private readonly now: () => Date;
+  private readonly ownedStops = new Map<number, () => void>();
 
   constructor(store: Store, control: ProcessControl, now: () => Date) {
     this.store = store;
@@ -61,12 +62,15 @@ export class ProcessRegistry {
     this.now = now;
   }
 
-  track(taskId: string, pid: number, role: string, command: unknown): number {
-    return this.store.addProcess(taskId, pid, role, command, this.now().toISOString());
+  track(taskId: string, pid: number, role: string, command: unknown, stop?: () => void): number {
+    const id = this.store.addProcess(taskId, pid, role, command, this.now().toISOString());
+    if (stop) this.ownedStops.set(id, stop);
+    return id;
   }
 
   end(handle: number, exitCode: number | null): void {
     this.store.endProcess(handle, this.now().toISOString(), exitCode);
+    this.ownedStops.delete(handle);
   }
 
   open(taskId?: string): ProcessRow[] {
@@ -91,7 +95,10 @@ export class ProcessRegistry {
   async killOpen(taskId?: string): Promise<{ attempted: number; stillAlive: number[] }> {
     const open = this.open(taskId);
     for (const row of open) {
-      if (this.control.isAlive(row.pid)) await this.control.killTree(row.pid);
+      if (!this.control.isAlive(row.pid)) continue;
+      const stop = this.ownedStops.get(row.id);
+      if (stop) stop();
+      else await this.control.killTree(row.pid);
     }
     return { attempted: open.length, stillAlive: this.reapExited(taskId).map(({ pid }) => pid) };
   }

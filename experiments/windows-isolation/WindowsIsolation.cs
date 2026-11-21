@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -58,8 +59,22 @@ internal static unsafe class WindowsIsolation
         return Run(sid, exe, command, work, mode == "timeout" ? 4500u : 15_000u, false, forwardOutput: true);
     }
 
+    internal enum Disposition { Exited, TimedOut, Cancelled }
+    internal sealed record CheckExit(Disposition Disposition, uint? ExitCode);
+
+    internal static CheckExit RunTaskFixture(SecurityIdentifier sid, string worktree, string mode, uint timeoutMs, Task<int> owner)
+    {
+        string exe = Path.Combine(AppContext.BaseDirectory, "node.exe");
+        string script = Path.Combine(AppContext.BaseDirectory, "task fixture.cjs");
+        var command = new StringBuilder($"\"{exe}\" --preserve-symlinks-main \"{script}\" {mode}");
+        CheckExit? result = null;
+        Run(sid, exe, command, worktree, timeoutMs, false, forwardOutput: true,
+            owner: owner, report: stopped => result = stopped);
+        return result ?? throw new InvalidOperationException("Missing Job completion");
+    }
+
     private static uint Run(SecurityIdentifier sid, string exe, StringBuilder command, string work,
-        uint timeoutMs, bool rejectInvalidJob, bool forwardOutput)
+        uint timeoutMs, bool rejectInvalidJob, bool forwardOutput, Task<int>? owner = null, Action<CheckExit>? report = null)
     {
         // LOCALAPPDATA is needed at process creation on the tested host. Windows supplies
         // profile-specific TEMP/TMP for the AppContainer; the harness verifies the result.
@@ -73,12 +88,12 @@ internal static unsafe class WindowsIsolation
         fixed (byte* sidPointer = sidBytes)
         {
             var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
-            return CreateAndWait(exe, command, work, environment, job, &jobValue, &caps, stdio, timeoutMs);
+            return CreateAndWait(exe, command, work, environment, job, &jobValue, &caps, stdio, timeoutMs, owner, report);
         }
     }
 
     private static uint CreateAndWait(string exe, StringBuilder command, string work, string environment,
-        SafeFileHandle job, nint* jobValue, SecurityCapabilities* caps, CheckStdio? stdio, uint timeoutMs)
+        SafeFileHandle job, nint* jobValue, SecurityCapabilities* caps, CheckStdio? stdio, uint timeoutMs, Task<int>? owner, Action<CheckExit>? report)
     {
         nuint size = 0;
         int attributeCount = stdio is null ? 2 : 3;
@@ -122,8 +137,22 @@ internal static unsafe class WindowsIsolation
                 try
                 {
                     VerifyBeforeResume(process, job, caps->AppContainerSid);
+                    if (owner?.IsCompleted == true)
+                    {
+                        DrainJob(job);
+                        report!(new(Disposition.Cancelled, null));
+                        resumed = true; // Already terminated and confirmed empty.
+                        return 0;
+                    }
                     Require(ResumeThread(thread) == 1, "ResumeThread");
                     resumed = true;
+                    if (owner is not null)
+                    {
+                        CheckExit result = WaitForCheck(process, owner, timeoutMs);
+                        DrainJob(job);
+                        report!(result);
+                        return 0;
+                    }
                     uint wait = WaitForSingleObject(process, timeoutMs);
                     if (wait == 258)
                     {
@@ -146,6 +175,36 @@ internal static unsafe class WindowsIsolation
             finally { DeleteProcThreadAttributeList(list); }
         }
         finally { Marshal.FreeHGlobal(list); }
+    }
+
+    private static CheckExit WaitForCheck(SafeFileHandle process, Task<int> owner, uint timeoutMs)
+    {
+        var watch = Stopwatch.StartNew();
+        while (true)
+        {
+            if (owner.IsCompleted) return new(Disposition.Cancelled, null);
+            long remaining = timeoutMs - watch.ElapsedMilliseconds;
+            if (remaining <= 0) return new(Disposition.TimedOut, null);
+            uint wait = WaitForSingleObject(process, (uint)Math.Min(remaining, 25));
+            if (wait == 258) continue;
+            Require(wait == 0, "WaitForSingleObject (check)");
+            Require(GetExitCodeProcess(process, out uint exitCode), "GetExitCodeProcess (check)");
+            return new(Disposition.Exited, exitCode);
+        }
+    }
+
+    private static void DrainJob(SafeFileHandle job)
+    {
+        Require(TerminateJobObject(job, DeadlineExit), "TerminateJobObject (check)");
+        var watch = Stopwatch.StartNew();
+        do
+        {
+            Require(QueryInformationJobObject(job, 1 /* JobObjectBasicAccountingInformation */,
+                out JobAccounting accounting, (uint)sizeof(JobAccounting), 0), "QueryInformationJobObject");
+            if (accounting.ActiveProcesses == 0) return;
+            Thread.Sleep(20);
+        } while (watch.ElapsedMilliseconds < 3000);
+        throw new TimeoutException("Job did not report zero active processes after termination");
     }
 
     // Only hand the fixture an EOF stdin and the two output pipe writers. No general handle inheritance.
@@ -253,6 +312,12 @@ internal static unsafe class WindowsIsolation
     [StructLayout(LayoutKind.Sequential)]
     private struct ProcessInfo { public nint Process, Thread; public uint Pid, Tid; }
     [StructLayout(LayoutKind.Sequential)]
+    private struct JobAccounting
+    {
+        public long TotalUserTime, TotalKernelTime, PeriodTotalUserTime, PeriodTotalKernelTime;
+        public uint PageFaultCount, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
+    [StructLayout(LayoutKind.Sequential)]
     private struct BasicJobLimits
     {
         public long ProcessUserTimeLimit, JobUserTimeLimit;
@@ -309,6 +374,9 @@ internal static unsafe class WindowsIsolation
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(SafeFileHandle job, int informationClass,
+        out JobAccounting information, uint length, nint returnedLength);
     [DllImport("kernel32.dll")]
     private static extern nint GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]

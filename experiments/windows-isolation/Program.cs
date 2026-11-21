@@ -20,6 +20,9 @@ internal static class Program
                 throw new PlatformNotSupportedException("This experiment is for Windows x64");
             if (args.Length == 0) return SmokeTest();
             if (args is ["check-fixture", var node, var git]) return CheckFixture.Run(node, git);
+            if (args is ["task-check", var taskId, var taskMode, var deadline] &&
+                uint.TryParse(deadline, out uint timeoutMs))
+                return TaskCheckFixture.Run(taskId, taskMode, timeoutMs);
             if (args is ["launch-check", var checkSid, var runMode] && runMode is "pass" or "fail" or "timeout" or "cancel")
                 return checked((int)WindowsIsolation.RunFixtureCheck(new SecurityIdentifier(checkSid), runMode));
             if (args is ["probe", var mode, var port, var address] && int.TryParse(port, out int portNumber))
