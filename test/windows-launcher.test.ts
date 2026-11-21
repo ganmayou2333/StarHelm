@@ -17,6 +17,7 @@ import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { loadWindowsLauncherEnforcement, preflightWindowsLauncher, readLaunchEvidence } from '../src/windows-launcher.js';
+import { createWorkspace, openInstance, rejectsWith } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
 const launcher = process.env.STARHELM_LAUNCHER_EXE;
@@ -683,6 +684,42 @@ test('a launcher whose host is gone records a closed receipt and starts nothing'
   const alive = spawnSync(launcher!, build('host-alive-1', process.pid), { encoding: 'utf8', windowsHide: true });
   assert.equal(alive.status, 0, alive.stderr);
   assert.ok(existsSync(path.join(fixture.work, 'inside.txt')), 'payload did not run for a live host');
+});
+
+test('a new host refuses new tasks after a real launcher was killed mid-run', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
+  const fixture = makeTwoTaskFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+
+  const started = path.join(fixture.workA, 'started.marker');
+  const slow = path.join(fixture.workA, 'slow.cjs');
+  writeFileSync(slow, `
+const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(started)}, 'started');
+const end = Date.now() + 120000;
+while (Date.now() < end) { /* stays alive until the launcher dies */ }
+`);
+  const enforcement = await loadWindowsLauncherEnforcement({ ...loadOptions(fixture.configPath), timeoutMs: 120_000 });
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', slow], {
+    cwd: fixture.workA, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  child.stderr!.setEncoding('utf8').on('data', () => { /* ignore */ });
+  for (let i = 0; i < 300 && !existsSync(started); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(existsSync(started), 'payload did not start');
+  child.kill();
+  await once(child, 'close');
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  const evidence = readLaunchEvidence([fixture.audit]);
+  assert.ok(evidence.some((item) => item.status === 'unconfirmed' && item.host !== null),
+    'a killed launcher left no unconfirmed evidence');
+
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const instance = await openInstance(workspace, { launchReceiptDirs: [fixture.audit] });
+  t.after(() => instance.close());
+  await rejectsWith(instance.createTask({ goal: 'must stay blocked after a real crash' }), 'PROCESS_UNCONFIRMED');
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {
