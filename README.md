@@ -2,7 +2,7 @@
 
 StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库当前实现的是**后端核心**：任务状态机、SQLite 持久化、Git/worktree 管理、执行代理与检查执行器接口、审阅报告、并发互斥与崩溃恢复。
 
-不包含：HTTP 服务、图形界面、CLI 交互层。核心不读 stdin、不决定进度如何渲染；它只通过事件和返回值暴露状态，留给后续 CLI 接线。
+CLI 当前只支持模拟运行；正式 Codex 和检查命令尚未从 CLI 开放。不包含 HTTP 服务或图形界面。
 
 技术栈：TypeScript + Node.js 24 + npm + 本地 SQLite（Node 内置 `node:sqlite`）。除 TypeScript 类型外无运行时依赖。
 
@@ -14,6 +14,43 @@ npm test          # 编译 + 运行全部测试（真实临时 Git 仓库 + 真�
 ```
 
 测试使用临时仓库与临时 StarHelm 数据目录，不会触碰任何主仓库。
+
+## CLI（仅模拟）
+
+```powershell
+npm ci
+npm run build
+npm run starhelm -- --help
+```
+
+准备一个有首次提交、没有未提交改动的**测试仓库**。在仓库之外另存配置文件 `C:\starhelm-demo\starhelm.json`（按需替换路径）：
+
+```json
+{
+  "repoPath": "C:\\work\\demo-repo",
+  "dataDir": "C:\\starhelm-demo\\instance",
+  "checks": [{
+    "id": "demo-check",
+    "title": "演示检查",
+    "command": "demo-not-executed",
+    "args": [],
+    "cwd": ".",
+    "required": true,
+    "timeoutMs": 15000
+  }]
+}
+```
+
+```powershell
+npm run starhelm -- run --config C:\starhelm-demo\starhelm.json --demo --goal "体验任务审批"
+npm run starhelm -- list --config C:\starhelm-demo\starhelm.json
+npm run starhelm -- show <任务ID> --config C:\starhelm-demo\starhelm.json
+npm run starhelm -- clean <任务ID> --config C:\starhelm-demo\starhelm.json
+```
+
+将 `<任务ID>` 替换为 `run` 或 `list` 显示的 ID。`run` 展示拟定的任务单、修改范围和检查配置，输入 `yes` 才会执行；其他回答或输入结束不视为同意。模拟不会调用 Codex，不会执行配置里的检查命令，但会创建真实的 Git 任务分支与 worktree 并写入示例文件。`ready_for_review` 只表示模拟流程跑通，不代表真实任务或测试通过。
+
+`show` 会显示持久化报告（含 diff、检查日志的路径）。`clean` 需要再次确认；它拒绝清理仍有未保存改动的 worktree，只在你自行处理改动后移除 worktree，保留任务分支、报告及日志。不会自动提交、推送或合并。
 
 ## 编程入口
 
@@ -135,7 +172,7 @@ worktree 不是沙箱。真实 Codex 与正式检查在 Windows 权限边界被�
 
 - `LocalCheckExecutor` 与 `CodexCliExecutor` / `CodexCliHelm` 在启动任何进程前调用 `PermissionGate.assert()`。
 - 没有 `isolation` 配置 → `PERMISSION_UNVERIFIED`；证据文件缺失、内容过短或不含所声明的机制 → 同样拒绝。
-- 没有“全权限/关闭沙箱/退回普通子进程”的降级开关。测试里能跑通的是明确标注的 fake（`src/testing/fakes.ts`），它们不代表隔离。
+- 当前权限闸门只检查证明文件，**并不会给子进程应用 Windows 隔离**。不要通过添加 `isolation` 配置来启用真实适配器。CLI 仅使用明确标注的 fake，不代表隔离。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。
 
 ## 尚未接通 / 需要 Windows 实测
@@ -144,12 +181,13 @@ worktree 不是沙箱。真实 Codex 与正式检查在 Windows 权限边界被�
 2. **Windows 隔离机制**：Job Object + restricted token（或 AppContainer）尚未在本机验证；`isolation` 证明文件必须来自真实越权/联网/临时目录访问测试。
 3. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
 4. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
-5. **CLI**：事件与返回值已就绪，交互与进度渲染尚未实现。
+5. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
 
 ## 代码结构
 
 ```
 src/
+  cli.ts         终端模拟流程、任务审批、审阅和显式清理
   core.ts        编排：状态机、审批绑定、证据链、并发/恢复/清理
   state.ts       状态与合法迁移表
   agents.ts      Helm / 执行代理 / 检查执行器接口 + 严格结构化输出校验

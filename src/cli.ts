@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { parseArgs, stripVTControlCharacters } from 'node:util';
+import {
+  FakeCheckExecutor, FakeExecutor, FakeHelm, StarHelm, isStarHelmError,
+  type PlanSnapshot, type StarHelmEvent, type TaskSnapshot,
+} from './index.js';
+
+const help = `StarHelm — Windows 本地任务编排（当前仅支持模拟运行）
+
+用法：
+  starhelm run --config <文件> --demo --goal <任务描述>
+  starhelm list --config <文件>
+  starhelm show <任务 ID> --config <文件>
+  starhelm clean <任务 ID> --config <文件>
+
+--demo 使用模拟 Helm、执行代理和检查器；不会运行 Codex 或配置中的检查命令。
+模拟仍会创建真正的任务 worktree 和示例文件，请使用测试仓库。`;
+
+const output = (line: string) => process.stdout.write(`${line}\n`);
+const DEMO_NOTICE = '模拟模式：不会运行 Codex 或配置中的检查命令。检查结果与验收意见仅用于演示。';
+
+// Treat task/config/report text as data, never as terminal control sequences.
+function safeText(value: string): string {
+  return stripVTControlCharacters(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '�').replace(/\r\n?/gu, '\n');
+}
+
+function quoted(value: string | string[]): string {
+  return safeText(JSON.stringify(value)).replace(/[\u2028\u2029]/gu, ' ');
+}
+
+function displayPath(value: string): string {
+  return safeText(value).replace(/[\n\t\u2028\u2029]/gu, '�');
+}
+
+function demoFile(taskId: string): string {
+  return `starhelm-demo-${taskId}.txt`;
+}
+
+function demoOptions() {
+  return {
+    helm: new FakeHelm({
+      draft: ({ taskId, goal }) => ({
+        objective: goal,
+        scope: { allowedPaths: [demoFile(taskId)], deniedPaths: [] },
+        acceptanceCriteria: [{ id: 'demo-file', description: '仅写入一份模拟产物；不实际实现原任务' }],
+        risk: 'low',
+      }),
+      accept: ({ changes }) => ({
+        approved: true,
+        reasons: ['模拟验收，不代表实际任务已实现，也不代表真实检查通过'],
+        reviewedDiffSha256: changes.diffSha256,
+        criteria: [{ id: 'demo-file', satisfied: true }],
+      }),
+    }),
+    executor: new FakeExecutor({
+      write: ({ request, worktreePath }) => {
+        writeFileSync(path.join(worktreePath, demoFile(request.taskId)), 'StarHelm simulation only. No real work was performed.\n', { flag: 'wx' });
+      },
+      summary: '模拟执行：仅生成示例文件。',
+    }),
+    checkExecutor: new FakeCheckExecutor(),
+  };
+}
+
+const progress: Readonly<Record<string, string>> = {
+  'task.created': '锁定 Git 基线',
+  'task.worktree_created': '创建任务 worktree，拟定模拟任务单',
+  'task.approved': '已确认任务单',
+  'task.running': '启动模拟执行代理',
+  'task.checking': '记录模拟检查结果',
+  'helm.acceptance_started': '生成模拟验收意见',
+  'task.report_written': '已保存审阅报告',
+};
+
+function renderProgress(event: StarHelmEvent): void {
+  const label = progress[event.type];
+  if (label && event.taskId) output(`[${event.taskId}] ${label}`);
+}
+
+function renderPlan(task: TaskSnapshot, plan: PlanSnapshot): void {
+  output(`任务 ID：${task.id}`);
+  output(`基线：${task.baseSha}  分支：${task.branch}`);
+  output(`Worktree：${displayPath(task.worktreePath)}`);
+  output(`任务目标：${quoted(plan.objective)}`);
+  output(`允许修改：${plan.scope.allowedPaths.map(quoted).join('、')}`);
+  if (plan.scope.deniedPaths.length) output(`禁止修改：${plan.scope.deniedPaths.map(quoted).join('、')}`);
+  for (const item of plan.acceptanceCriteria) output(`验收条件：${quoted(item.id)} ${quoted(item.description)}`);
+  if (plan.risk) output(`风险：${quoted(plan.risk)}`);
+  if (plan.notes) output(`说明：${quoted(plan.notes)}`);
+  output('已配置检查（本次均只模拟）：');
+  if (!plan.checks.length) output('  无');
+  for (const check of plan.checks) {
+    output(`  ${check.required ? '[必需]' : '[可选]'} ${quoted(check.title)}：${quoted(check.command)} ${quoted(check.args)}，目录 ${quoted(check.cwd)}，超时 ${check.timeoutMs} ms`);
+  }
+}
+
+function promptYes(question: string, interrupt: AbortController): Promise<boolean> {
+  if (interrupt.signal.aborted) return Promise.resolve(false);
+  const reader = createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY && process.stdout.isTTY) });
+  return new Promise((resolve) => {
+    const close = () => reader.close();
+    reader.once('SIGINT', () => interrupt.abort());
+    reader.once('close', () => {
+      interrupt.signal.removeEventListener('abort', close);
+      resolve(false); // EOF is never approval.
+    });
+    reader.once('line', (line) => {
+      resolve(line.trim().toLowerCase() === 'yes');
+      close();
+    });
+    interrupt.signal.addEventListener('abort', close, { once: true });
+    output(`${question} [yes/no]`);
+  });
+}
+
+function renderSummary(task: TaskSnapshot): void {
+  output(`状态：${task.status}`);
+  if (task.failure) output(`原因：[${task.failure.code}] ${quoted(task.failure.reason)}`);
+  output(`Worktree（${task.worktreeExists ? '保留' : '不存在'}）：${displayPath(task.worktreePath)}`);
+  if (task.reports.markdown) output(`报告：${displayPath(task.reports.markdown)}`);
+  else output('尚无审阅报告。');
+}
+
+async function run(core: StarHelm, goal: string, interrupt: AbortController): Promise<number> {
+  output(DEMO_NOTICE);
+  if (interrupt.signal.aborted) return 130;
+  let task = await core.createTask({ goal });
+  if (!task.plan || !task.planHash) throw new Error('任务没有可确认的任务单。');
+  renderPlan(task, task.plan);
+
+  const confirmed = await promptYes('确认执行此模拟任务？', interrupt);
+  if (interrupt.signal.aborted) {
+    task = await core.cancelTask(task.id, { reason: 'Ctrl+C' });
+    renderSummary(task);
+    return 130;
+  }
+  if (!confirmed) {
+    task = await core.rejectTask(task.id, { rejectedBy: 'human:terminal', reason: '终端未明确确认任务单' });
+    renderSummary(task);
+    return 1;
+  }
+
+  await core.approveTask(task.id, { approvedBy: 'human:terminal', planHash: task.planHash });
+  if (interrupt.signal.aborted) {
+    renderSummary(await core.cancelTask(task.id, { reason: 'Ctrl+C' }));
+    return 130;
+  }
+
+  const execution = core.runTask(task.id);
+  let cancellation: Promise<void> | undefined;
+  const requestCancellation = () => {
+    output('收到 Ctrl+C，正在请求停止任务。');
+    cancellation = core.cancelTask(task.id, { reason: 'Ctrl+C' }).then(() => {}, (error: unknown) => {
+      process.stderr.write(`${safeText(`取消未确认：${String(error)}`)}\n`);
+    });
+  };
+  interrupt.signal.addEventListener('abort', requestCancellation, { once: true });
+  try {
+    task = await execution;
+  } finally {
+    interrupt.signal.removeEventListener('abort', requestCancellation);
+    await cancellation;
+  }
+  renderSummary(task);
+  return task.status === 'cancelled' ? 130 : task.status === 'ready_for_review' ? 0 : 1;
+}
+
+async function main(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      config: { type: 'string' },
+      demo: { type: 'boolean' },
+      goal: { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (!args.length || values.help) {
+    output(help);
+    return 0;
+  }
+
+  const [command, id, ...rest] = positionals;
+  const configPath = values.config;
+  if (!configPath?.trim()) throw new Error('请用 --config 指定仓库外的本地配置。');
+  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'clean') {
+    throw new Error('未知命令。请查看 --help。');
+  }
+  if ((command === 'show' || command === 'clean') ? !id?.trim() || rest.length : id !== undefined) {
+    throw new Error(`${command} 的参数不正确。请查看 --help。`);
+  }
+  if (command === 'run') {
+    if (!values.demo) throw new Error('真实执行尚未启用。只能用 run --demo 验证流程。');
+    if (!values.goal?.trim()) throw new Error('run 需要非空的 --goal。');
+  } else if (values.demo !== undefined || values.goal !== undefined) {
+    throw new Error('--demo 和 --goal 只能用于 run。');
+  }
+
+  const interrupt = new AbortController();
+  const onSignal = () => interrupt.abort();
+  if (command === 'run' || command === 'clean') process.on('SIGINT', onSignal);
+  let core: StarHelm | undefined;
+  try {
+    core = await StarHelm.open({ configPath, ...demoOptions(), ...(command === 'run' ? { onEvent: renderProgress } : {}) });
+    if (command === 'run') return await run(core, values.goal ?? '', interrupt);
+    if (command === 'list') {
+      const tasks = core.listTasks();
+      if (!tasks.length) output('暂无任务。');
+      for (const task of tasks) output(`${task.id}\t${task.status}\t${quoted(task.goal)}`);
+      return 0;
+    }
+
+    const task = core.getTask(id);
+    if (!task) throw new Error('找不到指定任务。');
+    if (command === 'show') {
+      output(`任务 ID：${task.id}`);
+      if (task.plan?.acceptanceCriteria.some(({ id }) => id === 'demo-file')) output(DEMO_NOTICE);
+      renderSummary(task);
+      if (task.reports.markdown) {
+        const report = await core.readReport(task.id);
+        if (report.markdown) output(`\n${safeText(report.markdown)}`);
+      } else if (task.plan) {
+        renderPlan(task, task.plan);
+      }
+      return 0;
+    }
+
+    output(`准备清理 ${task.id} 的 worktree：${displayPath(task.worktreePath)}`);
+    output('不会删除任务分支、审阅报告或日志。');
+    if (!await promptYes('确认清理？', interrupt) || interrupt.signal.aborted) {
+      output('未清理。');
+      return interrupt.signal.aborted ? 130 : 1;
+    }
+    const recovery = await core.recover();
+    if (interrupt.signal.aborted) return 130;
+    if (recovery.status === 'busy' || recovery.barrier) throw new Error('实例忙或仍有未确认退出的子进程，不能清理。');
+    const result = await core.cleanupTask(task.id, { confirm: true });
+    output(result.worktreeRemoved ? '已清理 worktree；分支与报告已保留。' : 'Worktree 已不存在；分支与报告已保留。');
+    return 0;
+  } finally {
+    process.removeListener('SIGINT', onSignal);
+    core?.close();
+  }
+}
+
+try {
+  process.exitCode = await main(process.argv.slice(2));
+} catch (error) {
+  const label = isStarHelmError(error) ? `[${error.code}] ` : '';
+  const message = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`StarHelm：${label}${safeText(message)}\n`);
+  process.exitCode = 1;
+}
