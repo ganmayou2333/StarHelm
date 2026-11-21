@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import type {
@@ -102,8 +101,9 @@ class CodexCliTransport {
     logPath?: string;
     track?: (pid: number, role: string, command?: unknown) => (exitCode: number | null) => void;
   }): Promise<CodexCommandResult> {
-    // Guard first: no attestation means no spawn, ever.
-    this.gate.assert(params.purpose);
+    // Guard first: no bound, implemented enforcement means no spawn, ever. An
+    // attestation file records a measurement but cannot authorise this call.
+    const enforcement = this.gate.requireEnforcement(params.purpose);
     const args = buildCodexArgs(params.mode, {
       workdir: params.workdir,
       prompt: params.prompt,
@@ -120,7 +120,7 @@ class CodexCliTransport {
     const startedAt = new Date().toISOString();
     writeLog(`# Codex CLI (${params.mode})\n# started: ${startedAt}\n# args: ${JSON.stringify(args.slice(0, -1))}\n\n`);
 
-    const child = spawn(this.executable, args, {
+    const child = enforcement.spawn(this.executable, args, {
       cwd: params.workdir,
       env: { ...process.env },
       windowsHide: true,
@@ -135,11 +135,11 @@ class CodexCliTransport {
 
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       out.push(chunk);
       writeLog(chunk.toString('utf8'));
     });
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       err.push(chunk);
       writeLog(chunk.toString('utf8'));
     });
@@ -267,8 +267,9 @@ export class CodexCliHelm implements HelmAgent {
 }
 
 /**
- * Write-capable execution agent over Codex CLI. It shares no session with Helm
- * and refuses to spawn until the Windows isolation boundary is attested.
+ * Write-capable execution agent over Codex CLI. It shares no session with Helm.
+ * It has no plain-subprocess path: spawning requires an enforcement-bound launch
+ * path that is implemented and attested, and this build ships none.
  */
 export class CodexCliExecutor implements ExecutionAgent {
   readonly kind = 'codex-cli';

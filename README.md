@@ -101,7 +101,8 @@ await instance.readReport(task.id);                 // report.md + report.json
     "mechanism": "windows-job-object-restricted-token",
     "verifiedAt": "2026-11-21T09:00:00.000Z",
     "verifiedBy": "operator:alice",
-    "evidencePath": "C:\\StarHelm\\evidence\\isolation-2026-11-21.txt"
+    "evidencePath": "C:\\StarHelm\\evidence\\isolation-2026-11-21.txt",
+    "enforcementId": "windows-job-object-restricted-token-v1"
   }
 }
 ```
@@ -112,7 +113,7 @@ await instance.readReport(task.id);                 // report.md + report.json
 - `dataDir`、`worktreesDir`、配置文件本身都不能位于目标仓库内（会报 `PATH_INSIDE_REPO`）。
 - 正式检查只来自这份配置。Helm 返回的任务单里若带 `checks` 字段整份任务单判为非法，模型无法增删或放宽正式检查。
 - 检查在任务创建、Helm 拟单通过时被**快照**进 SQLite；人工确认后即使配置文件再改，也不会改变本次任务实际执行的检查。
-- `isolation` 缺省时，真实 Codex 适配器与正式检查执行器一律拒绝启动（`PERMISSION_UNVERIFIED`）。
+- `isolation` **只是验证记录**，不是授权：真实 Codex 与正式检查还必须绑定到实际实施权限限制的启动路径。本构建没有该路径（`LAUNCH_PATH_STATUS.implemented = false`），因此即使证明文件完整有效，真实执行仍会以 `PERMISSION_UNVERIFIED` 硬拒绝。
 
 ## 流程与状态机
 
@@ -131,8 +132,8 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 | `checking` | StarHelm 独立运行正式检查 |
 | `verifying` | 把最终 diff 与检查证据交给 Helm 验收 |
 | `ready_for_review` | 可供人工审阅（成功终态） |
-| `failed` | 失败终态（检查失败、执行失败、越界、漂移、Helm 拒绝等） |
-| `unverified` | 未验证终态（无必需检查、证据缺失、权限边界未验证等） |
+| `failed` | 失败终态（必需检查失败、执行失败、修改越界、Helm 明确判定未达标、HEAD 被改动等） |
+| `unverified` | 未验证终态（无必需检查、检查/验收证据缺失、检查后改动漂移、Helm 验收输出无效或审阅的 diff 不匹配、权限边界未验证等） |
 | `cancelled` / `interrupted` / `rejected` | 取消、崩溃中断、人工拒绝 |
 
 关键约束：
@@ -146,9 +147,9 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 1. **基线锁定**：入口工作区干净，记录 `baseSha`；任务 worktree 从该提交新建。
 2. **实际改动**：用私有临时索引（`GIT_INDEX_FILE`）对基线做 `git add -A` + `git diff --cached`，新增文件也会进入 `diff.patch`；不触碰 worktree 真实索引，也不产生任何 commit。
 3. **正式检查**：由 StarHelm 自己启动进程，记录退出码、耗时，把输出写入 `checks/<id>-a<attempt>.log` 并计算 SHA-256。执行代理自述的测试结果只作为“未采信声明”记入报告。
-4. **漂移检测**：检查结束后重新采集 diff；与执行结束时不一致 → `EVIDENCE_DRIFT`，不再进入验收。
-5. **验收绑定**：Helm 必须回传 `reviewedDiffSha256`，且必须等于检查后的最终 diff；缺字段、越界 id、漏评验收条件、非 JSON 等都判为 `HELM_INVALID_ACCEPTANCE`，不是成功。
-6. **未验证 ≠ 检查失败**：必需检查失败是 `failed`（`CHECK_FAILED`）；没有必需检查或缺少日志证据是 `unverified`。
+4. **漂移检测**：检查结束后重新采集 diff；与执行结束时不一致 → `EVIDENCE_DRIFT`，任务转 `unverified`，不再进入验收。
+5. **验收绑定**：Helm 必须回传 `reviewedDiffSha256`，且必须等于检查后的最终 diff；缺字段、越界 id、漏评验收条件、非 JSON 等判为 `HELM_INVALID_ACCEPTANCE`。验收输出无效或审阅了不同 diff 都转 `unverified`（保留 worktree、报告与具体原因），不会报成功，也不再算作“检查失败”。
+6. **未验证 ≠ 检查失败**：实际必需检查未通过是 `failed`（`CHECK_FAILED`），Helm 明确判定未达标也是 `failed`（`HELM_REJECTED`）；没有必需检查、缺少日志证据、证据漂移、验收输出无效是 `unverified`。
 
 `diff.patch`、检查日志、`executor.log`、`report.json`、`report.md` 全部位于 `dataDir` 下，不在目标仓库内。SQLite 的 `artifacts` 表保存报告索引，`tasks`/`check_runs`/`evidence` 保存任务状态与证据指纹。
 
@@ -168,20 +169,22 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 ## 权限边界（重要）
 
-worktree 不是沙箱。真实 Codex 与正式检查在 Windows 权限边界被实测并登记之前，必须拒绝运行：
+worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件不能代替隔离：
 
-- `LocalCheckExecutor` 与 `CodexCliExecutor` / `CodexCliHelm` 在启动任何进程前调用 `PermissionGate.assert()`。
-- 没有 `isolation` 配置 → `PERMISSION_UNVERIFIED`；证据文件缺失、内容过短或不含所声明的机制 → 同样拒绝。
-- 当前权限闸门只检查证明文件，**并不会给子进程应用 Windows 隔离**。不要通过添加 `isolation` 配置来启用真实适配器。CLI 仅使用明确标注的 fake，不代表隔离。
+- 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过它的 `spawn` 启动进程；配置文件、普通对象都无法伪造它。
+- `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。本构建 `LAUNCH_PATH_STATUS.implemented = false`，因此即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。
+- `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
+- 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。测试里能跑通的是明确标注的 fake（`src/testing/fakes.ts`），它们不代表隔离。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；启用前需用真实 Codex 校准。
-2. **Windows 隔离机制**：Job Object + restricted token（或 AppContainer）尚未在本机验证；`isolation` 证明文件必须来自真实越权/联网/临时目录访问测试。
-3. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
-4. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
-5. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
+1. **强制启动路径（enforcing launch path）未实现**：本构建没有可用于绑定的隔离启动器，真实 Codex 与正式检查一律硬拒绝。接入顺序必须是：先实现真正施加限制的启动器 → 用逃逸/联网/临时目录尝试产出证明 → 再翻转 `LAUNCH_PATH_STATUS`，而不是先配证明。
+2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
+3. **Windows 隔离机制**：Job Object + restricted token（或 AppContainer）尚未在本机验证；`isolation` 证明文件必须来自真实越权/联网/临时目录访问测试。
+4. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
+5. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
+6. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
 
 ## 代码结构
 
@@ -196,7 +199,8 @@ src/
   db.ts          SQLite schema 与查询（node:sqlite）
   lock.ts        跨进程锁文件
   processes.ts   子进程登记、存活探测、树杀
-  permissions.ts 隔离证明闸门
+  isolation.ts   强制启动路径模型（私有 brand + 硬拒绝状态）
+  permissions.ts 权限闸门：验证记录 + enforcement 绑定
   checks.ts      独立正式检查执行器（默认，受闸门保护）
   codex.ts       真实 Codex 适配器（受闸门保护，尚未实测）
   report.ts      报告模型与 Markdown 渲染
@@ -212,11 +216,12 @@ test/            真实临时仓库上的端到端测试
 - 未批准不执行、计划哈希不匹配、拒绝后不执行
 - 入口工作区脏改动拒绝、非 Git / 无提交拒绝、dataDir 或配置在仓库内拒绝
 - 新增文件进入 diff 与报告
-- 必需检查失败（区分于未验证）、非必需失败不阻塞、无必需检查 → `unverified`
+- 必需检查失败（`failed`）、非必需失败不阻塞、无必需检查 → `unverified`
 - 检查日志证据缺失 → `unverified`
-- 检查后改动漂移 → `EVIDENCE_DRIFT`
-- Helm 验收审阅了不同 diff、输出非法、漏评条件、明确拒绝
+- 检查后改动漂移 → `EVIDENCE_DRIFT` / `unverified`，保留 worktree 与报告
+- Helm 验收审阅了不同 diff、输出非法、漏评条件 → `unverified`；Helm 明确拒绝 → `failed`
+- 完整证明文件不能放行普通子进程（检查命令 marker 未创建、无日志）、普通对象不能伪造 enforcement
 - 并发拒绝（同进程与跨进程锁）、历史仍可读、取消后释放
 - 真实子进程崩溃：`interrupted`、不重派、存活子进程阻塞、确认退出后解除
 - 清理拒绝未保存改动、保留报告、显式删分支
-- 权限闸门拒绝、Codex 参数边界、真实子进程存活与树杀
+- Codex 参数边界、真实子进程存活与树杀

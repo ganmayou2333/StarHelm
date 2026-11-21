@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { CheckExecutor, CheckRunContext, CheckRunResult } from './agents.js';
@@ -16,9 +15,9 @@ function delay(ms: number): Promise<void> {
 
 /**
  * Runs a formal check as an independent child process, streaming its output into
- * StarHelm's own log file. It refuses to start at all until the permission
- * boundary is verified: a plain subprocess is not isolation, and this adapter
- * does not pretend otherwise.
+ * StarHelm's own log file. It can only spawn through an enforcement-bound launch
+ * path; this build ships none, so it refuses before creating a log or starting a
+ * process. An attestation file alone is never sufficient.
  */
 export class LocalCheckExecutor implements CheckExecutor {
   readonly kind = 'local-process';
@@ -43,9 +42,10 @@ export class LocalCheckExecutor implements CheckExecutor {
   }
 
   async run(check: CheckConfig, context: CheckRunContext): Promise<CheckRunResult> {
-    // Refuse before spawning anything; this is the only place a formal check
-    // could execute locally, so the guard cannot be bypassed accidentally.
-    this.gate.assert('checks');
+    // Refuse before spawning anything. This returns only when a real enforcing
+    // launch path is bound, and this build ships none: an attestation file by
+    // itself can never reach the spawn below.
+    const enforcement = this.gate.requireEnforcement('checks');
     if (context.signal.aborted) {
       return { status: 'cancelled', exitCode: null, durationMs: 0 };
     }
@@ -70,7 +70,7 @@ export class LocalCheckExecutor implements CheckExecutor {
     let spawnError: string | null = null;
     let exitObserved = false;
 
-    const child = spawn(check.command, check.args, {
+    const child = enforcement.spawn(check.command, check.args, {
       cwd: path.join(context.worktreePath, check.cwd),
       env: {
         ...process.env,
@@ -92,8 +92,8 @@ export class LocalCheckExecutor implements CheckExecutor {
       });
     }
 
-    child.stdout.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
-    child.stderr.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
+    child.stdout?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
+    child.stderr?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
 
     const kill = (): void => {
       if (typeof pid === 'number') void this.control.killTree(pid);
