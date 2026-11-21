@@ -69,14 +69,25 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 **门禁作用域是 profile，不是工作目录。** 台账位于 `%LOCALAPPDATA%\StarHelm\grants\<profileSid>\`，与配置文件、审计目录无关，换目录、换配置或换审计目录都绕不过去：
 
 - 互斥：启动前先独占打开该目录下的 `lease.lock`（`FileShare.None`）。拿不到就说明同 profile 已有启动在进行，直接拒绝；检查台账与登记新授权都在这个租约内完成，两个启动不可能同时通过。
+- 来源：profile 必须带本版本写入的 `profile.marker`。`verify` 观察到 profile 由本版本创建时写这个标记；profile 已存在但没有标记时，返回 `profile:provenance-unconfirmed` 并拒绝。
 - 拒绝：台账里只要存在任一 `*.json`（包括别的目录的、上一次遗留的），就拒绝本次启动，并在错误里列出记录路径、workDirectory、launchId 与 pid。记录无法读取或无法解析同样拒绝，不猜测状态。
-- 迁移：上一版把记录写在 `<auditDir>/grants/`。启动时也会扫描该目录，发现属于同一 SID 的旧记录即拒绝，避免升级后漏掉未释放的授权。
+- 旧记录：上一版把记录写在 `<auditDir>/grants/`。启动时扫描当前配置的这个目录，发现属于同一 SID 的旧记录即拒绝。**这个扫描只覆盖配置里的审计目录**，换审计目录就看不到旧记录；这种情况由上面的来源检查兜住：旧 profile 没有标记，直接拒绝。
 - 授权：先写记录，再加 `Modify (OI)(CI)` 与 Low IL。只添加本次需要的 ACE，不动原有 ACL；工作目录本来就对该 SID 有写权限时直接拒绝。
 - 释放：Job 归零后移除本次添加的那条 ACE（继承 ACE 会随目录写回传播到子项），复查该 SID 已无写权限，再删除记录并释放租约。任一步失败都保留记录、释放租约并以非零码退出。
 - 证明边界：Job 已结束、载荷 PID 消失、退出收据已闭合都**不能**代替“ACL 已释放”。只有复查通过并删掉记录才算释放；否则该 profile 的后续启动一律拒绝。
 - 覆盖范围：正常退出、超时（退出码 `123`）、载荷崩溃、CreateProcessW 失败都会走同一释放路径。宿主直接杀死启动器时释放无法执行，记录与 ACE 都会留下，之后该 profile 的任何启动都会被拒，需要人工处理。
 - 人工处理：先确认对应进程已退出，用 `icacls <workDirectory> /remove:<profileSid>` 去掉该 ACE，再删除该 SID 台账目录下的对应 `*.json`。只删记录而不删 ACE 会让旧目录继续可写，属于错误操作。
 - 仍在的残留：为到达工作目录、审计目录与运行时目录添加的 `Traverse` ACE，以及 Low IL 标签，退出后不回收。它们只允许穿过目录，不授予读取、写入或列目录；回收会与并发启动的其他任务冲突。
+
+## 升级路径与 profile 来源（Issue #2）
+
+台账放在 `%LOCALAPPDATA%\StarHelm\grants\<profileSid>\`，`profile.marker` 是“该 profile 由本版本创建”的唯一凭据。
+
+- **支持**：用新的 `-Version` 重新安装。脚本的 profileName 是 `StarHelmLauncher-<Version>`，新版本即新 profile、新 SID；旧版本授予的 ACE 属于旧 SID，新任务既不会被放行到旧目录，也无法读写旧任务保留的 worktree。
+- **不支持**：沿用旧 profileName。profile 已存在但没有 `profile.marker` 时一律拒绝。旧版可能在任意目录授予过该 SID，本版本无法枚举，扫描当前审计目录也不足以证明已清理，因此本轮不提供自动收养（adopt）。
+- **安装阶段**：目标 `AuditDir` 下存在 `grants/*.json` 时，安装脚本在发布之前失败，列出记录并提示先核实、移除对应 ACE、再删除记录；脚本不会自动删除记录，也不会批量修改 ACL。
+- **人工清理旧记录**：按记录里的 `workDirectory` 找到目录，用 `icacls <dir> /remove:<profileSid>` 去掉该 SID 的授权，确认后删除记录文件。只删记录会留下授权，属于错误操作。
+- **仍未覆盖**：如果旧版授予过某个目录、记录又已被删除，本版本没有任何线索能发现那个目录；它既没有记录也没有标记。这类目录只能靠人工核对或整机重建，不能视为已隔离。
 
 ## 审计与未验证边界
 

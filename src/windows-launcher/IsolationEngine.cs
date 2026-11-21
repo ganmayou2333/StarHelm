@@ -333,7 +333,13 @@ internal static unsafe class IsolationEngine
       rule = new FileSystemAccessRule(sid, FileSystemRights.Modify,
         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
 
-      string profileDir = ProfileGrantDirectory(sid);
+      if (!GrantLedger.IsRegistered(sid))
+      {
+        throw new InvalidOperationException(
+          $"profile {sid.Value} predates this launcher build; its earlier grants cannot be enumerated, " +
+          "so this launch is refused. Install a new -Version (new profile) or clean up manually.");
+      }
+      string profileDir = GrantLedger.Directory(sid);
       Directory.CreateDirectory(profileDir);
       Harden(profileDir);
       lease = AcquireLease(profileDir);
@@ -380,10 +386,6 @@ internal static unsafe class IsolationEngine
       disposed = true;
       Release();
     }
-
-    internal static string ProfileGrantDirectory(SecurityIdentifier sid) => Path.Combine(
-      Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-      "StarHelm", "grants", sid.Value.ToLowerInvariant());
 
     private static FileStream AcquireLease(string profileDir)
     {

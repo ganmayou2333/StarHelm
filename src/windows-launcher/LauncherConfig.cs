@@ -114,6 +114,19 @@ internal static class ConfigLoader
     try
     {
       using var profile = new AppContainer(config.ProfileName);
+      if (profile.Info is { Created: true })
+      {
+        // This build created the profile, so nothing else can have granted it.
+        GrantLedger.Register(profile.Sid, "profile-created");
+        return (true, profile.Sid.Value, profile.Info, reasons);
+      }
+      if (!GrantLedger.IsRegistered(profile.Sid))
+      {
+        reasons.Add("profile:provenance-unconfirmed: this profile predates the current launcher build; " +
+          "its earlier grants cannot be enumerated. Install a new -Version (which uses a new profile) " +
+          "or clean up the old grants manually.");
+        return (false, profile.Sid.Value, profile.Info, reasons);
+      }
       return (true, profile.Sid.Value, profile.Info, reasons);
     }
     catch (Exception error)
@@ -205,5 +218,36 @@ internal static class AclPolicy
       if ((rule.FileSystemRights & WriteBits) != 0) return true;
     }
     return false;
+  }
+}
+
+/// <summary>
+/// Per-profile bookkeeping. The directory is keyed on the SID so it cannot be
+/// redirected by changing the config or the audit directory. The marker
+/// records that this build created the profile: a profile without it may have
+/// been created by an earlier build, whose grants cannot be enumerated.
+/// </summary>
+internal static class GrantLedger
+{
+  internal static string Root => Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StarHelm", "grants");
+
+  internal static string Directory(SecurityIdentifier sid) => Path.Combine(Root, sid.Value.ToLowerInvariant());
+
+  private static string MarkerPath(SecurityIdentifier sid) => Path.Combine(Directory(sid), "profile.marker");
+
+  internal static bool IsRegistered(SecurityIdentifier sid) => File.Exists(MarkerPath(sid));
+
+  internal static void Register(SecurityIdentifier sid, string origin)
+  {
+    string directory = Directory(sid);
+    System.IO.Directory.CreateDirectory(directory);
+    File.WriteAllText(MarkerPath(sid), JsonSerializer.Serialize(new
+    {
+      schemaVersion = 1,
+      profileSid = sid.Value,
+      registeredAt = DateTimeOffset.UtcNow,
+      origin,
+    }, new JsonSerializerOptions { WriteIndented = true }));
   }
 }

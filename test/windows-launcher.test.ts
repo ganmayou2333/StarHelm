@@ -240,6 +240,12 @@ function clearLedgerFor(root: string): void {
   }
 }
 
+function setProfileName(fixture: Fixture, name: string): void {
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8')) as Record<string, unknown>;
+  config.profileName = name;
+  writeFileSync(fixture.configPath, JSON.stringify(config, null, 2));
+}
+
 function profileSid(configPath: string): string {
   const output = execFileSync(launcher!, ['verify', '--config', configPath], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
@@ -497,6 +503,153 @@ while (Date.now() < end) { /* hold the profile lease */ }
   childA.kill();
   await once(childA, 'close');
   await new Promise((resolve) => setTimeout(resolve, 1500));
+});
+
+const pwshAvailable = (() => {
+  try {
+    execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.Major'], {
+      stdio: 'ignore', timeout: 60_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+test('the installer refuses a legacy audit directory and leaves it untouched', { skip: !launcher || !manifestPath || !pwshAvailable, timeout: 240_000 }, async (t) => {
+  const root = mkdtempSync(path.join(process.env.STARHELM_LAUNCHER_TEST_ROOT ?? tmpdir(), 'starhelm-installer-'));
+  t.after(() => { try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* best effort */ } });
+  const audit = path.join(root, 'audit');
+  const work = path.join(root, 'work');
+  const install = path.join(root, 'install');
+  const configDir = path.join(root, 'config');
+  for (const dir of [audit, work, configDir]) mkdirSync(dir, { recursive: true });
+  const evidence = path.join(root, 'evidence.txt');
+  writeFileSync(evidence, `${MECHANISM}\nmeasured on this Windows host by StarHelm acceptance run.\n`);
+
+  const legacyDir = path.join(audit, 'grants');
+  mkdirSync(legacyDir, { recursive: true });
+  const legacyRecord = path.join(legacyDir, 'legacy-record.json');
+  writeFileSync(legacyRecord, JSON.stringify({
+    schemaVersion: 1, workDirectory: work, profileSid: 'S-1-15-2-1', launchId: 'legacy', pid: 0,
+  }));
+
+  const icacls = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  execFileSync(icacls, [work, '/grant', '*S-1-5-32-545:(OI)(CI)R', '/Q'], { stdio: 'ignore', windowsHide: true });
+  const aclBefore = execFileSync(icacls, [work], { encoding: 'utf8' });
+
+  const script = path.join(process.cwd(), 'scripts', 'install-windows-launcher.ps1');
+  let code: number | null = 0;
+  let output = '';
+  try {
+    execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script,
+      '-ConfigPath', path.join(configDir, 'launcher.json'),
+      '-AuditDir', audit,
+      '-EvidencePath', evidence,
+      '-AllowedRoot', work,
+      '-Executable', process.execPath,
+      '-InstallRoot', install,
+      '-Version', 'vlegacy',
+    ], { encoding: 'utf8', timeout: 180_000, windowsHide: true });
+  } catch (error) {
+    const failure = error as { status?: number; stdout?: string; stderr?: string };
+    code = failure.status ?? null;
+    output = `${failure.stdout ?? ''}\n${failure.stderr ?? ''}`;
+  }
+  assert.notEqual(code, 0, 'installer accepted an audit directory with a legacy record');
+  assert.match(output, /legacy grant record/iu, 'installer refused for an unrelated reason');
+  assert.ok(existsSync(legacyRecord), 'installer deleted the legacy record');
+  assert.equal(execFileSync(icacls, [work], { encoding: 'utf8' }), aclBefore, 'installer changed the work directory ACL');
+  assert.ok(!existsSync(path.join(install, 'vlegacy')), 'installer wrote a launcher even though it refused');
+});
+
+test('a legacy grant record in the current audit directory is refused before payload start', { skip: !launcher || !manifestPath, timeout: 120_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+  const sid = profileSid(fixture.configPath);
+
+  const legacyDir = path.join(fixture.audit, 'grants');
+  mkdirSync(legacyDir, { recursive: true });
+  const key = createHash('sha256').update(fixture.work.toUpperCase()).digest('hex');
+  writeFileSync(path.join(legacyDir, `${key}.json`), JSON.stringify({
+    schemaVersion: 1, workDirectory: fixture.work, profileSid: sid, launchId: 'legacy', pid: 0,
+  }));
+
+  const enforcement = await loadWindowsLauncherEnforcement(loadOptions(fixture.configPath));
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
+    cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0, 'launcher accepted a legacy grant record in the current audit directory');
+  assert.match(stderr, /legacy grant record/iu, 'refusal did not come from the legacy-record check');
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started despite a legacy grant record');
+});
+
+test('an old profile is refused, and a new profile cannot touch its retained worktree', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  const old = makeFixture();
+  const fresh = makeFixture();
+  t.after(() => { clearLedgerFor(old.root); clearLedgerFor(fresh.root); cleanup(old); cleanup(fresh); });
+  const icacls = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  // Dedicated profiles: this test removes a provenance marker, so it must not
+  // touch the profile the other tests share through the environment.
+  setProfileName(old, `StarHelmOldProfile-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  setProfileName(fresh, `StarHelmNewProfile-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
+  // An earlier build created this profile and may have granted it anywhere.
+  const oldSid = profileSid(old.configPath);
+  const marker = path.join(ledgerRoot(), oldSid.toLowerCase(), 'profile.marker');
+  assert.ok(existsSync(marker), 'verify did not register a fresh profile');
+  writeFileSync(path.join(old.work, 'secret.txt'), 'old task data');
+  execFileSync(icacls, [old.work, '/grant', `*${oldSid}:(OI)(CI)M`, '/Q'], { stdio: 'ignore', windowsHide: true });
+  rmSync(marker, { force: true });
+
+  // Same profile, but a different and completely empty audit directory.
+  const switchedAudit = path.join(old.root, 'audit-switched');
+  mkdirSync(switchedAudit, { recursive: true });
+  const switchedConfig = path.join(old.root, 'launcher-switched.json');
+  writeFileSync(switchedConfig, JSON.stringify({
+    ...JSON.parse(readFileSync(old.configPath, 'utf8')) as Record<string, unknown>,
+    auditDir: switchedAudit,
+  }, null, 2));
+
+  await assert.rejects(
+    loadWindowsLauncherEnforcement(loadOptions(switchedConfig)),
+    /provenance-unconfirmed/iu,
+    'an unregistered profile was accepted just because the new audit directory was empty',
+  );
+  assert.ok(!existsSync(path.join(old.work, 'inside.txt')), 'payload started for an unregistered profile');
+
+  // A brand-new profile runs, but the old SID keeps the old worktree out of reach.
+  const probe = path.join(fresh.work, 'probe.cjs');
+  writeFileSync(probe, `
+const fs = require('node:fs');
+const path = require('node:path');
+const [own, earlier] = process.argv.slice(2);
+fs.writeFileSync(path.join(own, 'inside.txt'), 'new task');
+let wroteOld = false;
+let readOld = false;
+try { fs.writeFileSync(path.join(earlier, 'written-by-new.txt'), 'x'); wroteOld = true; } catch {}
+try { fs.readFileSync(path.join(earlier, 'secret.txt'), 'utf8'); readOld = true; } catch {}
+console.log(JSON.stringify({ wroteOld, readOld }));
+`);
+  const enforcement = await loadWindowsLauncherEnforcement({
+    ...loadOptions(fresh.configPath), timeoutMs: 20_000,
+  });
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', probe, fresh.work, old.work], {
+    cwd: fresh.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr + stdout);
+  const line = stdout.split(/\r?\n/u).map((item) => item.trim()).find(Boolean);
+  assert.deepEqual(JSON.parse(line ?? ''), { wroteOld: false, readOld: false },
+    'a new profile reached the retained old worktree');
+  assert.ok(!existsSync(path.join(old.work, 'written-by-new.txt')), 'new profile wrote into the old worktree');
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {

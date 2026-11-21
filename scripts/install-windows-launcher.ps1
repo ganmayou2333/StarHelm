@@ -35,6 +35,23 @@ if ($AllowedRoot.Count -eq 0 -or $Executable.Count -eq 0) {
 
 $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $icacls = Join-Path $env:WINDIR 'System32\icacls.exe'
+
+# An earlier build kept its grant records beside the audit directory. Any record
+# there means a launch may still hold write access to some worktree that this
+# build cannot enumerate. Refuse before touching anything: this script never
+# deletes records and never rewrites task ACLs.
+$auditRoot = (Resolve-Path -LiteralPath $AuditDir -ErrorAction Stop).Path
+$legacyDir = Join-Path $auditRoot 'grants'
+if (Test-Path -LiteralPath $legacyDir -PathType Container) {
+  $legacy = @(Get-ChildItem -LiteralPath $legacyDir -Filter '*.json' -File -ErrorAction Stop)
+  if ($legacy.Count -gt 0) {
+    $list = ($legacy | ForEach-Object { $_.FullName }) -join "`n  "
+    throw ("AuditDir contains {0} legacy grant record(s) from an earlier build:`n  {1}`n" -f $legacy.Count, $list) +
+      'Verify them before installing: remove the recorded AppContainer ACE from each listed work directory, then delete the record files. ' +
+      'This installer does not delete records or change ACLs.'
+  }
+}
+
 function Secure-Directory([string] $Directory) {
   if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { New-Item -ItemType Directory -Path $Directory -Force | Out-Null }
   & $icacls $Directory /inheritance:r /Q | Out-Null
@@ -96,8 +113,13 @@ try {
   $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
   Secure-File $ConfigPath
 
-  & $installedExe verify --config $ConfigPath
-  if ($LASTEXITCODE -ne 0) { throw "launcher verification failed: $LASTEXITCODE" }
+  $verifyJson = (& $installedExe verify --config $ConfigPath) -join "`n"
+  if ($LASTEXITCODE -ne 0) { throw "launcher verification failed: $LASTEXITCODE`n$verifyJson" }
+  $verification = $verifyJson | ConvertFrom-Json
+  $marker = Join-Path $env:LOCALAPPDATA ("StarHelm\grants\{0}\profile.marker" -f $verification.profileSid.ToLowerInvariant())
+  if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+    throw "launcher verification did not register the profile: $marker"
+  }
   "INSTALLED=$installedExe"
   "LAUNCHER_SHA256=$hash"
   "CONFIG=$ConfigPath"
