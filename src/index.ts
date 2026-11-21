@@ -69,6 +69,7 @@ export type {
   AttestationInspection,
   EnforcementInspection,
   IsolationStatus,
+  PurposeIsolationStatus,
   SpawnPurpose,
 } from './permissions.js';
 export {

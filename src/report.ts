@@ -73,6 +73,7 @@ export interface ReportModel {
     required: number;
     requiredPassed: number;
     requiredFailed: number;
+    requiredUnverified?: number;
     allRequiredPassed: boolean;
     evidenceComplete: boolean;
     requiredPresent: boolean;
@@ -223,6 +224,9 @@ export function renderReportMarkdown(model: ReportModel): string {
         model.checkSummary.evidenceComplete,
       )}。`,
     );
+    if (model.checkSummary.requiredUnverified) {
+      lines.push(`- ${model.checkSummary.requiredUnverified} 项必需检查没有可用于判定通过或失败的结果。`);
+    }
     for (const check of model.checks) {
       if (check.logPath) lines.push(`- \`${check.id}\` 日志：${check.logPath}`);
     }
@@ -285,16 +289,18 @@ export function renderReportMarkdown(model: ReportModel): string {
   lines.push(`- 存在必需检查：${yesNo(model.evidenceChain.requiredChecksPresent)}`);
 
   lines.push(section('权限边界'));
-  lines.push(`- 真实执行是否放行：${yesNo(model.permissions.verified)}`);
-  lines.push(`- 说明：${model.permissions.reason}`);
+  const permissionLabels = {
+    checks: '正式检查',
+    'codex-readonly': 'Codex 验收与拟单（只读）',
+    'codex-write': 'Codex 执行（受限写入）',
+  } as const;
+  for (const purpose of Object.keys(permissionLabels) as (keyof typeof permissionLabels)[]) {
+    const posture = model.permissions.byPurpose[purpose];
+    lines.push(`- ${permissionLabels[purpose]}：${posture.verified ? '是' : '否'}（${posture.reason}）`);
+  }
   lines.push(
-    `- 强制启动路径已绑定：${yesNo(model.permissions.enforcement.bound)}（本构建已实现：${
-      model.permissions.enforcement.launchPathImplemented ? '是' : '否'
-    }）`,
-  );
-  lines.push(
-    `- 验证记录：${model.permissions.attestation.present ? '已提供' : '未提供'}；可作为授权：${
-      model.permissions.attestation.accepted ? '是' : '否'
+    `- 验证记录：${model.permissions.attestation.present ? '已提供' : '未提供'}；格式与记录检查：${
+      model.permissions.attestation.accepted ? '通过（仅供审计，不代表授权）' : '未通过'
     }`,
   );
   if (model.permissions.missing.length > 0) {

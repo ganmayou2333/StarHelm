@@ -1,5 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 
+export const SPAWN_PURPOSES = ['checks', 'codex-readonly', 'codex-write'] as const;
+export type SpawnPurpose = (typeof SPAWN_PURPOSES)[number];
+
 /**
  * Isolation is a launch-path property, not a configuration property.
  *
@@ -14,7 +17,7 @@ import type { ChildProcess } from 'node:child_process';
  *   1. a launcher that really applies the restriction (Job Object + restricted
  *      token, AppContainer, ...),
  *   2. measurement evidence produced by attempts to escape it,
- *   3. flipping `LAUNCH_PATH_STATUS.implemented` only after that measurement.
+ *   3. enabling only the separately measured purpose.
  */
 export const ALLOWED_ISOLATION_MECHANISMS = [
   'windows-job-object-restricted-token',
@@ -51,6 +54,7 @@ const ENFORCEMENT_BRAND: unique symbol = Symbol('starhelm.isolation.enforcement'
 export interface IsolationEnforcement {
   readonly [ENFORCEMENT_BRAND]: true;
   readonly id: string;
+  readonly purpose: SpawnPurpose;
   readonly mechanism: IsolationMechanism;
   /** When the enforcement itself was measured, not when a file was written. */
   readonly measuredAt: string;
@@ -65,6 +69,7 @@ export function isIsolationEnforcement(value: unknown): value is IsolationEnforc
   return (
     candidate[ENFORCEMENT_BRAND] === true &&
     typeof candidate.spawn === 'function' &&
+    SPAWN_PURPOSES.some((purpose) => purpose === candidate.purpose) &&
     typeof candidate.id === 'string' &&
     candidate.id.length > 0 &&
     typeof candidate.mechanism === 'string' &&
@@ -77,17 +82,26 @@ export interface LaunchPathStatus {
   reason: string;
 }
 
-/**
- * Hard-coded to false until an enforcing launcher is integrated AND measured on
- * this platform. Flipping this without the launcher would turn an attestation
- * file back into a permission bypass.
- */
-export const LAUNCH_PATH_STATUS: LaunchPathStatus = Object.freeze({
-  implemented: false,
-  reason:
-    'this build ships no enforcing launch path; a measurement file cannot apply permission restrictions by itself',
+function unshipped(): Readonly<LaunchPathStatus> {
+  return Object.freeze({
+    implemented: false,
+    reason: 'no enforcing launch path is integrated for this purpose; an attestation cannot apply restrictions',
+  });
+}
+
+// A successful check implementation must not change the two Codex entries.
+const launchPaths = Object.freeze({
+  checks: unshipped(),
+  'codex-readonly': unshipped(),
+  'codex-write': unshipped(),
 });
 
-export function describeLaunchPath(): LaunchPathStatus {
-  return { ...LAUNCH_PATH_STATUS };
+/** Compatibility summary: implemented only when every real path is implemented. */
+export const LAUNCH_PATH_STATUS: Readonly<LaunchPathStatus> = Object.freeze({
+  implemented: SPAWN_PURPOSES.every((purpose) => launchPaths[purpose].implemented),
+  reason: 'see the per-purpose launch path status',
+});
+
+export function describeLaunchPath(purpose?: SpawnPurpose): LaunchPathStatus {
+  return { ...(purpose === undefined ? LAUNCH_PATH_STATUS : launchPaths[purpose]) };
 }

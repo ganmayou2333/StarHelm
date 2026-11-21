@@ -421,6 +421,24 @@ export class StarHelm {
     );
   }
 
+  private persistProcessBarrier(taskId: string, pids: number[]): void {
+    if (pids.length === 0 || this.readBarrier()) return;
+    const barrier: ProcessBarrier = {
+      taskId,
+      reason: '子进程仍在运行，无法确认已退出；已阻止新的任务',
+      pids,
+      at: this.now().toISOString(),
+    };
+    this.store.setMeta(BARRIER_KEY, JSON.stringify(barrier));
+    this.emit(null, 'instance.blocked', { barrier });
+  }
+
+  private confirmTrackedProcessExits(taskId: string): number[] {
+    const pids = this.processes.reapExited(taskId).map(({ pid }) => pid);
+    this.persistProcessBarrier(taskId, pids);
+    return pids;
+  }
+
   private assertNoActiveTask(): void {
     const activeId = this.store.getMeta(ACTIVE_TASK_KEY);
     if (activeId) {
@@ -606,6 +624,7 @@ export class StarHelm {
     });
     this.clearActiveTask(taskId);
     await this.processes.killOpen(taskId);
+    this.confirmTrackedProcessExits(taskId);
     await this.writeReportSafely(taskId);
     this.emit(taskId, cancelled ? 'task.cancelled' : 'task.failed', { code, reason, phase: 'create' });
   }
@@ -695,6 +714,7 @@ export class StarHelm {
       });
       this.clearActiveTask(taskId);
       await this.processes.killOpen(taskId);
+      this.confirmTrackedProcessExits(taskId);
       await this.writeReportSafely(taskId);
       this.emit(taskId, 'task.rejected', { rejection });
       return this.snapshot(taskId);
@@ -905,6 +925,11 @@ export class StarHelm {
         );
       }
 
+      assertNotCancelled();
+      if (this.confirmTrackedProcessExits(taskId).length > 0) {
+        throw new StarHelmError(ErrorCode.ProcessUnconfirmed, 'cannot confirm process exit after execution');
+      }
+
       // 3. Collect what actually changed, from the locked baseline, new files included.
       changeEvidence = await this.captureEvidence(taskId, worktreePath, baseSha, 'executor', 'diff.patch');
       if (changeEvidence.headSha !== baseSha) {
@@ -979,38 +1004,41 @@ export class StarHelm {
             }),
             checkGuard.promise,
           ]);
-      } catch (error) {
-        if (run.cancelReason) {
-          this.store.updateCheckRun(runId, {
-            status: 'cancelled',
-            finished_at: this.now().toISOString(),
-            error: run.cancelReason,
-          });
-          throw cancelledError(run.cancelReason);
-        }
-        // A refused permission boundary is not a failing test: it means the
-        // result could not be verified at all.
-        if (isStarHelmError(error) && error.code === ErrorCode.PermissionUnverified) {
-          this.store.updateCheckRun(runId, {
-            status: 'error',
-            finished_at: this.now().toISOString(),
-            error: error.message,
-          });
-          noteFailure(ErrorCode.PermissionUnverified, error.message);
-          throw error;
-        }
-        checkResult = {
-          status: 'error',
-          exitCode: null,
-          durationMs: 0,
-          logPath,
-          error: messageOf(error),
-        };
-      } finally {
+        } catch (error) {
+          if (!run.cancelReason && isStarHelmError(error) && error.code === ErrorCode.PermissionUnverified) {
+            this.store.updateCheckRun(runId, {
+              status: 'error',
+              finished_at: this.now().toISOString(),
+              error: error.message,
+            });
+            noteFailure(ErrorCode.PermissionUnverified, error.message);
+            throw error;
+          }
+          checkResult = {
+            status: run.cancelReason ? 'cancelled' : 'error',
+            exitCode: null,
+            durationMs: Math.max(0, this.now().getTime() - Date.parse(checkStartedAt)),
+            error: run.cancelReason ?? messageOf(error),
+          };
+        } finally {
           checkGuard.dispose();
         }
 
-        const logSha = await sha256FileOrNull(logPath);
+        if ((checkResult.status === 'passed' && checkResult.exitCode !== 0)
+          || (checkResult.status === 'failed' && (checkResult.exitCode === null || checkResult.exitCode === 0))) {
+          checkResult = {
+            ...checkResult,
+            status: 'error',
+            error: `check result ${checkResult.status} contradicts its exit code ${checkResult.exitCode}`,
+          };
+        }
+        if (run.cancelReason) {
+          checkResult = { ...checkResult, status: 'cancelled', error: run.cancelReason };
+        }
+        const survivors = this.confirmTrackedProcessExits(taskId);
+        const logSha = survivors.length === 0 && checkResult.logPath === logPath
+          ? await sha256FileOrNull(logPath)
+          : null;
         const finishedAt = this.now().toISOString();
         this.store.updateCheckRun(runId, {
           status: checkResult.status,
@@ -1018,7 +1046,7 @@ export class StarHelm {
           timed_out: checkResult.status === 'timed_out' ? 1 : 0,
           finished_at: finishedAt,
           duration_ms: checkResult.durationMs,
-          log_path: checkResult.logPath ?? logPath,
+          log_path: logPath,
           log_sha256: logSha,
           error: checkResult.error ?? null,
         });
@@ -1027,10 +1055,15 @@ export class StarHelm {
           required: check.required,
           status: checkResult.status,
           exitCode: checkResult.exitCode,
-          logPath: checkResult.logPath ?? logPath,
+          logPath,
           logSha256: logSha,
           evidenceOk: logSha !== null,
         });
+        if (survivors.length > 0) {
+          noteFailure(ErrorCode.ProcessUnconfirmed, `cannot confirm process exit after check ${check.id}`);
+          assertNoFailure();
+        }
+        assertNotCancelled();
       }
 
       // 5. Freeze the final change set and prove the evidence did not drift
@@ -1052,11 +1085,12 @@ export class StarHelm {
       const runFor = (checkId: string): CheckRunRow | undefined => runs.find((item) => item.check_id === checkId);
       const requiredFailedChecks = requiredChecks.filter((check) => {
         const checkRun = runFor(check.id);
-        return !checkRun || checkRun.status !== 'passed';
+        return checkRun?.status === 'failed' || checkRun?.status === 'timed_out';
       });
       const missingEvidence = checks.filter((check) => {
         const checkRun = runFor(check.id);
-        return !checkRun || checkRun.log_sha256 === null;
+        return !checkRun || checkRun.log_sha256 === null
+          || (check.required && (checkRun.status === 'error' || checkRun.status === 'cancelled'));
       });
 
       if (requiredFailedChecks.length > 0) {
@@ -1067,7 +1101,7 @@ export class StarHelm {
       } else if (missingEvidence.length > 0) {
         noteFailure(
           ErrorCode.CheckEvidenceMissing,
-          `no persisted log evidence for: ${missingEvidence.map((check) => check.id).join(', ')}`,
+          `no complete check evidence for: ${missingEvidence.map((check) => check.id).join(', ')}`,
         );
       }
       // A failed required check is a failure; missing evidence or the absence of
@@ -1216,7 +1250,7 @@ export class StarHelm {
 
   private statusForFailure(code: ErrorCodeValue): TaskStatus {
     if (code === ErrorCode.NoRequiredChecks || code === ErrorCode.CheckEvidenceMissing) return 'unverified';
-    if (code === ErrorCode.PermissionUnverified) return 'unverified';
+    if (code === ErrorCode.PermissionUnverified || code === ErrorCode.ProcessUnconfirmed) return 'unverified';
     // Q20: if the acceptance output is invalid, or the reviewed evidence does
     // not match the final change set, the task is not proven — not failed.
     // An actual required-check failure or an explicit Helm rejection stays failed.
@@ -1338,6 +1372,7 @@ export class StarHelm {
     reasons: string[];
   }): Promise<void> {
     const finishedAt = this.now().toISOString();
+    this.confirmTrackedProcessExits(options.taskId);
     this.store.updateTask(options.taskId, {
       status: options.status,
       outcome: options.outcome,
@@ -1403,6 +1438,7 @@ export class StarHelm {
       });
       this.clearActiveTask(taskId);
       await this.processes.killOpen(taskId);
+      this.confirmTrackedProcessExits(taskId);
       await this.writeReportSafely(taskId);
       this.emit(taskId, 'task.cancelled', { reason });
       return this.snapshot(taskId);
@@ -1441,13 +1477,7 @@ export class StarHelm {
       const stuck = this.store.listTasksByStatuses(RUNNING_STATUSES);
       const recovered: RecoveryResult['recovered'] = [];
       for (const row of stuck) {
-        const open = this.processes.open(row.id);
-        const alive = open.filter((process) => this.control.isAlive(process.pid));
-        for (const process of open) {
-          if (!alive.some((candidate) => candidate.id === process.id)) {
-            this.store.endProcess(process.id, this.now().toISOString(), null);
-          }
-        }
+        const uncertainPids = this.confirmTrackedProcessExits(row.id);
         const at = this.now().toISOString();
         const reason = `任务在 ${row.status} 阶段被中断；StarHelm 未自动续跑或重派`;
         this.store.updateTask(row.id, {
@@ -1460,22 +1490,11 @@ export class StarHelm {
         });
         this.clearActiveTask(row.id);
         await this.writeReportSafely(row.id);
-        const uncertainPids = alive.map((process) => process.pid);
         this.emit(row.id, 'task.interrupted', {
           previousStatus: row.status,
           uncertainPids,
         });
         recovered.push({ taskId: row.id, previousStatus: row.status, uncertainPids });
-        if (uncertainPids.length > 0) {
-          const barrier: ProcessBarrier = {
-            taskId: row.id,
-            reason: '子进程仍在运行，无法确认已退出；已阻止新的任务',
-            pids: uncertainPids,
-            at,
-          };
-          this.store.setMeta(BARRIER_KEY, JSON.stringify(barrier));
-          this.emit(null, 'instance.blocked', { barrier });
-        }
       }
 
       const activeId = this.store.getMeta(ACTIVE_TASK_KEY);
@@ -1501,8 +1520,9 @@ export class StarHelm {
     }
     return this.withLock(taskId, async () => {
       const row = this.mustGet(taskId);
-      if (row.status !== 'interrupted') {
-        fail(ErrorCode.TaskWrongState, `task is not interrupted (status ${row.status})`, {
+      const barrier = this.readBarrier();
+      if (row.status !== 'interrupted' && (!isTerminal(row.status) || barrier?.taskId !== taskId)) {
+        fail(ErrorCode.TaskWrongState, `task has no process interruption to resolve (status ${row.status})`, {
           taskId,
           status: row.status,
         });
@@ -1518,8 +1538,7 @@ export class StarHelm {
       for (const process of this.processes.open(taskId)) {
         this.store.endProcess(process.id, this.now().toISOString(), null);
       }
-      const barrier = this.readBarrier();
-      if (barrier && barrier.taskId === taskId) this.store.deleteMeta(BARRIER_KEY);
+      if (barrier?.taskId === taskId) this.store.deleteMeta(BARRIER_KEY);
       this.emit(taskId, 'task.interruption_resolved', { taskId });
       return this.snapshot(taskId);
     });
@@ -1545,6 +1564,10 @@ export class StarHelm {
           taskId,
           status: row.status,
         });
+      }
+      const barrier = this.readBarrier();
+      if (barrier?.taskId === taskId) {
+        fail(ErrorCode.ProcessUnconfirmed, 'confirm process exit before cleaning up this worktree', { barrier });
       }
       const worktreePath = row.worktree_path;
       let worktreeRemoved = false;
@@ -1851,12 +1874,14 @@ export class StarHelm {
         durationMs: run ? run.duration_ms : null,
         logPath: run ? run.log_path : null,
         logSha256: run ? run.log_sha256 : null,
-        evidenceOk: Boolean(run && run.log_sha256 !== null && run.log_path && existsSync(run.log_path)),
+        evidenceOk: Boolean(run && run.log_sha256 !== null && run.log_path && existsSync(run.log_path)
+          && (run.status === 'passed' || run.status === 'failed' || run.status === 'timed_out')),
       };
     });
     const requiredChecks = reportChecks.filter((check) => check.required);
     const requiredPassed = requiredChecks.filter((check) => check.status === 'passed').length;
-    const requiredFailed = requiredChecks.filter((check) => check.status !== 'passed').length;
+    const requiredFailed = requiredChecks.filter((check) => check.status === 'failed' || check.status === 'timed_out').length;
+    const requiredUnverified = requiredChecks.length - requiredPassed - requiredFailed;
 
     const executorEvidence = snapshot.evidence.find((item) => item.stage === 'executor');
     const postCheckEvidence = snapshot.evidence.find((item) => item.stage === 'post_check');
@@ -1948,7 +1973,8 @@ export class StarHelm {
         required: requiredChecks.length,
         requiredPassed,
         requiredFailed,
-        allRequiredPassed: requiredChecks.length > 0 && requiredFailed === 0,
+        requiredUnverified,
+        allRequiredPassed: requiredChecks.length > 0 && requiredPassed === requiredChecks.length,
         evidenceComplete: reportChecks.length > 0 && reportChecks.every((check) => check.evidenceOk),
         requiredPresent: requiredChecks.length > 0,
       },

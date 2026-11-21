@@ -78,13 +78,21 @@ export class ProcessRegistry {
     return this.open(taskId).filter((row) => this.control.isAlive(row.pid));
   }
 
+  /** Close only rows whose registered PID is no longer alive; keep survivors for recovery. */
+  reapExited(taskId?: string): ProcessRow[] {
+    const survivors: ProcessRow[] = [];
+    for (const row of this.open(taskId)) {
+      if (this.control.isAlive(row.pid)) survivors.push(row);
+      else this.end(row.id, null);
+    }
+    return survivors;
+  }
+
   async killOpen(taskId?: string): Promise<{ attempted: number; stillAlive: number[] }> {
     const open = this.open(taskId);
     for (const row of open) {
-      await this.control.killTree(row.pid);
-      this.end(row.id, null);
+      if (this.control.isAlive(row.pid)) await this.control.killTree(row.pid);
     }
-    const stillAlive = open.filter((row) => this.control.isAlive(row.pid)).map((row) => row.pid);
-    return { attempted: open.length, stillAlive };
+    return { attempted: open.length, stillAlive: this.reapExited(taskId).map(({ pid }) => pid) };
   }
 }

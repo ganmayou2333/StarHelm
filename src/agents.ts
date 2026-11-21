@@ -165,9 +165,11 @@ export interface ExecutionAgent {
 
 export interface CheckRunContext {
   worktreePath: string;
+  /** The only path the runner may return as completed log evidence. */
   logPath: string;
   signal: AbortSignal;
   taskId: string;
+  /** Finish the registration only after the process has exited. */
   track(pid: number, role: string, command?: unknown): (exitCode: number | null) => void;
 }
 
@@ -177,6 +179,7 @@ export interface CheckRunResult {
   status: CheckRunStatus;
   exitCode: number | null;
   durationMs: number;
+  /** Set only after the log at the requested path has been closed. */
   logPath?: string;
   error?: string;
 }

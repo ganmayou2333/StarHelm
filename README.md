@@ -146,7 +146,7 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 1. **基线锁定**：入口工作区干净，记录 `baseSha`；任务 worktree 从该提交新建。
 2. **实际改动**：用私有临时索引（`GIT_INDEX_FILE`）对基线做 `git add -A` + `git diff --cached`，新增文件也会进入 `diff.patch`；不触碰 worktree 真实索引，也不产生任何 commit。
-3. **正式检查**：由 StarHelm 自己启动进程，记录退出码、耗时，把输出写入 `checks/<id>-a<attempt>.log` 并计算 SHA-256。执行代理自述的测试结果只作为“未采信声明”记入报告。
+3. **正式检查**：由 StarHelm 自己启动进程，记录退出码和耗时，将输出写入 `checks/<id>-a<attempt>.log`；只有执行器返回同一路径且日志已关闭，才采集 SHA-256。启动器报错或结果与退出码矛盾不视为测试失败。执行代理自述的测试结果只作为“未采信声明”记入报告。
 4. **漂移检测**：检查结束后重新采集 diff；与执行结束时不一致 → `EVIDENCE_DRIFT`，任务转 `unverified`，不再进入验收。
 5. **验收绑定**：Helm 必须回传 `reviewedDiffSha256`，且必须等于检查后的最终 diff；缺字段、越界 id、漏评验收条件、非 JSON 等判为 `HELM_INVALID_ACCEPTANCE`。验收输出无效或审阅了不同 diff 都转 `unverified`（保留 worktree、报告与具体原因），不会报成功，也不再算作“检查失败”。
 6. **未验证 ≠ 检查失败**：实际必需检查未通过是 `failed`（`CHECK_FAILED`），Helm 明确判定未达标也是 `failed`（`HELM_REJECTED`）；没有必需检查、缺少日志证据、证据漂移、验收输出无效是 `unverified`。
@@ -163,7 +163,7 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 - 同一 `dataDir` 通过锁文件（`starhelm.lock`，含 pid/instanceId/taskId）跨进程互斥，且 SQLite 中记录唯一活动任务。第二个任务直接报 `TASK_BUSY`，**不排队**；历史读取不加锁，仍可用。
 - 锁文件为空/损坏时不是猜测“已退出”，而是报 `LOCK_UNCERTAIN` 并阻止新任务。只有确认持有者进程已退出才会清理陈旧锁。
-- `cancelTask` 会中止当前阶段、尝试杀掉已登记的子进程（Windows 用 `taskkill /T /F`），保留现场；取消后实例可立即接受新任务。运行中的任务需由持有它的进程取消（跨进程取消会得到 `TASK_BUSY`）。
+- `cancelTask` 会中止当前阶段、尝试杀掉已登记的子进程（Windows 用 `taskkill /T /F`），保留现场；仅确认已登记进程退出后，才能继续启动新任务或清理现场。取消后若有进程存活，实例级屏障跨重启保留；停止它们后用 `resolveInterruption` 确认，不改变任务的 `cancelled` 结论。运行中的任务需由持有它的进程取消（跨进程取消会得到 `TASK_BUSY`）。
 - 崩溃后重新打开实例会自动把停在 `preparing/approved/running/checking/verifying` 的任务标为 `interrupted`，写中断报告，**不自动续跑或重派**。若仍有子进程存活，实例级屏障阻止任何新任务，直到 `resolveInterruption(id, { confirmProcessesStopped: true })` 且确认进程已全部退出。
 - `awaiting_approval` 的任务在重启后保持可确认，不会自动执行；它仍占用实例，直到被批准执行、拒绝或取消。
 
@@ -171,8 +171,8 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件不能代替隔离：
 
-- 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过它的 `spawn` 启动进程；配置文件、普通对象都无法伪造它。
-- `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。本构建 `LAUNCH_PATH_STATUS.implemented = false`，因此即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。
+- 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过同用途的 `spawn` 启动进程。检查、Codex 只读、Codex 受限写入分别校验和报告；其中一条启用不会自动授权另外两条。配置文件和普通对象不能注册启动器。
+- `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。本构建三个用途均未接入生产启动器，因此即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。
 - `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
 - 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。测试里能跑通的是明确标注的 fake（`src/testing/fakes.ts`），它们不代表隔离。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。

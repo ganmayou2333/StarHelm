@@ -1,17 +1,19 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { RawIsolationAttestation } from './config.js';
 import { ErrorCode, fail } from './errors.js';
 import {
   ALLOWED_ISOLATION_MECHANISMS,
-  LAUNCH_PATH_STATUS,
+  SPAWN_PURPOSES,
+  describeLaunchPath,
   isIsolationEnforcement,
   type IsolationEnforcement,
   type IsolationMechanism,
+  type SpawnPurpose,
 } from './isolation.js';
 
 export { ALLOWED_ISOLATION_MECHANISMS };
-export type { IsolationMechanism };
+export type { IsolationMechanism, SpawnPurpose };
 
 /**
  * Permission posture for the two places where StarHelm would run third-party
@@ -23,8 +25,6 @@ export type { IsolationMechanism };
  * enforcing launcher, so real execution is refused even when the attestation is
  * complete and its evidence file exists.
  */
-export type SpawnPurpose = 'codex-readonly' | 'codex-write' | 'checks';
-
 export const PURPOSE_LABEL: Record<SpawnPurpose, string> = {
   'codex-readonly': 'read-only Codex call (Helm)',
   'codex-write': 'write-capable Codex execution agent',
@@ -52,7 +52,7 @@ export interface EnforcementInspection {
   reason: string;
 }
 
-export interface IsolationStatus {
+export interface PurposeIsolationStatus {
   verified: boolean;
   reason: string;
   missing: string[];
@@ -63,6 +63,11 @@ export interface IsolationStatus {
   verifiedAt?: string;
   verifiedBy?: string;
   evidencePath?: string;
+}
+
+/** Aggregate fields summarize all purposes; only a specific purpose can authorize a launch. */
+export interface IsolationStatus extends PurposeIsolationStatus {
+  byPurpose: Record<SpawnPurpose, PurposeIsolationStatus>;
 }
 
 export class PermissionGate {
@@ -86,9 +91,45 @@ export class PermissionGate {
    * launch path that would actually enforce the restriction.
    */
   status(): IsolationStatus {
-    const launch = LAUNCH_PATH_STATUS;
-    const enforcement = this.enforcement;
-    const attestation = this.inspectAttestation(enforcement);
+    const attestation = this.inspectAttestation();
+    const byPurpose = {
+      checks: this.inspectPurpose('checks', attestation),
+      'codex-readonly': this.inspectPurpose('codex-readonly', attestation),
+      'codex-write': this.inspectPurpose('codex-write', attestation),
+    };
+    const all = SPAWN_PURPOSES.map((purpose) => byPurpose[purpose]);
+    const verified = all.every((status) => status.verified);
+    const reason = verified
+      ? 'all real launch paths are verified'
+      : `real launch paths not authorized: ${SPAWN_PURPOSES.filter((purpose) => !byPurpose[purpose].verified).join(', ')}`;
+    return {
+      ...byPurpose.checks,
+      verified,
+      reason,
+      attestation,
+      missing: [...new Set(all.flatMap((status) => status.missing))],
+      enforcement: {
+        required: true,
+        bound: all.every((status) => status.enforcement.bound),
+        launchPathImplemented: all.every((status) => status.enforcement.launchPathImplemented),
+        reason,
+      },
+      byPurpose,
+    };
+  }
+
+  private inspectPurpose(purpose: SpawnPurpose, record: AttestationInspection): PurposeIsolationStatus {
+    const launch = describeLaunchPath(purpose);
+    const enforcement = this.enforcement?.purpose === purpose ? this.enforcement : null;
+    const issues = [...record.issues];
+    if (record.present && enforcement) {
+      if (!record.enforcementId) issues.push('enforcementId:missing');
+      else if (record.enforcementId !== enforcement.id) issues.push('enforcementId:mismatch');
+      if (record.mechanism !== enforcement.mechanism) issues.push('mechanism:mismatch');
+      if (record.evidencePath !== enforcement.evidencePath) issues.push('evidencePath:mismatch');
+      if (record.verifiedAt !== enforcement.measuredAt) issues.push('verifiedAt:mismatch');
+    }
+    const attestation = { ...record, issues, accepted: record.present && issues.length === 0 };
 
     const enforcementInspection: EnforcementInspection = {
       required: true,
@@ -107,7 +148,6 @@ export class PermissionGate {
     const missing: string[] = [];
     if (enforcement === null) missing.push('enforcement:bound');
     if (!launch.implemented) missing.push('enforcement:implemented');
-    if (!attestation.present) missing.push('attestation:missing');
     missing.push(...attestation.issues.map((issue) => `attestation:${issue}`));
 
     const verified = enforcement !== null && launch.implemented && attestation.accepted;
@@ -136,7 +176,7 @@ export class PermissionGate {
     };
   }
 
-  private inspectAttestation(enforcement: IsolationEnforcement | null): AttestationInspection {
+  private inspectAttestation(): AttestationInspection {
     const a = this.attestation;
     if (!a) {
       return { present: false, accepted: false, issues: ['missing'] };
@@ -145,25 +185,25 @@ export class PermissionGate {
     if (!(ALLOWED_ISOLATION_MECHANISMS as readonly string[]).includes(a.mechanism)) {
       issues.push(`mechanism:${a.mechanism}`);
     }
-    if (Number.isNaN(Date.parse(a.verifiedAt))) issues.push('verifiedAt:invalid');
+    const verifiedTime = Date.parse(a.verifiedAt);
+    if (Number.isNaN(verifiedTime)) issues.push('verifiedAt:invalid');
+    else if (verifiedTime > this.now().getTime()) issues.push('verifiedAt:future');
     if (!a.verifiedBy.trim()) issues.push('verifiedBy:empty');
     if (!path.isAbsolute(a.evidencePath)) issues.push('evidencePath:absolute');
-    if (enforcement) {
-      if (!a.enforcementId) issues.push('enforcementId:missing');
-      else if (a.enforcementId !== enforcement.id) issues.push('enforcementId:mismatch');
-    }
 
-    let evidenceText = '';
-    if (!existsSync(a.evidencePath) || !statSync(a.evidencePath).isFile()) {
-      issues.push('evidencePath:exists');
-    } else {
+    if (path.isAbsolute(a.evidencePath)) {
       try {
-        evidenceText = readFileSync(a.evidencePath, 'utf8');
+        const stat = statSync(a.evidencePath, { throwIfNoEntry: false });
+        if (!stat?.isFile()) issues.push('evidencePath:exists');
+        else if (stat.size > 1024 * 1024) issues.push('evidencePath:tooLarge');
+        else {
+          const evidenceText = readFileSync(a.evidencePath, 'utf8');
+          if (evidenceText.trim().length < 50) issues.push('evidencePath:substantive');
+          else if (!evidenceText.includes(a.mechanism)) issues.push('evidencePath:mentionsMechanism');
+        }
       } catch {
         issues.push('evidencePath:readable');
       }
-      if (evidenceText.trim().length < 50) issues.push('evidencePath:substantive');
-      else if (!evidenceText.includes(a.mechanism)) issues.push('evidencePath:mentionsMechanism');
     }
 
     return {
@@ -183,8 +223,8 @@ export class PermissionGate {
    * This build never returns: no enforcing launcher is implemented.
    */
   requireEnforcement(purpose: SpawnPurpose): IsolationEnforcement {
-    const status = this.status();
-    if (status.verified && this.enforcement) return this.enforcement;
+    const status = this.inspectPurpose(purpose, this.inspectAttestation());
+    if (status.verified && this.enforcement?.purpose === purpose) return this.enforcement;
     fail(
       ErrorCode.PermissionUnverified,
       `refusing to start ${PURPOSE_LABEL[purpose]}: ${status.reason}`,

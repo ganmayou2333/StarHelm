@@ -73,7 +73,6 @@ export class LocalCheckExecutor implements CheckExecutor {
     const child = enforcement.spawn(check.command, check.args, {
       cwd: path.join(context.worktreePath, check.cwd),
       env: {
-        ...process.env,
         STARHELM_TASK_ID: context.taskId,
         STARHELM_CHECK_ID: check.id,
       },
@@ -106,6 +105,7 @@ export class LocalCheckExecutor implements CheckExecutor {
       });
       child.once('close', (code) => {
         exitObserved = true;
+        finishHandle?.(code);
         resolve({ code });
       });
     });
@@ -138,7 +138,6 @@ export class LocalCheckExecutor implements CheckExecutor {
       // The close event may arrive slightly later; ask the OS once more.
       if (this.control.isAlive(pid)) spawnError ??= 'child process is still running';
     }
-    if (finishHandle) finishHandle(exitCode);
 
     const durationMs = Math.max(0, this.now().getTime() - startedAt.getTime());
     let status: CheckRunResult['status'];
@@ -162,7 +161,7 @@ export class LocalCheckExecutor implements CheckExecutor {
       status,
       exitCode,
       durationMs,
-      logPath: context.logPath,
+      ...(exitObserved ? { logPath: context.logPath } : {}),
       ...(spawnError ? { error: spawnError } : {}),
     };
   }

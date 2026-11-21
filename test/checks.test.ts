@@ -133,6 +133,38 @@ test('a required check without persisted log evidence leaves the task unverified
   assert.equal(report.checkSummary.evidenceComplete, false);
 });
 
+test('a required launcher error is not a test failure even when it produced a diagnostic log', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const checkExecutor = new FakeCheckExecutor({ unit: { status: 'error', exitCode: null, logText: 'launcher error' } });
+  const { instance, helm } = await setup(t, workspace, { checkExecutor });
+
+  const result = await runApproved(instance, 'launcher could not run the check');
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.failure?.code, 'CHECK_EVIDENCE_MISSING');
+  assert.equal(result.checks[0].latestRun?.status, 'error');
+  assert.ok(result.checks[0].latestRun?.log_sha256, 'completed diagnostic log remains available');
+  const report = workspace.readReportJson(result) as any;
+  assert.equal(report.checkSummary.requiredFailed, 0);
+  assert.equal(report.checkSummary.requiredUnverified, 1);
+  assert.equal(report.checkSummary.evidenceComplete, false);
+  assert.equal(helm.acceptCalls.length, 0);
+});
+
+test('contradictory check status and exit code cannot count as passing evidence', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const checkExecutor = new FakeCheckExecutor({ unit: { status: 'passed', exitCode: 42 } });
+  const { instance, helm } = await setup(t, workspace, { checkExecutor });
+
+  const result = await runApproved(instance, 'inconsistent check result');
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.checks[0].latestRun?.status, 'error');
+  assert.equal(result.checks[0].latestRun?.exit_code, 42);
+  assert.match(result.checks[0].latestRun?.error ?? '', /exit code/);
+  assert.equal(helm.acceptCalls.length, 0);
+});
+
 test('a worktree change after the checks leaves the task unverified', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
