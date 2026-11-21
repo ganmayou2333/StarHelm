@@ -203,12 +203,40 @@ test('an untrusted work directory is refused by the launcher before payload star
   execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe'),
     [fixture.work, '/grant', '*S-1-5-32-545:(OI)(CI)M', '/T', '/Q'],
     { stdio: 'ignore', windowsHide: true });
-  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
-    cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-  });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 2, 'launcher did not refuse an untrusted work directory');
+  assert.throws(
+    () => enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
+      cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    }),
+    /untrusted work write principal/iu,
+  );
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started in an untrusted directory');
+});
+
+test('an untrusted launcher is refused before the launcher executable can run', { skip: !launcher || !manifestPath, timeout: 20_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const marker = path.join(fixture.root, 'launcher-ran.marker');
+  const fakeLauncher = path.join(fixture.root, 'fake-launcher.cmd');
+  writeFileSync(fakeLauncher, `@echo executed > "${marker}"\r\n`);
+  await assert.rejects(
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath, 'checks', fakeLauncher)),
+    /manifest|identity|match|payload DLL/iu,
+  );
+  assert.ok(!existsSync(marker), 'untrusted launcher executable was started');
+});
+
+test('a foreign AppContainer write ACL on the work directory is refused after verify', { skip: !launcher || !manifestPath, timeout: 30_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const first = await loadWindowsLauncherEnforcement(loadOptions(fixture.configPath));
+  assert.ok(first);
+  const foreignSid = 'S-1-15-2-1111111111-2222222222-3333333333-4444444444-5555555555-6666666666-7777777777';
+  const icacls = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  execFileSync(icacls, [fixture.work, '/grant', `*${foreignSid}:(OI)(CI)M`, '/Q'], { windowsHide: true });
+  await assert.rejects(
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath)),
+    /untrusted work write principal/iu,
+  );
 });
 
 test('host preflight rejects an incorrect independent manifest before invoking the launcher', { skip: !launcher, timeout: 20_000 }, (t) => {

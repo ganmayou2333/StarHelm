@@ -161,7 +161,7 @@ foreach ($p in $paths) {
 
 const WRITE_RIGHT = /(FullControl|Modify|Write|WriteData|CreateFiles|CreateDirectories|AppendData|WriteAttributes|WriteExtendedAttributes|Delete|DeleteSubdirectoriesAndFiles|ChangePermissions|TakeOwnership)/iu;
 
-function assertTrustedAcls(target: string, checkedPaths: string[]): void {
+function assertTrustedAcls(target: string, checkedPaths: string[], kind: 'protected' | 'work', profileSid?: string): void {
   const parent = path.dirname(path.resolve(target));
   const volumeRoot = path.parse(path.resolve(target)).root;
   const candidates = [target, ...(parent && parent !== volumeRoot ? [parent] : [])];
@@ -178,8 +178,13 @@ function assertTrustedAcls(target: string, checkedPaths: string[]): void {
     const [targetPath, sid, rights] = line.split('|');
     if (!targetPath || !sid || targetPath === 'MISSING') throw new Error(`trust path is missing: ${target}`);
     if (!WRITE_RIGHT.test(rights ?? '')) continue;
-    const allowed = sid === currentSid || sid === 'S-1-5-18' || sid === 'S-1-5-32-544' || /^S-1-15-2-/u.test(sid);
-    if (!allowed) throw new Error(`untrusted write principal ${sid} on ${targetPath}`);
+    const base = sid === currentSid || sid === 'S-1-5-18' || sid === 'S-1-5-32-544';
+    // Protected directories never accept an AppContainer writer. A task work
+    // directory accepts only the profile SID bound to this verified launch;
+    // before verify has supplied one, any AppContainer SID is still provisional.
+    const appContainerWrite = kind === 'work' && /^S-1-15-2-/u.test(sid) &&
+      (profileSid ? sid.toLowerCase() === profileSid.toLowerCase() : true);
+    if (!base && !appContainerWrite) throw new Error(`untrusted ${kind} write principal ${sid} on ${targetPath}`);
   }
 }
 
@@ -192,11 +197,13 @@ export function preflightWindowsLauncher(options: {
   configPath: string;
   config: LauncherConfig;
   manifestPath?: string;
+  /** Once verify has returned, only this profile SID may write task work directories. */
+  profileSid?: string;
 }): LauncherPreflight {
   const launcherPath = path.resolve(options.launcherPath);
   const manifestPath = path.resolve(options.manifestPath ?? path.join(path.dirname(launcherPath), 'install-manifest.json'));
   const checkedPaths: string[] = [];
-  assertTrustedAcls(manifestPath, checkedPaths);
+  assertTrustedAcls(manifestPath, checkedPaths, 'protected');
   if (!existsSync(manifestPath)) throw new Error('install manifest is missing');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<InstallManifest>;
   if (manifest.schemaVersion !== 1) throw new Error('unsupported install manifest schemaVersion');
@@ -213,9 +220,9 @@ export function preflightWindowsLauncher(options: {
   if (options.config.launcherSha256.toLowerCase() !== identity) {
     throw new Error('launcher config does not match the independent install manifest');
   }
-  assertTrustedAcls(options.configPath, checkedPaths);
-  assertTrustedAcls(options.config.auditDir, checkedPaths);
-  for (const root of options.config.allowedRoots) assertTrustedAcls(root, checkedPaths);
+  assertTrustedAcls(options.configPath, checkedPaths, 'protected');
+  assertTrustedAcls(options.config.auditDir, checkedPaths, 'protected');
+  for (const root of options.config.allowedRoots) assertTrustedAcls(root, checkedPaths, 'work', options.profileSid);
   return { manifestPath, manifest: manifest as InstallManifest, launcherSha256: identity, checkedPaths };
 }
 
@@ -308,11 +315,22 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
   if (verification.launcherSha256.toLowerCase() !== actualHash || !verification.profileSid.trim()) {
     fail(ErrorCode.PermissionUnverified, 'Windows launcher verification did not bind this binary and profile');
   }
+  const profileSid = verification.profileSid.trim();
+  try {
+    preflightWindowsLauncher({ launcherPath, configPath, config, manifestPath: options.manifestPath, profileSid });
+  } catch (error) {
+    fail(ErrorCode.PermissionUnverified, `host work-directory preflight refused: ${String(error)}`);
+  }
 
   const timeoutMs = options.timeoutMs ?? 300_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) fail(ErrorCode.PermissionUnverified, 'invalid launcher timeout');
 
   const spawn: EnforcedSpawn = (command, args, spawnOptions) => {
+    try {
+      preflightWindowsLauncher({ launcherPath, configPath, config, manifestPath: options.manifestPath, profileSid });
+    } catch (error) {
+      fail(ErrorCode.PermissionUnverified, `host preflight refused this run: ${String(error)}`);
+    }
     if (!path.isAbsolute(command) || !existsSync(command)) {
       fail(ErrorCode.PermissionUnverified, 'enforced command must be an absolute, existing executable');
     }
