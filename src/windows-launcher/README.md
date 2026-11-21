@@ -30,7 +30,9 @@ pwsh .\scripts\install-windows-launcher.ps1 `
   -Executable (Get-Command node.exe).Source
 ```
 
-脚本会自包含发布、把启动器安装到 `%LOCALAPPDATA%\StarHelm\launcher\v1`，收紧 ACL，写入带正确启动器哈希的配置，并执行 `verify`。输出包含安装路径和 `LAUNCHER_SHA256`。
+脚本会自包含发布、把启动器安装到 `%LOCALAPPDATA%\StarHelm\launcher\v1`，收紧 ACL，写入独立的 `install-manifest.json`（固定 `.exe + .dll` 哈希与安装路径），写入带同一哈希的配置，并执行 `verify`。输出包含安装路径、清单路径和 `LAUNCHER_SHA256`。
+
+宿主在调用启动器前独立读取该清单，核对启动器身份，并用 PowerShell ACL 查询校验清单、配置、审计目录和允许根目录的写权限；这一步不调用也不信任待验证启动器的自证。
 
 其他用途需要各自独立的配置与证据；不要用 `checks` 配置启动 Codex。
 

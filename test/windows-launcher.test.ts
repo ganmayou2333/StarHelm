@@ -16,10 +16,11 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { loadWindowsLauncherEnforcement } from '../src/windows-launcher.js';
+import { loadWindowsLauncherEnforcement, preflightWindowsLauncher } from '../src/windows-launcher.js';
 
 const execFileAsync = promisify(execFile);
 const launcher = process.env.STARHELM_LAUNCHER_EXE;
+const manifestPath = process.env.STARHELM_LAUNCHER_MANIFEST;
 const MECHANISM = 'windows-appcontainer-token';
 
 function sha256File(filePath: string): string {
@@ -94,11 +95,13 @@ function cleanup(fixture: Fixture): void {
   try { rmSync(fixture.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* best effort */ }
 }
 
+function loadOptions(configPath: string, purpose: 'checks' | 'codex-readonly' | 'codex-write' = 'checks', launcherPath = launcher!) {
+  return { launcherPath, configPath, purpose, manifestPath };
+}
+
 async function runEnforced(fixture: Fixture): Promise<{ code: number | null; stdout: string; stderr: string; audit: unknown }> {
   const enforcement = await loadWindowsLauncherEnforcement({
-    launcherPath: launcher!,
-    configPath: fixture.configPath,
-    purpose: 'checks',
+    ...loadOptions(fixture.configPath),
     timeoutMs: 15_000,
   });
   const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
@@ -142,8 +145,8 @@ test('a replaced launcher is refused before any payload can start', { skip: !lau
   copyFileSync(launcher!.replace(/\.exe$/iu, '.dll'), replacedDll);
   writeFileSync(replacedDll, `${readFileSync(replacedDll).toString('binary')}x`, 'binary');
   await assert.rejects(
-    loadWindowsLauncherEnforcement({ launcherPath: replaced, configPath: fixture.configPath, purpose: 'checks' }),
-    /launcher binary|SHA-256|not match/iu,
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath, 'checks', replaced)),
+    /manifest|bind|SHA-256|not match/iu,
   );
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started after launcher replacement');
 });
@@ -155,8 +158,8 @@ test('an untrusted config directory is refused before any payload can start', { 
     [path.dirname(fixture.configPath), '/grant', '*S-1-5-32-545:(OI)(CI)M', '/T', '/Q'],
     { stdio: 'ignore', windowsHide: true });
   await assert.rejects(
-    loadWindowsLauncherEnforcement({ launcherPath: launcher!, configPath: fixture.configPath, purpose: 'checks' }),
-    /not trusted|ACL|permission/iu,
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath)),
+    /untrusted|not trusted|ACL|permission/iu,
   );
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started with an untrusted config');
 });
@@ -165,7 +168,7 @@ test('purpose mixing is refused before any payload can start', { skip: !launcher
   const fixture = makeFixture();
   t.after(() => cleanup(fixture));
   await assert.rejects(
-    loadWindowsLauncherEnforcement({ launcherPath: launcher!, configPath: fixture.configPath, purpose: 'codex-readonly' }),
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath, 'codex-readonly')),
     /purpose/iu,
   );
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started with a mismatched purpose');
@@ -177,8 +180,8 @@ test('an attestation alone cannot authorize a launch', { skip: !launcher, timeou
   const proofOnly = path.join(fixture.root, 'proof-only.json');
   writeFileSync(proofOnly, JSON.stringify({ ...fixture.config, launcherSha256: '0'.repeat(64) }));
   await assert.rejects(
-    loadWindowsLauncherEnforcement({ launcherPath: launcher!, configPath: proofOnly, purpose: 'checks' }),
-    /SHA-256|not match|not trusted/iu,
+    loadWindowsLauncherEnforcement(loadOptions(proofOnly)),
+    /manifest|SHA-256|not match|not trusted/iu,
   );
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started with proof only');
 });
@@ -187,7 +190,7 @@ test('an untrusted work directory is refused by the launcher before payload star
   const fixture = makeFixture();
   t.after(() => cleanup(fixture));
   const enforcement = await loadWindowsLauncherEnforcement({
-    launcherPath: launcher!, configPath: fixture.configPath, purpose: 'checks', timeoutMs: 15_000,
+    ...loadOptions(fixture.configPath), timeoutMs: 15_000,
   });
   execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe'),
     [fixture.work, '/grant', '*S-1-5-32-545:(OI)(CI)M', '/T', '/Q'],
@@ -198,6 +201,24 @@ test('an untrusted work directory is refused by the launcher before payload star
   const [code] = await once(child, 'close');
   assert.equal(code, 2, 'launcher did not refuse an untrusted work directory');
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started in an untrusted directory');
+});
+
+test('host preflight rejects an incorrect independent manifest before invoking the launcher', { skip: !launcher, timeout: 20_000 }, (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const badManifest = path.join(fixture.root, 'bad-manifest.json');
+  writeFileSync(badManifest, JSON.stringify({
+    schemaVersion: 1,
+    launcherSha256: '0'.repeat(64),
+    installPath: launcher,
+    installedAt: new Date().toISOString(),
+  }));
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  assert.throws(
+    () => preflightWindowsLauncher({ launcherPath: launcher!, configPath: fixture.configPath, config, manifestPath: badManifest }),
+    /manifest|identity|match/iu,
+  );
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'launcher ran despite failed host preflight');
 });
 
 test('real adapters still refuse without their own purpose-level enforcement', { timeout: 30_000 }, async () => {

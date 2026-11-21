@@ -60,6 +60,17 @@ try {
   $install = Join-Path $InstallRoot $Version
   Secure-Directory $install
   Get-ChildItem -LiteralPath $publish | Copy-Item -Destination $install -Recurse -Force
+  $installedExe = Join-Path $install 'StarHelmLauncher.exe'
+  $manifestPath = Join-Path $install 'install-manifest.json'
+  $manifest = [ordered]@{
+    schemaVersion  = 1
+    launcherSha256 = $hash
+    installPath    = $installedExe
+    installedAt    = (Get-Date).ToUniversalTime().ToString('o')
+  }
+  if (Test-Path -LiteralPath $manifestPath) { Secure-File $manifestPath }
+  $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+  Secure-File $manifestPath
 
   $executables = foreach ($item in $Executable) {
     $resolved = (Resolve-Path -LiteralPath $item -ErrorAction Stop).Path
@@ -85,12 +96,12 @@ try {
   $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
   Secure-File $ConfigPath
 
-  $installedExe = Join-Path $install 'StarHelmLauncher.exe'
   & $installedExe verify --config $ConfigPath
   if ($LASTEXITCODE -ne 0) { throw "launcher verification failed: $LASTEXITCODE" }
   "INSTALLED=$installedExe"
   "LAUNCHER_SHA256=$hash"
   "CONFIG=$ConfigPath"
+  "MANIFEST=$manifestPath"
   "TRUSTED_SUBJECTS=current-user($current),SYSTEM,Administrators"
 }
 finally {

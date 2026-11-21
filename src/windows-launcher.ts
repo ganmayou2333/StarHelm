@@ -1,4 +1,4 @@
-import { execFile, spawn as spawnChild } from 'node:child_process';
+import { execFile, execFileSync, spawn as spawnChild } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -48,6 +48,8 @@ export interface WindowsLauncherOptions {
   /** Maximum lifetime of one launched process, in milliseconds. */
   timeoutMs?: number;
   verifyTimeoutMs?: number;
+  /** Independent install manifest; defaults to install-manifest.json beside the launcher. */
+  manifestPath?: string;
 }
 
 function sha256File(filePath: string): string {
@@ -90,6 +92,96 @@ function readConfig(configPath: string): LauncherConfig {
   return raw as LauncherConfig;
 }
 
+interface InstallManifest {
+  schemaVersion: number;
+  launcherSha256: string;
+  installPath: string;
+  installedAt: string;
+}
+
+export interface LauncherPreflight {
+  manifestPath: string;
+  manifest: InstallManifest;
+  launcherSha256: string;
+  checkedPaths: string[];
+}
+
+const ACL_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+"ME=$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+$paths = $env:STARHELM_ACL_PATHS | ConvertFrom-Json
+foreach ($p in $paths) {
+  if (-not (Test-Path -LiteralPath $p)) { "$p|MISSING|"; continue }
+  $acl = Get-Acl -LiteralPath $p
+  foreach ($rule in $acl.Access) {
+    if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+    try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+    catch { $sid = 'UNKNOWN' }
+    "$p|$sid|$($rule.FileSystemRights)"
+  }
+}
+`;
+
+const WRITE_RIGHT = /(FullControl|Modify|Write|WriteData|CreateFiles|CreateDirectories|AppendData|WriteAttributes|WriteExtendedAttributes|Delete|DeleteSubdirectoriesAndFiles|ChangePermissions|TakeOwnership)/iu;
+
+function assertTrustedAcls(target: string, checkedPaths: string[]): void {
+  const parent = path.dirname(path.resolve(target));
+  const volumeRoot = path.parse(path.resolve(target)).root;
+  const candidates = [target, ...(parent && parent !== volumeRoot ? [parent] : [])];
+  for (const candidate of candidates) checkedPaths.push(candidate);
+  const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ACL_SCRIPT], {
+    encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024,
+    env: { ...process.env, STARHELM_ACL_PATHS: JSON.stringify(candidates) },
+  });
+  const lines = output.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const currentSid = lines.find((line) => line.startsWith('ME='))?.slice(3) ?? '';
+  if (!currentSid) throw new Error('could not determine the current trust principal');
+  for (const line of lines) {
+    if (line.startsWith('ME=')) continue;
+    const [targetPath, sid, rights] = line.split('|');
+    if (!targetPath || !sid || targetPath === 'MISSING') throw new Error(`trust path is missing: ${target}`);
+    if (!WRITE_RIGHT.test(rights ?? '')) continue;
+    const allowed = sid === currentSid || sid === 'S-1-5-18' || sid === 'S-1-5-32-544' || /^S-1-15-2-/u.test(sid);
+    if (!allowed) throw new Error(`untrusted write principal ${sid} on ${targetPath}`);
+  }
+}
+
+/**
+ * Host-side preflight: identity comes from an independent install manifest and
+ * ACLs are inspected by the host before the launcher is executed at all.
+ */
+export function preflightWindowsLauncher(options: {
+  launcherPath: string;
+  configPath: string;
+  config: LauncherConfig;
+  manifestPath?: string;
+}): LauncherPreflight {
+  const launcherPath = path.resolve(options.launcherPath);
+  const manifestPath = path.resolve(options.manifestPath ?? path.join(path.dirname(launcherPath), 'install-manifest.json'));
+  const checkedPaths: string[] = [];
+  assertTrustedAcls(manifestPath, checkedPaths);
+  if (!existsSync(manifestPath)) throw new Error('install manifest is missing');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<InstallManifest>;
+  if (manifest.schemaVersion !== 1) throw new Error('unsupported install manifest schemaVersion');
+  if (typeof manifest.installedAt !== 'string' || Number.isNaN(Date.parse(manifest.installedAt))) {
+    throw new Error('invalid install manifest installedAt');
+  }
+  if (typeof manifest.installPath !== 'string' || path.resolve(manifest.installPath).toLowerCase() !== launcherPath.toLowerCase()) {
+    throw new Error('install manifest does not bind this launcher path');
+  }
+  const identity = launcherIdentity(launcherPath);
+  if (typeof manifest.launcherSha256 !== 'string' || manifest.launcherSha256.toLowerCase() !== identity) {
+    throw new Error('launcher identity does not match the independent install manifest');
+  }
+  if (options.config.launcherSha256.toLowerCase() !== identity) {
+    throw new Error('launcher config does not match the independent install manifest');
+  }
+  assertTrustedAcls(options.configPath, checkedPaths);
+  assertTrustedAcls(options.config.auditDir, checkedPaths);
+  for (const root of options.config.allowedRoots) assertTrustedAcls(root, checkedPaths);
+  return { manifestPath, manifest: manifest as InstallManifest, launcherSha256: identity, checkedPaths };
+}
+
 async function verifyLauncher(launcherPath: string, configPath: string, timeoutMs: number): Promise<VerifyResult> {
   const { stdout } = await execFileAsync(launcherPath, ['verify', '--config', configPath], {
     timeout: timeoutMs,
@@ -110,7 +202,8 @@ async function verifyLauncher(launcherPath: string, configPath: string, timeoutM
 
 /**
  * Loads the trusted Windows launcher and mints a branded enforcement only after
- * the launcher has verified its own identity, the config and the directory ACLs.
+ * host preflight has independently verified identity and ACLs, and the launcher
+ * has passed its own verify.
  * This function is never called by configuration parsing or by the CLI's demo
  * path; real adapters opt in separately after their own purpose-level evidence.
  */
@@ -128,9 +221,11 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
   if (config.purpose !== options.purpose) {
     fail(ErrorCode.PermissionUnverified, 'launcher config purpose does not match the requested purpose');
   }
-  const actualHash = launcherIdentity(launcherPath);
-  if (actualHash !== config.launcherSha256.toLowerCase()) {
-    fail(ErrorCode.PermissionUnverified, 'Windows launcher binary does not match the attested SHA-256');
+  let actualHash: string;
+  try {
+    actualHash = preflightWindowsLauncher({ launcherPath, configPath, config, manifestPath: options.manifestPath }).launcherSha256;
+  } catch (error) {
+    fail(ErrorCode.PermissionUnverified, `host launcher preflight refused: ${String(error)}`);
   }
 
   let verification: VerifyResult;
