@@ -179,9 +179,9 @@ worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件�
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **强制启动路径（enforcing launch path）未实现**：本构建没有可用于绑定的隔离启动器，真实 Codex 与正式检查一律硬拒绝。接入顺序必须是：先实现真正施加限制的启动器 → 用逃逸/联网/临时目录尝试产出证明 → 再翻转 `LAUNCH_PATH_STATUS`，而不是先配证明。
+1. **强制启动路径（enforcing launch path）未实现**：本构建没有可用于绑定的隔离启动器，真实 Codex 与正式检查一律硬拒绝。应分别验证正式检查和 Codex 各自的实际启动路径；单一机制探针或证明文件不构成放行。
 2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
-3. **Windows 隔离机制**：Job Object + restricted token（或 AppContainer）尚未在本机验证；`isolation` 证明文件必须来自真实越权/联网/临时目录访问测试。
+3. **Windows 隔离原型**：独立的 [AppContainer + Job Object 探针](experiments/windows-isolation/README.md) 已在 Windows x64 上完成固定测试，覆盖临时工作区、受控 TCP 对照和进程树退出。没有接入生产启动路径，也不能用来为真实任务放行。
 4. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
 5. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
 6. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
