@@ -133,7 +133,7 @@ test('a required check without persisted log evidence leaves the task unverified
   assert.equal(report.checkSummary.evidenceComplete, false);
 });
 
-test('a worktree change after the checks invalidates the evidence', async (t) => {
+test('a worktree change after the checks leaves the task unverified', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const checkExecutor = new FakeCheckExecutor({
@@ -147,15 +147,22 @@ test('a worktree change after the checks invalidates the evidence', async (t) =>
 
   const finished = await runApproved(instance, 'drift after checks');
 
-  assert.equal(finished.status, 'failed');
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
   assert.equal(finished.failure?.code, 'EVIDENCE_DRIFT');
+  assert.match(finished.failure?.reason ?? '', /changed after execution/);
   assert.equal(helm.acceptCalls.length, 0, 'stale evidence never reaches acceptance');
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
+
   const report = workspace.readReportJson(finished) as any;
+  assert.equal(report.outcome, 'unverified');
   assert.equal(report.evidenceChain.diffStable, false);
   assert.notEqual(report.changes.diffSha256, report.changes.postCheckDiffSha256);
+  assert.ok(report.unverifiedReason, 'report states why the task is unverified');
+  assert.ok(workspace.readReportMarkdown(finished).includes('未验证原因'));
 });
 
-test('acceptance that reviewed a different diff is rejected', async (t) => {
+test('acceptance that reviewed a different diff leaves the task unverified', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const helm = new FakeHelm();
@@ -167,15 +174,19 @@ test('acceptance that reviewed a different diff is rejected', async (t) => {
 
   const finished = await runApproved(instance, 'stale acceptance');
 
-  assert.equal(finished.status, 'failed');
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
   assert.equal(finished.failure?.code, 'EVIDENCE_DRIFT');
   assert.match(finished.failure?.reason ?? '', /different diff/);
   assert.equal(finished.acceptance?.approved, true, 'the raw approval is retained as evidence');
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
   const report = workspace.readReportJson(finished) as any;
+  assert.equal(report.outcome, 'unverified');
   assert.equal(report.evidenceChain.acceptanceMatchesDiff, false);
+  assert.equal(report.acceptance.reviewedDiffSha256, '0'.repeat(64));
 });
 
-test('malformed acceptance output fails the task', async (t) => {
+test('malformed acceptance output leaves the task unverified', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const helm = new FakeHelm();
@@ -184,11 +195,16 @@ test('malformed acceptance output fails the task', async (t) => {
 
   const finished = await runApproved(instance, 'malformed acceptance');
 
-  assert.equal(finished.status, 'failed');
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
   assert.equal(finished.failure?.code, 'HELM_INVALID_ACCEPTANCE');
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
+  const report = workspace.readReportJson(finished) as any;
+  assert.equal(report.outcome, 'unverified');
+  assert.ok(report.unverifiedReason, 'report states the invalid acceptance reason');
 });
 
-test('acceptance missing a criterion assessment is invalid', async (t) => {
+test('acceptance missing a criterion assessment leaves the task unverified', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const helm = new FakeHelm();
@@ -200,9 +216,11 @@ test('acceptance missing a criterion assessment is invalid', async (t) => {
 
   const finished = await runApproved(instance, 'partial assessment');
 
-  assert.equal(finished.status, 'failed');
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
   assert.equal(finished.failure?.code, 'HELM_INVALID_ACCEPTANCE');
   assert.match(finished.failure?.reason ?? '', /missing assessment/);
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
 });
 
 test('Helm may refuse even when every check passed', async (t) => {

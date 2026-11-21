@@ -47,6 +47,7 @@ import {
   type StatusEntry,
 } from './git.js';
 import { hashJson, newInstanceId, newTaskId, sha256FileOrNull, sha256Hex } from './ids.js';
+import type { IsolationEnforcement } from './isolation.js';
 import { InstanceLock, type LockHolder } from './lock.js';
 import { PermissionGate, type IsolationStatus } from './permissions.js';
 import { NodeProcessControl, ProcessRegistry, type ProcessControl } from './processes.js';
@@ -67,6 +68,12 @@ export interface StarHelmOptions {
   executor: ExecutionAgent;
   /** Defaults to the local-process runner, which refuses until isolation is attested. */
   checkExecutor?: CheckExecutor;
+  /**
+   * Extension seam for a measured enforcing launcher. This build ships no way
+   * to construct one, so real Codex and formal checks stay refused even when a
+   * complete attestation file is configured.
+   */
+  isolationEnforcement?: IsolationEnforcement;
   processControl?: ProcessControl;
   now?: () => Date;
   instanceId?: string;
@@ -266,6 +273,7 @@ export class StarHelm {
     store: Store;
     lock: InstanceLock;
     control: ProcessControl;
+    gate: PermissionGate;
     now: () => Date;
     instanceId: string;
     onEvent?: (event: StarHelmEvent) => void;
@@ -280,7 +288,7 @@ export class StarHelm {
     this.now = options.now;
     this.instanceId = options.instanceId;
     this.onEvent = options.onEvent;
-    this.gate = new PermissionGate(options.config.isolation, { now: options.now });
+    this.gate = options.gate;
     this.processes = new ProcessRegistry(options.store, options.control, options.now);
   }
 
@@ -316,10 +324,14 @@ export class StarHelm {
       now,
       ...(options.isPidAlive ? { isAlive: options.isPidAlive } : {}),
     });
+    const gate = new PermissionGate(config.isolation, {
+      now,
+      ...(options.isolationEnforcement ? { enforcement: options.isolationEnforcement } : {}),
+    });
     const checkExecutor =
       options.checkExecutor ??
       new LocalCheckExecutor({
-        gate: new PermissionGate(config.isolation, { now }),
+        gate,
         processes: new ProcessRegistry(store, control, now),
         control,
         now,
@@ -333,6 +345,7 @@ export class StarHelm {
       store,
       lock,
       control,
+      gate,
       now,
       instanceId,
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
@@ -1204,6 +1217,19 @@ export class StarHelm {
   private statusForFailure(code: ErrorCodeValue): TaskStatus {
     if (code === ErrorCode.NoRequiredChecks || code === ErrorCode.CheckEvidenceMissing) return 'unverified';
     if (code === ErrorCode.PermissionUnverified) return 'unverified';
+    // Q20: if the acceptance output is invalid, or the reviewed evidence does
+    // not match the final change set, the task is not proven — not failed.
+    // An actual required-check failure or an explicit Helm rejection stays failed.
+    if (code === ErrorCode.HelmInvalidAcceptance || code === ErrorCode.EvidenceDrift) {
+      return 'unverified';
+    }
+    if (code === ErrorCode.Cancelled) return 'cancelled';
+    return 'failed';
+  }
+
+  private outcomeForStatus(status: TaskStatus, code?: ErrorCodeValue): string {
+    if (status === 'unverified') return 'unverified';
+    if (status === 'cancelled') return 'cancelled';
     if (code === ErrorCode.Cancelled) return 'cancelled';
     return 'failed';
   }
@@ -1332,10 +1358,11 @@ export class StarHelm {
   }
 
   private async finalizeFailure(taskId: string, failure: { code: ErrorCodeValue; reason: string }): Promise<void> {
+    const status = this.statusForFailure(failure.code);
     await this.finalizeRun({
       taskId,
-      status: this.statusForFailure(failure.code),
-      outcome: failure.code === ErrorCode.NoRequiredChecks ? 'unverified' : 'failed',
+      status,
+      outcome: this.outcomeForStatus(status, failure.code),
       failure,
       executor: null,
       acceptance: null,

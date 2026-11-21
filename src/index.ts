@@ -65,7 +65,24 @@ export {
   PermissionGate,
   PURPOSE_LABEL,
 } from './permissions.js';
-export type { IsolationStatus, SpawnPurpose } from './permissions.js';
+export type {
+  AttestationInspection,
+  EnforcementInspection,
+  IsolationStatus,
+  SpawnPurpose,
+} from './permissions.js';
+export {
+  LAUNCH_PATH_STATUS,
+  describeLaunchPath,
+  isIsolationEnforcement,
+} from './isolation.js';
+export type {
+  EnforcedSpawn,
+  EnforcedSpawnOptions,
+  IsolationEnforcement,
+  IsolationMechanism,
+  LaunchPathStatus,
+} from './isolation.js';
 export { NodeProcessControl, ProcessRegistry } from './processes.js';
 export type { ProcessControl } from './processes.js';
 export {

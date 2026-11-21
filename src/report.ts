@@ -285,8 +285,18 @@ export function renderReportMarkdown(model: ReportModel): string {
   lines.push(`- 存在必需检查：${yesNo(model.evidenceChain.requiredChecksPresent)}`);
 
   lines.push(section('权限边界'));
-  lines.push(`- 隔离机制已验证：${yesNo(model.permissions.verified)}`);
+  lines.push(`- 真实执行是否放行：${yesNo(model.permissions.verified)}`);
   lines.push(`- 说明：${model.permissions.reason}`);
+  lines.push(
+    `- 强制启动路径已绑定：${yesNo(model.permissions.enforcement.bound)}（本构建已实现：${
+      model.permissions.enforcement.launchPathImplemented ? '是' : '否'
+    }）`,
+  );
+  lines.push(
+    `- 验证记录：${model.permissions.attestation.present ? '已提供' : '未提供'}；可作为授权：${
+      model.permissions.attestation.accepted ? '是' : '否'
+    }`,
+  );
   if (model.permissions.missing.length > 0) {
     lines.push(`- 缺失项：${model.permissions.missing.join(', ')}`);
   }

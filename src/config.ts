@@ -30,6 +30,11 @@ export interface RawIsolationAttestation {
   verifiedAt: string;
   verifiedBy: string;
   evidencePath: string;
+  /**
+   * Which enforcing launch path was measured. A record can only ever support a
+   * matching enforcement; it never authorises one by itself.
+   */
+  enforcementId?: string;
   notes?: string;
 }
 
@@ -175,8 +180,19 @@ function parseIsolation(raw: unknown): RawIsolationAttestation | undefined {
   if (!path.isAbsolute(evidencePath)) {
     configError('isolation.evidencePath must be absolute', { evidencePath });
   }
+  const enforcementId = optionalString(input.enforcementId, 'isolation.enforcementId', 100);
+  if (enforcementId !== undefined && enforcementId.trim() === '') {
+    configError('isolation.enforcementId must not be empty when provided');
+  }
   const notes = optionalString(input.notes, 'isolation.notes', 2000);
-  return { mechanism, verifiedAt, verifiedBy, evidencePath, ...(notes === undefined ? {} : { notes }) };
+  return {
+    mechanism,
+    verifiedAt,
+    verifiedBy,
+    evidencePath,
+    ...(enforcementId === undefined ? {} : { enforcementId }),
+    ...(notes === undefined ? {} : { notes }),
+  };
 }
 
 /**
