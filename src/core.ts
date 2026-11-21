@@ -18,6 +18,7 @@ import {
   type HelmScope,
 } from './agents.js';
 import { LocalCheckExecutor } from './checks.js';
+import { readLaunchEvidence, type LaunchEvidence } from './windows-launcher.js';
 import {
   checkSnapshot,
   commandLineOf,
@@ -79,6 +80,8 @@ export interface StarHelmOptions {
   instanceId?: string;
   isPidAlive?: (pid: number) => boolean;
   onEvent?: (event: StarHelmEvent) => void;
+  /** Trusted launcher audit directories whose durable exit receipts are checked on recovery. */
+  launchReceiptDirs?: string[];
 }
 
 export interface StarHelmEvent {
@@ -262,6 +265,7 @@ export class StarHelm {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly instanceId: string;
   private readonly onEvent: ((event: StarHelmEvent) => void) | undefined;
+  private readonly launchReceiptDirs: string[];
   private lockDepth = 0;
   private closed = false;
 
@@ -277,6 +281,7 @@ export class StarHelm {
     now: () => Date;
     instanceId: string;
     onEvent?: (event: StarHelmEvent) => void;
+    launchReceiptDirs: string[];
   }) {
     this.config = options.config;
     this.helm = options.helm;
@@ -289,6 +294,7 @@ export class StarHelm {
     this.instanceId = options.instanceId;
     this.onEvent = options.onEvent;
     this.gate = options.gate;
+    this.launchReceiptDirs = options.launchReceiptDirs;
     this.processes = new ProcessRegistry(options.store, options.control, options.now);
   }
 
@@ -348,6 +354,7 @@ export class StarHelm {
       gate,
       now,
       instanceId,
+      launchReceiptDirs: options.launchReceiptDirs ?? [],
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });
     await instance.recoverOnOpen();
@@ -411,6 +418,11 @@ export class StarHelm {
     return parsed && typeof parsed.taskId === 'string' ? parsed : null;
   }
 
+  private unconfirmedLaunches(taskId?: string): LaunchEvidence[] {
+    const evidence = readLaunchEvidence(this.launchReceiptDirs);
+    return evidence.filter((item) => item.status === 'unconfirmed' && (!taskId || item.host.taskId === taskId));
+  }
+
   private assertNoBarrier(): void {
     const barrier = this.readBarrier();
     if (!barrier) return;
@@ -421,11 +433,12 @@ export class StarHelm {
     );
   }
 
-  private persistProcessBarrier(taskId: string, pids: number[]): void {
-    if (pids.length === 0 || this.readBarrier()) return;
+  private persistProcessBarrier(taskId: string, pids: number[], reason?: string): void {
+    if (pids.length === 0 && !reason) return;
+    if (this.readBarrier()) return;
     const barrier: ProcessBarrier = {
       taskId,
-      reason: '子进程仍在运行，无法确认已退出；已阻止新的任务',
+      reason: reason ?? '子进程仍在运行，无法确认已退出；已阻止新的任务',
       pids,
       at: this.now().toISOString(),
     };
@@ -1509,6 +1522,13 @@ export class StarHelm {
         recovered.push({ taskId: row.id, previousStatus: row.status, uncertainPids });
       }
 
+      for (const launch of this.unconfirmedLaunches()) {
+        const taskId = launch.host.taskId ?? 'unknown';
+        this.persistProcessBarrier(taskId, [],
+          `launch ${launch.host.launchId} has no bound exit receipt (${launch.reason}); new tasks and cleanup are blocked`);
+        this.emit(taskId, 'instance.blocked', { launchId: launch.host.launchId, reason: launch.reason });
+      }
+
       const activeId = this.store.getMeta(ACTIVE_TASK_KEY);
       if (activeId) {
         const row = this.store.getTask(activeId);
@@ -1533,7 +1553,7 @@ export class StarHelm {
     return this.withLock(taskId, async () => {
       const row = this.mustGet(taskId);
       const barrier = this.readBarrier();
-      if (row.status !== 'interrupted' && (!isTerminal(row.status) || barrier?.taskId !== taskId)) {
+      if (row.status !== 'interrupted' && barrier?.taskId !== taskId) {
         fail(ErrorCode.TaskWrongState, `task has no process interruption to resolve (status ${row.status})`, {
           taskId,
           status: row.status,
@@ -1546,6 +1566,12 @@ export class StarHelm {
           'registered child processes are still alive; stop them before unblocking the instance',
           { taskId, pids: alive.map((process) => process.pid) },
         );
+      }
+      const unconfirmed = this.unconfirmedLaunches(taskId);
+      if (unconfirmed.length > 0) {
+        fail(ErrorCode.ProcessUnconfirmed,
+          `launch ${unconfirmed[0].host.launchId} lacks a bound exit receipt; process tree exit is unconfirmed`,
+          { taskId, launchId: unconfirmed[0].host.launchId, reason: unconfirmed[0].reason });
       }
       for (const process of this.processes.open(taskId)) {
         this.store.endProcess(process.id, this.now().toISOString(), null);

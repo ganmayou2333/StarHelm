@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn as spawnChild } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ErrorCode, fail } from './errors.js';
@@ -99,6 +99,43 @@ interface InstallManifest {
   installedAt: string;
 }
 
+export interface HostLaunchRecord {
+  schemaVersion: 1;
+  launchId: string;
+  taskId: string | null;
+  checkId: string | null;
+  receiptPath: string;
+  auditPath: string;
+  launcherSha256: string;
+  configSha256: string;
+  startedAt: string;
+  closedAt?: string;
+}
+
+export interface LaunchReceipt {
+  schemaVersion: 1;
+  launchId: string;
+  stage: 'claim' | 'armed' | 'closed';
+  confirmed: boolean;
+  activeProcesses: number;
+  pid: number | null;
+  exitCode: number | null;
+  disposition: string | null;
+  purpose: string;
+  profileSid: string;
+  launcherSha256: string;
+  configSha256: string;
+  cwd: string;
+  generatedAt: string;
+}
+
+export interface LaunchEvidence {
+  host: HostLaunchRecord;
+  receipt: LaunchReceipt | null;
+  status: 'confirmed' | 'unconfirmed';
+  reason: string;
+}
+
 export interface LauncherPreflight {
   manifestPath: string;
   manifest: InstallManifest;
@@ -180,6 +217,34 @@ export function preflightWindowsLauncher(options: {
   assertTrustedAcls(options.config.auditDir, checkedPaths);
   for (const root of options.config.allowedRoots) assertTrustedAcls(root, checkedPaths);
   return { manifestPath, manifest: manifest as InstallManifest, launcherSha256: identity, checkedPaths };
+}
+
+export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence[] {
+  const result: LaunchEvidence[] = [];
+  for (const dir of auditDirs) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('host-') || !name.endsWith('.json')) continue;
+      const host = JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as HostLaunchRecord;
+      if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') continue;
+      const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
+      let receipt: LaunchReceipt | null = null;
+      try { receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as LaunchReceipt; } catch { receipt = null; }
+      let status: LaunchEvidence['status'] = 'unconfirmed';
+      let reason = 'no durable exit receipt';
+      if (receipt && receipt.schemaVersion === 1 && receipt.launchId === host.launchId &&
+          receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0 &&
+          receipt.launcherSha256.toLowerCase() === host.launcherSha256.toLowerCase() &&
+          receipt.configSha256.toLowerCase() === host.configSha256.toLowerCase()) {
+        status = 'confirmed';
+        reason = 'closed receipt bound to this launch';
+      } else if (receipt && receipt.stage !== 'closed') {
+        reason = `receipt reached ${receipt.stage}, not closed`;
+      }
+      result.push({ host, receipt, status, reason });
+    }
+  }
+  return result;
 }
 
 async function verifyLauncher(launcherPath: string, configPath: string, timeoutMs: number): Promise<VerifyResult> {
@@ -270,6 +335,21 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
       config.auditDir,
       `starhelm-${options.purpose}-${Date.now()}-${Math.random().toString(16).slice(2)}.audit.json`,
     );
+    const launchId = randomUUID();
+    const receiptPath = path.join(config.auditDir, `${launchId}.receipt.json`);
+    const hostRecordPath = path.join(config.auditDir, `host-${launchId}.json`);
+    const hostRecord: HostLaunchRecord = {
+      schemaVersion: 1,
+      launchId,
+      taskId: typeof spawnOptions.env.STARHELM_TASK_ID === 'string' ? spawnOptions.env.STARHELM_TASK_ID : null,
+      checkId: typeof spawnOptions.env.STARHELM_CHECK_ID === 'string' ? spawnOptions.env.STARHELM_CHECK_ID : null,
+      receiptPath,
+      auditPath,
+      launcherSha256: actualHash,
+      configSha256: sha256File(configPath),
+      startedAt: new Date().toISOString(),
+    };
+    writeFileSync(hostRecordPath, JSON.stringify(hostRecord, null, 2), { flag: 'wx' });
     const child = spawnChild(launcherPath, [
       'run',
       '--config', configPath,
@@ -277,10 +357,19 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
       '--executable', command,
       '--cwd', spawnOptions.cwd,
       '--audit', auditPath,
+      '--launch-id', launchId,
       '--timeout-ms', String(timeoutMs),
       '--', ...args.map(String),
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true });
-    Object.defineProperty(child, 'starhelmAuditPath', { value: auditPath, enumerable: true });
+    Object.defineProperties(child, {
+      starhelmAuditPath: { value: auditPath, enumerable: true },
+      starhelmLaunchId: { value: launchId, enumerable: true },
+      starhelmReceiptPath: { value: receiptPath, enumerable: true },
+    });
+    child.once('close', () => {
+      try { writeFileSync(hostRecordPath, JSON.stringify({ ...hostRecord, closedAt: new Date().toISOString() }, null, 2)); }
+      catch { /* the launcher receipt remains authoritative */ }
+    });
     return child;
   };
 

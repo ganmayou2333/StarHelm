@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createWorkspace, openInstance, rejectsWith } from './helpers.js';
+import { readLaunchEvidence } from '../src/windows-launcher.js';
+
+function temporaryAuditRoot(): string {
+  return mkdtempSync(path.join(tmpdir(), 'starhelm-receipts-'));
+}
+
+function writeJson(file: string, value: unknown): void {
+  const temporary = `${file}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value, null, 2));
+  renameSync(temporary, file);
+}
+
+function writeReceipt(auditDir: string, launchId: string, taskId: string, overrides: Record<string, unknown> = {}): void {
+  const launcherSha256 = 'a'.repeat(64);
+  const configSha256 = 'b'.repeat(64);
+  const host = {
+    schemaVersion: 1,
+    launchId,
+    taskId,
+    checkId: 'unit',
+    receiptPath: path.join(auditDir, `${launchId}.receipt.json`),
+    auditPath: path.join(auditDir, `${launchId}.audit.json`),
+    launcherSha256,
+    configSha256,
+    startedAt: new Date().toISOString(),
+  };
+  writeJson(path.join(auditDir, `host-${launchId}.json`), host);
+  const receipt = {
+    schemaVersion: 1,
+    launchId,
+    stage: 'armed',
+    confirmed: false,
+    activeProcesses: 1,
+    pid: 424242,
+    exitCode: null,
+    disposition: null,
+    purpose: 'checks',
+    profileSid: 'S-1-15-2-1-2-3-4-5-6-7',
+    launcherSha256,
+    configSha256,
+    cwd: auditDir,
+    generatedAt: new Date().toISOString(),
+    ...overrides,
+  };
+  writeJson(path.join(auditDir, `${launchId}.receipt.json`), receipt);
+}
+
+test('an armed receipt with a vanished PID still blocks new tasks across restart', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const first = await openInstance(workspace);
+  const task = await first.createTask({ goal: 'differentiate launch evidence' });
+  await first.rejectTask(task.id, { rejectedBy: 'test', reason: 'preserved for recovery test' });
+  first.close();
+
+  writeReceipt(auditDir, 'launch-armed-1', task.id);
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /armed/u);
+
+  const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => second.close());
+  await rejectsWith(second.createTask({ goal: 'must stay blocked' }), 'PROCESS_UNCONFIRMED');
+  await rejectsWith(
+    second.resolveInterruption(task.id, { confirmProcessesStopped: true }),
+    'PROCESS_UNCONFIRMED',
+  );
+});
+
+test('no launch record means the task never started and does not block recovery', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  assert.deepEqual(readLaunchEvidence([auditDir]), []);
+  const task = await instance.createTask({ goal: 'host exited before launch' });
+  assert.equal(task.status, 'awaiting_approval');
+});
+
+test('timeout and cancel receipts are confirmed only with zero active processes', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'timeout-cancel');
+  mkdirSync(auditDir, { recursive: true });
+  writeReceipt(auditDir, 'timeout-1', 'task-timeout', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'timeout', exitCode: 123,
+  });
+  writeReceipt(auditDir, 'cancel-1', 'task-cancel', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: null,
+  });
+  writeReceipt(auditDir, 'cancel-uncertain', 'task-cancel-2', {
+    stage: 'closed', confirmed: true, activeProcesses: 1, disposition: 'cancelled', exitCode: null,
+  });
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.filter((item) => item.status === 'confirmed').length, 2);
+  assert.equal(evidence.filter((item) => item.status === 'unconfirmed').length, 1);
+});
+
+test('only a launch-bound closed receipt with zero active processes clears the barrier', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const first = await openInstance(workspace);
+  const task = await first.createTask({ goal: 'bind exit proof' });
+  await first.rejectTask(task.id, { rejectedBy: 'test', reason: 'preserved for recovery test' });
+  first.close();
+
+  // A closed-looking receipt for another config cannot substitute for proof.
+  writeReceipt(auditDir, 'launch-mismatch-1', task.id, {
+    stage: 'closed', confirmed: true, activeProcesses: 0, configSha256: 'c'.repeat(64),
+  });
+  const mismatched = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  await rejectsWith(mismatched.createTask({ goal: 'mismatched proof' }), 'PROCESS_UNCONFIRMED');
+  mismatched.close();
+
+  writeReceipt(auditDir, 'launch-mismatch-1', task.id, {
+    stage: 'closed', confirmed: true, activeProcesses: 0, exitCode: 0, disposition: 'exited',
+  });
+  const restored = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => restored.close());
+  assert.equal(readLaunchEvidence([auditDir])[0].status, 'confirmed');
+  const resolved = await restored.resolveInterruption(task.id, { confirmProcessesStopped: true });
+  assert.equal(resolved.status, 'rejected');
+  const next = await restored.createTask({ goal: 'unblocked after proof' });
+  assert.equal(next.status, 'awaiting_approval');
+  assert.ok(readFileSync(path.join(auditDir, 'host-launch-mismatch-1.json'), 'utf8').length > 0);
+});

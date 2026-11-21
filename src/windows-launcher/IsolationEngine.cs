@@ -81,6 +81,7 @@ internal sealed record RunRequest(
   LauncherConfig Config,
   string LauncherPath,
   string ConfigPath,
+  string LaunchId,
   string Purpose,
   string Executable,
   IReadOnlyList<string> Arguments,
@@ -123,6 +124,7 @@ internal static unsafe class IsolationEngine
       if (exitCode == TimeoutExitCode) timedOut = true;
     }
     uint active = DrainJob(job);
+    WriteReceipt(request, "closed", null, checked((int)exitCode), timedOut ? "timeout" : "exited", active);
     clock.Stop();
     var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, timedOut ? "timeout" : "exited");
     WriteAudit(request, result, command);
@@ -191,6 +193,7 @@ internal static unsafe class IsolationEngine
         };
         const uint flags = 0x00000004 | 0x00000400 | 0x00080000 | 0x08000000;
         ProcessInfo info;
+        WriteReceipt(request, "claim", null, null, null);
         fixed (char* env = environment)
         {
           if (!CreateProcessW(stagedExecutable, new StringBuilder(command), 0, 0, true, flags, (nint)env, request.WorkingDirectory, ref startup, out info))
@@ -205,6 +208,7 @@ internal static unsafe class IsolationEngine
         try
         {
           VerifyBeforeResume(process, job, request.ProfileSid);
+          WriteReceipt(request, "armed", info.Pid, null, null);
           Require(ResumeThread(thread) == 1, "ResumeThread");
           resumed = true;
           uint wait = WaitForSingleObject(process, request.TimeoutMs);
@@ -347,6 +351,36 @@ internal static unsafe class IsolationEngine
     if (GetFileType(handle) != 3) throw new InvalidOperationException("launcher stdout/stderr must be pipes");
     Require(DuplicateHandle(process, handle, process, out SafeFileHandle duplicate, 0, true, 2), "DuplicateHandle(stdio)");
     return duplicate;
+  }
+
+  private static void WriteReceipt(RunRequest request, string stage, uint? pid, int? exitCode, string? disposition, uint activeProcesses = 0)
+  {
+    string path = Path.Combine(request.Config.AuditDir, $"{request.LaunchId}.receipt.json");
+    string temporary = path + ".tmp";
+    var record = new
+    {
+      schemaVersion = 1,
+      launchId = request.LaunchId,
+      stage,
+      confirmed = stage == "closed" && activeProcesses == 0,
+      activeProcesses,
+      pid,
+      exitCode,
+      disposition,
+      purpose = request.Purpose,
+      profileSid = request.ProfileSid.Value,
+      launcherSha256 = ConfigLoader.LauncherIdentity(request.LauncherPath),
+      configSha256 = ConfigLoader.Sha256(request.ConfigPath),
+      cwd = request.WorkingDirectory,
+      generatedAt = DateTimeOffset.UtcNow.ToString("o"),
+    };
+    var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, new JsonSerializerOptions { WriteIndented = true }));
+    using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+    {
+      stream.Write(bytes);
+      stream.Flush(flushToDisk: true);
+    }
+    File.Move(temporary, path, overwrite: true);
   }
 
   private static void WriteAudit(RunRequest request, RunResult result, string command)

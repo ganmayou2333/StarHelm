@@ -50,6 +50,16 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 成功时返回 `trusted: true`、绑定后的 `profileSid` 与启动器哈希。Node 侧通过 `loadWindowsLauncherEnforcement()` 再次核对二进制哈希、配置用途和验证结果，然后才铸出带私有 brand 的 `IsolationEnforcement`。配置或普通对象不能构造该对象。
 
+## 启动收据（Issue #3）
+
+每次 `run` 由宿主生成 `launchId`，并在审计目录写宿主记录 `host-<launchId>.json`。启动器分三次原子覆盖写 `<launchId>.receipt.json`：
+
+- `claim`：CreateProcessW 之前；
+- `armed`：验证 AppContainer token 且进程在 Job 中之后、恢复线程之前；
+- `closed`：Job 已终止并确认 `activeProcesses = 0` 之后。
+
+只有 `stage=closed`、`confirmed=true`、`activeProcesses=0`，且 `launcherSha256` / `configSha256` 与宿主记录一致的收据才算确认退出。重启恢复时，未闭合收据会阻止新任务和清理；PID 消失或人工确认不算证明。
+
 ## 审计与未验证边界
 
 每次 `run` 的审计 JSON 位于 `auditDir`。退出码 `2` 表示信任校验拒绝（载荷尚未启动），`123` 表示超时，其余为子进程退出码。

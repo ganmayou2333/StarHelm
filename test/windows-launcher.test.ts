@@ -99,7 +99,7 @@ function loadOptions(configPath: string, purpose: 'checks' | 'codex-readonly' | 
   return { launcherPath, configPath, purpose, manifestPath };
 }
 
-async function runEnforced(fixture: Fixture): Promise<{ code: number | null; stdout: string; stderr: string; audit: unknown }> {
+async function runEnforced(fixture: Fixture): Promise<{ code: number | null; stdout: string; stderr: string; audit: unknown; receipt: unknown; hostRecordPath: string }> {
   const enforcement = await loadWindowsLauncherEnforcement({
     ...loadOptions(fixture.configPath),
     timeoutMs: 15_000,
@@ -118,7 +118,10 @@ async function runEnforced(fixture: Fixture): Promise<{ code: number | null; std
   const auditPath = (child as unknown as { starhelmAuditPath: string }).starhelmAuditPath;
   if (!existsSync(auditPath)) throw new Error(`audit missing: code=${code}; stdout=${stdout}; stderr=${stderr}`);
   const audit = JSON.parse(readFileSync(auditPath, 'utf8')) as unknown;
-  return { code, stdout, stderr, audit };
+  const childInfo = child as unknown as { starhelmReceiptPath: string; starhelmLaunchId: string };
+  const receipt = JSON.parse(readFileSync(childInfo.starhelmReceiptPath, 'utf8')) as unknown;
+  const hostRecordPath = path.join(fixture.audit, `host-${childInfo.starhelmLaunchId}.json`);
+  return { code, stdout, stderr, audit, receipt, hostRecordPath };
 }
 
 test('trusted Windows launcher applies AppContainer and Job restrictions', { skip: !launcher, timeout: 60_000 }, async (t) => {
@@ -134,6 +137,11 @@ test('trusted Windows launcher applies AppContainer and Job restrictions', { ski
   assert.match(auditText, /"activeProcesses"\s*:\s*0/u);
   assert.match(auditText, /"purpose"\s*:\s*"checks"/u);
   assert.equal(readdirSync(fixture.audit).filter((name) => name.endsWith('.audit.json')).length, 1);
+  const receiptText = JSON.stringify(result.receipt);
+  assert.match(receiptText, /"stage"\s*:\s*"closed"/u);
+  assert.match(receiptText, /"confirmed"\s*:\s*true/u);
+  assert.match(receiptText, /"activeProcesses"\s*:\s*0/u);
+  assert.ok(existsSync(result.hostRecordPath), 'host launch record was not persisted');
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {

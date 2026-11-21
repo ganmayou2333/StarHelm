@@ -50,6 +50,7 @@ internal static class Program
     string executable = Path.GetFullPath(Option(args, "--executable"));
     string cwd = Path.GetFullPath(Option(args, "--cwd"));
     string audit = Path.GetFullPath(Option(args, "--audit"));
+    string launchId = OptionalOption(args, "--launch-id") ?? Guid.NewGuid().ToString("N");
     if (!uint.TryParse(Option(args, "--timeout-ms"), out uint timeoutMs) || timeoutMs == 0)
       return Refuse(["run:invalid-timeout"]);
 
@@ -79,7 +80,7 @@ internal static class Program
     reasons.AddRange(profile.Reasons);
     if (!profile.Ok) return Refuse(reasons);
     Console.Error.WriteLine($"profile lifecycle: {Describe(profile.Info)}");
-    var request = new RunRequest(config, launcherPath, configPath, purpose, executable, payloadArgs, cwd,
+    var request = new RunRequest(config, launcherPath, configPath, launchId, purpose, executable, payloadArgs, cwd,
       audit, timeoutMs, new SecurityIdentifier(profile.Sid));
     var result = IsolationEngine.Run(request);
     Console.WriteLine(JsonSerializer.Serialize(new
@@ -104,6 +105,14 @@ internal static class Program
   private static string Describe(ProfileInfo? info) => info is null
     ? "unavailable"
     : $"created={info.Created}; reused={info.Reused}; createHResult={info.CreateHResult}; deriveHResult={info.DeriveHResult}; folderResolved={info.FolderResolved}; folder={info.FolderPath}";
+
+  private static string? OptionalOption(string[] args, string name)
+  {
+    int index = Array.IndexOf(args, name);
+    return index >= 0 && index + 1 < args.Length && !args[index + 1].StartsWith("--", StringComparison.Ordinal)
+      ? args[index + 1]
+      : null;
+  }
 
   private static string Option(string[] args, string name)
   {
