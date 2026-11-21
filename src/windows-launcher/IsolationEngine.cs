@@ -110,8 +110,8 @@ internal static unsafe class IsolationEngine
     GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
     GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
     GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
-    GrantTraverseOn(request.WorkingDirectory, request.ProfileSid);
-    using var profile = new DirectoryGrant(request.WorkingDirectory, request.ProfileSid);
+    using var profile = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
+      request.Config.AuditDir, request.LaunchId);
 
     byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
     request.ProfileSid.GetBinaryForm(sidBytes, 0);
@@ -296,32 +296,129 @@ internal static unsafe class IsolationEngine
     directory.SetAccessControl(acl);
   }
 
-  private sealed class DirectoryGrant : IDisposable
+  /// <summary>
+  /// Grants the launch profile write access to exactly one work directory and
+  /// removes that grant again before the launcher exits. The profile SID is
+  /// shared by every task of one purpose, so a grant that outlives its launch
+  /// would let a later task read and write an earlier task's retained worktree.
+  /// A durable record is written before the ACE is added and deleted only after
+  /// the ACE is proven gone; a record left behind by an unclean exit makes the
+  /// next launch on that directory refuse instead of assuming isolation.
+  /// </summary>
+  private sealed class WorkDirectoryGrant : IDisposable
   {
+    private static readonly FileSystemRights WriteRights = FileSystemRights.Write | FileSystemRights.Modify |
+      FileSystemRights.FullControl | FileSystemRights.WriteData | FileSystemRights.CreateFiles |
+      FileSystemRights.CreateDirectories | FileSystemRights.AppendData | FileSystemRights.Delete |
+      FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+      FileSystemRights.TakeOwnership;
+
     private readonly DirectoryInfo directory;
     private readonly SecurityIdentifier sid;
-    private readonly bool labeled;
+    private readonly string recordPath;
+    private readonly FileSystemAccessRule rule;
+    private bool disposed;
 
-    internal DirectoryGrant(string path, SecurityIdentifier sid)
+    internal WorkDirectoryGrant(string path, SecurityIdentifier sid, string auditDir, string launchId)
     {
-      directory = new DirectoryInfo(path);
+      directory = new DirectoryInfo(Path.GetFullPath(path));
       this.sid = sid;
-      var acl = directory.GetAccessControl();
-      acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.Modify,
-        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-      directory.SetAccessControl(acl);
+      rule = new FileSystemAccessRule(sid, FileSystemRights.Modify,
+        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow);
+
+      string grantDir = Path.Combine(auditDir, "grants");
+      Directory.CreateDirectory(grantDir);
+      recordPath = Path.Combine(grantDir, ConfigLoader.Sha256Text(directory.FullName) + ".json");
+      if (File.Exists(recordPath))
+      {
+        throw new InvalidOperationException(
+          $"work-directory grant from an earlier launch was never released: {recordPath}; " +
+          "refusing to start until that grant is cleaned up and the record is removed");
+      }
+
+      if (HasWriteAccess(directory.GetAccessControl()))
+      {
+        throw new InvalidOperationException(
+          $"work directory already grants write access to the launch profile: {directory.FullName}");
+      }
+
+      File.WriteAllText(recordPath, JsonSerializer.Serialize(new
+      {
+        schemaVersion = 1,
+        workDirectory = directory.FullName,
+        profileSid = sid.Value,
+        launchId,
+        pid = Environment.ProcessId,
+        addedAt = DateTimeOffset.UtcNow,
+      }, new JsonSerializerOptions { WriteIndented = true }));
+
+      try
+      {
+        var acl = directory.GetAccessControl();
+        acl.AddAccessRule(rule);
+        directory.SetAccessControl(acl);
+        LabelLow(directory);
+        if (!HasWriteAccess(directory.GetAccessControl()))
+          throw new InvalidOperationException("work-directory grant did not take effect");
+      }
+      catch
+      {
+        Release();
+        throw;
+      }
+    }
+
+    /// <summary>Removes only the ACE added by this launch and proves it is gone.</summary>
+    public void Dispose()
+    {
+      if (disposed) return;
+      disposed = true;
+      Release();
+    }
+
+    private void Release()
+    {
+      try
+      {
+        var acl = directory.GetAccessControl();
+        acl.RemoveAccessRule(rule);
+        directory.SetAccessControl(acl);
+        if (HasWriteAccess(directory.GetAccessControl()))
+          throw new InvalidOperationException($"work-directory grant is still effective: {directory.FullName}");
+        File.Delete(recordPath);
+      }
+      catch (Exception error)
+      {
+        // Keep the record: the next launch on this directory must refuse rather
+        // than treat an unverified cleanup as isolation.
+        throw new InvalidOperationException(
+          $"failed to release the work-directory grant for {directory.FullName}: {error.Message}", error);
+      }
+    }
+
+    private bool HasWriteAccess(DirectorySecurity acl)
+    {
+      foreach (FileSystemAccessRule existing in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+      {
+        if (existing.AccessControlType != AccessControlType.Allow) continue;
+        if (!existing.IdentityReference.Equals(sid)) continue;
+        if ((existing.FileSystemRights & WriteRights) != 0) return true;
+      }
+      return false;
+    }
+
+    private static void LabelLow(DirectoryInfo target)
+    {
       string icacls = Path.Combine(Environment.SystemDirectory, "icacls.exe");
       using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(icacls)
       {
-        UseShellExecute = false, CreateNoWindow = true,
-        ArgumentList = { directory.FullName, "/setintegritylevel", "(OI)(CI)L", "/T", "/Q" },
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        ArgumentList = { target.FullName, "/setintegritylevel", "(OI)(CI)L", "/T", "/Q" },
       }) ?? throw new InvalidOperationException("Could not start icacls");
       process.WaitForExit(10_000);
-      labeled = process.ExitCode == 0;
-      if (!labeled) throw new InvalidOperationException("icacls failed to set the low integrity label");
+      if (process.ExitCode != 0) throw new InvalidOperationException("icacls failed to set the low integrity label");
     }
-
-    public void Dispose() { _ = sid; _ = labeled; _ = directory; }
   }
 
   private sealed class CheckStdio : IDisposable

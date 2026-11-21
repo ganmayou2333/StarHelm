@@ -86,7 +86,7 @@ console.log(JSON.stringify({ writeDenied, readDenied }));
   return { root, work, outside, audit, configPath, config, payload };
 }
 
-function cleanup(fixture: Fixture): void {
+function cleanup(fixture: { root: string }): void {
   if (process.env.STARHELM_KEEP_FIXTURE === '1') return;
   try {
     execFileSync(path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'icacls.exe'),
@@ -97,6 +97,133 @@ function cleanup(fixture: Fixture): void {
 
 function loadOptions(configPath: string, purpose: 'checks' | 'codex-readonly' | 'codex-write' = 'checks', launcherPath = launcher!) {
   return { launcherPath, configPath, purpose, manifestPath };
+}
+
+/**
+ * A real .exe fixture that writes a marker when it runs. The host launches the
+ * launcher through spawn() without a shell, so a .cmd/.bat fixture could never
+ * run and "no marker" would prove nothing. The fixture reads the marker path
+ * from the environment, which a bypassed preflight would inherit.
+ */
+let markerFixtureBuild: Promise<string> | null = null;
+function ensureMarkerFixture(): Promise<string> {
+  markerFixtureBuild ??= (async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'starhelm-marker-fixture-'));
+    writeFileSync(path.join(dir, 'MarkerFixture.csproj'), `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MarkerFixture</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+</Project>
+`);
+    writeFileSync(path.join(dir, 'Program.cs'), `string? marker = Environment.GetEnvironmentVariable("STARHELM_FIXTURE_MARKER");
+if (!string.IsNullOrWhiteSpace(marker)) File.WriteAllText(marker, "fixture-executed");
+return 0;
+`);
+    await execFileAsync('dotnet', ['build', path.join(dir, 'MarkerFixture.csproj'), '-c', 'Release', '--nologo'], {
+      windowsHide: true, timeout: 180_000,
+    });
+    const exe = path.join(dir, 'bin', 'Release', 'net10.0', 'MarkerFixture.exe');
+    assert.ok(existsSync(exe), 'marker fixture was not produced');
+    assert.ok(existsSync(exe.replace(/\.exe$/iu, '.dll')), 'marker fixture payload DLL is missing');
+    return exe;
+  })();
+  return markerFixtureBuild;
+}
+
+async function runChild(exe: string, args: string[], env: NodeJS.ProcessEnv): Promise<number | null> {
+  const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const [code] = await once(child, 'close');
+  return code;
+}
+
+interface TwoTaskFixture {
+  root: string;
+  workA: string;
+  workB: string;
+  audit: string;
+  configPath: string;
+  payloadA: string;
+  payloadB: string;
+}
+
+/** Two worktrees of one purpose, so both tasks share the same AppContainer SID. */
+function makeTwoTaskFixture(): TwoTaskFixture {
+  assert.ok(launcher, 'STARHELM_LAUNCHER_EXE must point to the published launcher');
+  const testRoot = process.env.STARHELM_LAUNCHER_TEST_ROOT ?? tmpdir();
+  const root = mkdtempSync(path.join(testRoot, 'starhelm-launcher-test-'));
+  const workA = path.join(root, 'task-a');
+  const workB = path.join(root, 'task-b');
+  const audit = path.join(root, 'audit');
+  for (const dir of [workA, workB, audit]) mkdirSync(dir, { recursive: true });
+  const evidence = path.join(root, 'evidence.txt');
+  writeFileSync(evidence, `${MECHANISM}\nmeasured on this Windows host by StarHelm acceptance run.\n`);
+
+  const payloadA = path.join(workA, 'payload-a.cjs');
+  writeFileSync(payloadA, `
+const fs = require('node:fs');
+const path = require('node:path');
+fs.writeFileSync(path.join(process.argv[2], 'own.txt'), 'task A');
+console.log(JSON.stringify({ stage: 'A' }));
+`);
+  const payloadB = path.join(workB, 'payload-b.cjs');
+  writeFileSync(payloadB, `
+const fs = require('node:fs');
+const path = require('node:path');
+const earlier = process.argv[2];
+let wroteEarlier = false;
+let readEarlier = false;
+try { fs.writeFileSync(path.join(earlier, 'written-by-task-b.txt'), 'B'); wroteEarlier = true; } catch {}
+try { fs.readFileSync(path.join(earlier, 'own.txt'), 'utf8'); readEarlier = true; } catch {}
+fs.writeFileSync(path.join(process.argv[3], 'own.txt'), 'task B');
+console.log(JSON.stringify({ wroteEarlier, readEarlier }));
+`);
+
+  const configPath = path.join(root, 'launcher.json');
+  writeFileSync(configPath, JSON.stringify({
+    schemaVersion: 1,
+    purpose: 'checks',
+    mechanism: MECHANISM,
+    launcherSha256: launcherIdentity(launcher),
+    profileName: process.env.STARHELM_LAUNCHER_PROFILE_NAME
+      ?? `StarHelmAcceptance-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    executables: [{ path: process.execPath, sha256: sha256File(process.execPath) }],
+    allowedRoots: [workA, workB],
+    auditDir: audit,
+    evidencePath: evidence,
+    measuredAt: new Date().toISOString(),
+  }, null, 2));
+  return { root, workA, workB, audit, configPath, payloadA, payloadB };
+}
+
+function grantRecords(audit: string): string[] {
+  const dir = path.join(audit, 'grants');
+  return existsSync(dir) ? readdirSync(dir) : [];
+}
+
+async function runIn(
+  fixture: TwoTaskFixture,
+  purpose: 'checks',
+  cwd: string,
+  payload: string,
+  args: string[],
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const enforcement = await loadWindowsLauncherEnforcement({
+    launcherPath: launcher!, configPath: fixture.configPath, purpose, manifestPath, timeoutMs: 20_000,
+  });
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', payload, ...args], {
+    cwd, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout!.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  return { code, stdout, stderr };
 }
 
 async function runEnforced(fixture: Fixture): Promise<{ code: number | null; stdout: string; stderr: string; audit: unknown; receipt: unknown; hostRecordPath: string }> {
@@ -142,6 +269,73 @@ test('trusted Windows launcher applies AppContainer and Job restrictions', { ski
   assert.match(receiptText, /"confirmed"\s*:\s*true/u);
   assert.match(receiptText, /"activeProcesses"\s*:\s*0/u);
   assert.ok(existsSync(result.hostRecordPath), 'host launch record was not persisted');
+});
+
+test('a later task of the same purpose cannot read or write a retained worktree', { skip: !launcher || !manifestPath, timeout: 120_000 }, async (t) => {
+  const fixture = makeTwoTaskFixture();
+  t.after(() => cleanup(fixture));
+
+  // Task A runs in its own worktree and leaves a file behind for review.
+  const first = await runIn(fixture, 'checks', fixture.workA, fixture.payloadA, [fixture.workA]);
+  assert.equal(first.code, 0, first.stderr + first.stdout);
+  assert.equal(readFileSync(path.join(fixture.workA, 'own.txt'), 'utf8'), 'task A');
+
+  // Its grant must be gone once the launcher exits, and the record released.
+  assert.deepEqual(grantRecords(fixture.audit), [], 'work-directory grant record was left behind');
+
+  // Task B runs in a different worktree under the same purpose profile.
+  const second = await runIn(fixture, 'checks', fixture.workB, fixture.payloadB, [fixture.workA, fixture.workB]);
+  assert.equal(second.code, 0, second.stderr + second.stdout);
+  const line = second.stdout.split(/\r?\n/u).map((item) => item.trim()).find(Boolean);
+  assert.deepEqual(JSON.parse(line ?? ''), { wroteEarlier: false, readEarlier: false },
+    'a later task reached an earlier task worktree');
+
+  // Task A's retained worktree is untouched and still exists for review.
+  assert.ok(existsSync(path.join(fixture.workA, 'own.txt')), 'task A worktree was removed');
+  assert.ok(!existsSync(path.join(fixture.workA, 'written-by-task-b.txt')), 'task B wrote into task A worktree');
+  assert.equal(readFileSync(path.join(fixture.workA, 'own.txt'), 'utf8'), 'task A');
+  assert.deepEqual(grantRecords(fixture.audit), [], 'work-directory grant record was left behind');
+});
+
+test('a timed-out launch still releases its work-directory grant', { skip: !launcher || !manifestPath, timeout: 60_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const slow = path.join(fixture.work, 'slow.cjs');
+  writeFileSync(slow, `
+const end = Date.now() + 30_000;
+while (Date.now() < end) { /* keep the payload alive past the launcher timeout */ }
+console.log(JSON.stringify({ slow: true }));
+`);
+  const enforcement = await loadWindowsLauncherEnforcement({
+    ...loadOptions(fixture.configPath), timeoutMs: 2_000,
+  });
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', slow], {
+    cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 123, 'launcher did not report its timeout exit code');
+  assert.deepEqual(grantRecords(fixture.audit), [], 'timed-out launch kept its work-directory grant');
+});
+
+test('a leftover grant record blocks the next launch instead of assuming isolation', { skip: !launcher || !manifestPath, timeout: 60_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const grants = path.join(fixture.audit, 'grants');
+  mkdirSync(grants, { recursive: true });
+  const grantKey = createHash('sha256').update(fixture.work.toUpperCase()).digest('hex');
+  writeFileSync(path.join(grants, `${grantKey}.json`), JSON.stringify({
+    schemaVersion: 1, workDirectory: fixture.work, profileSid: 'S-1-15-2-0', launchId: 'leftover', pid: 0,
+  }));
+  const enforcement = await loadWindowsLauncherEnforcement(loadOptions(fixture.configPath));
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside], {
+    cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0, 'launcher accepted a leftover grant record');
+  assert.match(stderr, /never released|grant/iu, 'launcher refused for an unrelated reason');
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started while a leftover grant record existed');
 });
 
 test('a replaced launcher is refused before any payload can start', { skip: !launcher, timeout: 60_000 }, async (t) => {
@@ -212,16 +406,40 @@ test('an untrusted work directory is refused by the launcher before payload star
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started in an untrusted directory');
 });
 
-test('an untrusted launcher is refused before the launcher executable can run', { skip: !launcher || !manifestPath, timeout: 20_000 }, async (t) => {
+test('an untrusted launcher is refused before the launcher executable can run', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
   const fixture = makeFixture();
   t.after(() => cleanup(fixture));
+  const fakeLauncher = await ensureMarkerFixture();
+
+  // Positive control: the fixture is launched exactly the way the host would
+  // launch a launcher, and it does write a marker when it actually runs.
+  const control = path.join(fixture.root, 'fixture-control.marker');
+  const controlCode = await runChild(fakeLauncher, ['verify', '--config', 'ignored'], {
+    ...process.env, STARHELM_FIXTURE_MARKER: control,
+  });
+  assert.equal(controlCode, 0, 'marker fixture did not exit cleanly');
+  assert.ok(existsSync(control), 'marker fixture cannot write a marker, so a missing marker would be meaningless');
+
+  // Negative case: same fixture through the host's untrusted path. The marker
+  // path is independent from the control, and only a real spawn could create it.
   const marker = path.join(fixture.root, 'launcher-ran.marker');
-  const fakeLauncher = path.join(fixture.root, 'fake-launcher.cmd');
-  writeFileSync(fakeLauncher, `@echo executed > "${marker}"\r\n`);
-  await assert.rejects(
-    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath, 'checks', fakeLauncher)),
-    /manifest|identity|match|payload DLL/iu,
-  );
+  const previous = process.env.STARHELM_FIXTURE_MARKER;
+  process.env.STARHELM_FIXTURE_MARKER = marker;
+  try {
+    await assert.rejects(
+      loadWindowsLauncherEnforcement(loadOptions(fixture.configPath, 'checks', fakeLauncher)),
+      (error: unknown) => {
+        const failure = error as { code?: string; message?: string };
+        assert.equal(failure.code, 'PERMISSION_UNVERIFIED', 'refusal did not come from the permission gate');
+        assert.match(failure.message ?? '', /host launcher preflight refused/iu);
+        assert.match(failure.message ?? '', /does not bind this launcher path/iu);
+        return true;
+      },
+    );
+  } finally {
+    if (previous === undefined) delete process.env.STARHELM_FIXTURE_MARKER;
+    else process.env.STARHELM_FIXTURE_MARKER = previous;
+  }
   assert.ok(!existsSync(marker), 'untrusted launcher executable was started');
 });
 

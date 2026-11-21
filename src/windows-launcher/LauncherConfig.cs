@@ -135,6 +135,12 @@ internal static class ConfigLoader
     return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
   }
 
+  internal static string Sha256Text(string value)
+  {
+    return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+      System.Text.Encoding.UTF8.GetBytes(value.ToUpperInvariant()))).ToLowerInvariant();
+  }
+
   // The .exe apphost is unchanged across code edits; bind the managed payload too.
   internal static string LauncherIdentity(string launcherPath)
   {

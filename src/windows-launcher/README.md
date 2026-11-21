@@ -10,7 +10,7 @@
 | 启动器 | 自包含 `win-x64` 发布的 `StarHelmLauncher.exe`。配置固定其 SHA-256；替换或篡改后 `verify` 失败，且 `spawn` 不会创建。 |
 | 配置 | 必须位于仓库外，目录 ACL 不允许其他 SID 写入。配置固定用途、可执行文件、允许根目录、审计目录与证据路径。 |
 | 可执行文件 | 按绝对路径 + SHA-256 白名单；不在名单内即拒绝。启动器在恢复子进程前验证其令牌属于指定 AppContainer、零 capability，并且已在 Job 中。 |
-| 工作目录 | 必须在 `allowedRoots` 内且 ACL 可信；AppContainer 只获得该目录的 Modify 权限和 Low IL。 |
+| 工作目录 | 必须在 `allowedRoots` 内且 ACL 可信；AppContainer 只获得该目录的 Modify 权限和 Low IL，退出时撤销该次授权。 |
 | 审计目录 | 必须位于仓库外且 ACL 可信；每次启动写独立 JSON 记录退出码、耗时、Job 活跃进程数与配置哈希。 |
 | 证明文件 | `evidencePath` 只是测量记录，不能替代启动器、配置或 ACL 校验。只有证明文件而无可信启动器时一律拒绝。 |
 | 用途 | `checks`、`codex-readonly`、`codex-write` 是三个独立用途；配置用途与调用用途不一致时拒绝。 |
@@ -59,6 +59,16 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 - `closed`：Job 已终止并确认 `activeProcesses = 0` 之后。
 
 只有 `stage=closed`、`confirmed=true`、`activeProcesses=0`，且 `launcherSha256` / `configSha256` 与宿主记录一致的收据才算确认退出。重启恢复时，未闭合收据会阻止新任务和清理；PID 消失或人工确认不算证明。
+
+## 工作目录授权生命周期（Issue #2）
+
+同一用途的多个任务共用一个 AppContainer profile，也就是共用同一个 SID。因此工作目录的 Modify 授权必须与单次启动同生共死，否则后续任务能读写前一任务保留的 worktree。
+
+- 启动前：如果 `<auditDir>/grants/<hash>.json` 已存在，直接拒绝启动，不把未确认的清理当作隔离；如果工作目录已经对该 SID 有写权限（显式或继承），同样拒绝。
+- 授权：先写授权记录，再加 `Modify (OI)(CI)` 与 Low IL。只添加本次需要的 ACE，不动原有 ACL。
+- 释放：Job 归零后移除本次添加的那条 ACE（继承 ACE 会随目录写回传播到子项），复查该 SID 已无写权限，再删除授权记录。释放失败时保留记录并让启动器以非零码退出。
+- 覆盖范围：正常退出、超时（退出码 `123`）、载荷崩溃、CreateProcessW 失败都会走同一释放路径。宿主直接杀死启动器时释放无法执行，记录会留下，下一次同目录启动按上一段规则拒绝，需要人工清理该 ACE 后删除记录。
+- 仍在的残留：为到达工作目录、审计目录与运行时目录添加的 `Traverse` ACE，以及 Low IL 标签，退出后不回收。它们只允许穿过目录，不授予读取、写入或列目录；回收会与并发启动的其他任务冲突。
 
 ## 审计与未验证边界
 
