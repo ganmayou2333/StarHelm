@@ -230,8 +230,12 @@ export function preflightWindowsLauncher(options: {
 export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence[] {
   const result: LaunchEvidence[] = [];
   for (const dir of auditDirs) {
-    if (!existsSync(dir)) continue;
-    const names = readdirSync(dir);
+    let names: string[];
+    try { names = readdirSync(dir); }
+    catch {
+      result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `audit directory ${dir} cannot be read` });
+      continue;
+    }
     const receiptIds = new Set(
       names.filter((name) => name.endsWith('.receipt.json')).map((name) => name.slice(0, -'.receipt.json'.length)),
     );
@@ -279,9 +283,12 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
           } else if (receipt.disposition === 'host-gone' && receipt.pid === null && receipt.exitCode === 0) {
             status = 'never-started';
             reason = 'bound host-gone receipt proves no payload was created';
-          } else {
+          } else if (['exited', 'cancelled', 'timeout'].includes(receipt.disposition ?? '') &&
+              typeof receipt.exitCode === 'number' && Number.isInteger(receipt.exitCode)) {
             status = 'confirmed';
             reason = 'closed receipt bound to this launch';
+          } else {
+            reason = 'closed receipt lacks a valid exit or no-start disposition';
           }
         } else if (!hostBound) {
           reason = 'host record has no binding hashes';

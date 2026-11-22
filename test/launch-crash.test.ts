@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -173,7 +173,26 @@ test('cancelTask drains a real isolated check and a fresh host admits work and c
     id: 'cancel-check', title: 'cooperative cancel fixture', command: process.execPath,
     args: ['--preserve-symlinks-main', 'cancel-fixture.cjs'], cwd: '.', required: true, timeoutMs: 90_000,
   }], files: { 'src/app.ts': 'export const value = 1;\n', 'cancel-fixture.cjs': `require('node:fs').writeFileSync('started.marker', 'started'); setInterval(() => {}, 1000);` } });
-  t.after(() => workspace.cleanup());
+  let instance: Awaited<ReturnType<typeof openInstance>> | undefined;
+  let store: Store | undefined;
+  let running: ReturnType<Awaited<ReturnType<typeof openInstance>>['runTask']> | undefined;
+  let freshHost: ReturnType<typeof spawn> | undefined;
+  let taskId: string | undefined;
+  t.after(async () => {
+    if (freshHost && freshHost.exitCode === null && freshHost.signalCode === null) {
+      const exited = once(freshHost, 'close');
+      freshHost.kill();
+      await exited;
+    }
+    if (instance && running && taskId) {
+      try { await instance.cancelTask(taskId); } catch { /* run already finished */ }
+      await running.catch(() => {});
+    }
+    instance?.close();
+    store?.close();
+    workspace.cleanup();
+    rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
   config.allowedRoots = [workspace.root];
   writeFileSync(fixture.configPath, JSON.stringify(config));
@@ -185,15 +204,14 @@ test('cancelTask drains a real isolated check and a fresh host admits work and c
       return enforcement;
     }
   }
-  const store = new Store(path.join(fixture.root, 'fixture.sqlite'));
-  t.after(() => store.close());
+  store = new Store(path.join(fixture.root, 'fixture.sqlite'));
   const control = new NodeProcessControl();
   const now = () => new Date();
   const checkExecutor = new LocalCheckExecutor({ gate: new FixtureGate(), processes: new ProcessRegistry(store, control, now), control, now });
-  const instance = await openInstance(workspace, { executor: executorWriting({ 'src/app.ts': 'export const value = 2;\n' }), checkExecutor, isolationEnforcement: enforcement });
-  t.after(() => instance.close());
+  instance = await openInstance(workspace, { executor: executorWriting({ 'src/app.ts': 'export const value = 2;\n' }), checkExecutor, isolationEnforcement: enforcement });
   const approved = await createApprovedTask(instance);
-  const running = instance.runTask(approved.id);
+  taskId = approved.id;
+  running = instance.runTask(approved.id);
   const started = path.join(approved.worktreePath, 'started.marker');
   await waitForFile(started, 45_000);
   assert.equal(readLaunchEvidence([fixture.audit])[0].receipt?.stage, 'armed');
@@ -223,10 +241,10 @@ try {
   assert.equal((await host.createTask({ goal: 'admitted after verified cancellation' })).status, 'awaiting_approval');
 } finally { host.close(); }
 `);
-  const freshHost = spawn(process.execPath, [recoveryScript, JSON.stringify(baseConfig(workspace)), fixture.audit, approved.id], { stdio: ['ignore', 'ignore', 'pipe'] });
+  freshHost = spawn(process.execPath, [recoveryScript, JSON.stringify(baseConfig(workspace)), fixture.audit, approved.id], { stdio: ['ignore', 'ignore', 'pipe'] });
   let errors = '';
-  freshHost.stderr.setEncoding('utf8').on('data', (chunk: string) => { errors += chunk; });
-  const [code] = await once(freshHost, 'close');
+  freshHost.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors += chunk; });
+  const [code] = await once(freshHost, 'close', { signal: AbortSignal.timeout(25_000) });
   assert.equal(code, 0, errors);
   assert.equal(existsSync(approved.worktreePath), false);
   assert.equal(readLaunchEvidence([fixture.audit]).length, 1, 'fresh host did not redispatch the cancelled task');
