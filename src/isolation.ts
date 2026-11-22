@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import path from 'node:path';
 
 export const SPAWN_PURPOSES = ['checks', 'codex-readonly', 'codex-write'] as const;
 export type SpawnPurpose = (typeof SPAWN_PURPOSES)[number];
@@ -59,6 +60,12 @@ export interface IsolationEnforcement {
   /** When the enforcement itself was measured, not when a file was written. */
   readonly measuredAt: string;
   readonly evidencePath: string;
+  /**
+   * Directory where this enforcement writes durable launch records and exit
+   * receipts. StarHelm reads recovery evidence from here; an enforcement that
+   * cannot prove process-tree exit must leave this unset.
+   */
+  readonly auditDir?: string;
   /** The only spawn function real adapters may use. */
   readonly spawn: EnforcedSpawn;
 }
@@ -73,7 +80,9 @@ export function isIsolationEnforcement(value: unknown): value is IsolationEnforc
     typeof candidate.id === 'string' &&
     candidate.id.length > 0 &&
     typeof candidate.mechanism === 'string' &&
-    (ALLOWED_ISOLATION_MECHANISMS as readonly string[]).includes(candidate.mechanism)
+    (ALLOWED_ISOLATION_MECHANISMS as readonly string[]).includes(candidate.mechanism) &&
+    (candidate.auditDir === undefined ||
+      (typeof candidate.auditDir === 'string' && path.isAbsolute(candidate.auditDir)))
   );
 }
 
@@ -88,6 +97,7 @@ export function createIsolationEnforcement(input: {
   mechanism: IsolationMechanism;
   measuredAt: string;
   evidencePath: string;
+  auditDir?: string;
   spawn: EnforcedSpawn;
 }): IsolationEnforcement {
   if (!input.id.trim()) throw new Error('enforcement id is required');
@@ -97,6 +107,9 @@ export function createIsolationEnforcement(input: {
   }
   if (!input.measuredAt.trim()) throw new Error('enforcement measurement time is required');
   if (!input.evidencePath.trim()) throw new Error('enforcement evidence path is required');
+  if (input.auditDir !== undefined && !path.isAbsolute(input.auditDir)) {
+    throw new Error('enforcement audit directory must be absolute');
+  }
   if (typeof input.spawn !== 'function') throw new Error('enforcement spawn function is required');
   return Object.freeze({
     [ENFORCEMENT_BRAND]: true as const,
@@ -105,6 +118,7 @@ export function createIsolationEnforcement(input: {
     mechanism: input.mechanism,
     measuredAt: input.measuredAt,
     evidencePath: input.evidencePath,
+    ...(input.auditDir === undefined ? {} : { auditDir: input.auditDir }),
     spawn: input.spawn,
   });
 }

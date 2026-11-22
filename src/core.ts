@@ -354,7 +354,13 @@ export class StarHelm {
       gate,
       now,
       instanceId,
-      launchReceiptDirs: options.launchReceiptDirs ?? [],
+      launchReceiptDirs: [...new Set([
+        ...(options.launchReceiptDirs ?? []),
+        // A real launcher knows where it writes its host records and receipts;
+        // wire that directory automatically so evidence checks cannot silently
+        // no-op when the caller forgets the separate option.
+        ...(options.isolationEnforcement?.auditDir ? [options.isolationEnforcement.auditDir] : []),
+      ])],
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });
     await instance.recoverOnOpen();
@@ -421,10 +427,12 @@ export class StarHelm {
   private unconfirmedLaunches(taskId?: string): LaunchEvidence[] {
     return readLaunchEvidence(this.launchReceiptDirs).filter((item) => {
       if (item.status !== 'unconfirmed') return false;
-      // Receipts without a host record cannot be attributed to one task, so they
-      // only block admission of new work, not cleanup of unrelated tasks.
       if (!taskId) return true;
-      return item.host?.taskId === taskId;
+      // Evidence without a task binding could belong to the task being cleaned
+      // up or resolved. Dropping it would let scoped cleanup delete a worktree
+      // while a process may still be running, so treat it as blocking.
+      if (item.host === null || typeof item.host.taskId !== 'string') return true;
+      return item.host.taskId === taskId;
     });
   }
 
@@ -437,10 +445,13 @@ export class StarHelm {
     const pending = this.unconfirmedLaunches(taskId);
     if (pending.length === 0) return;
     const launchId = pending[0].host?.launchId ?? 'receipt-only';
+    const unattributed = taskId !== undefined && pending[0].host?.taskId !== taskId;
     fail(
       ErrorCode.ProcessUnconfirmed,
       taskId
-        ? `task ${taskId} has a launch without a bound exit proof: ${pending[0].reason}`
+        ? unattributed
+          ? `task ${taskId} is blocked by a launch that cannot be attributed to a task: ${pending[0].reason}`
+          : `task ${taskId} has a launch without a bound exit proof: ${pending[0].reason}`
         : `new tasks are blocked: launch ${launchId} has no bound exit proof (${pending[0].reason})`,
       { taskId: taskId ?? null, launchId, reason: pending[0].reason },
     );
@@ -773,6 +784,7 @@ export class StarHelm {
         });
       }
       this.assertNoBarrier();
+      this.assertNoUnconfirmedLaunches();
       const active = this.store.getMeta(ACTIVE_TASK_KEY);
       if (active && active !== taskId) {
         fail(ErrorCode.TaskBusy, `StarHelm is busy with task ${active}`, { activeTaskId: active });

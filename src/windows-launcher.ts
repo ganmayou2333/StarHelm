@@ -238,12 +238,24 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
     const hostIds = new Set<string>();
     for (const name of names) {
       if (!name.startsWith('host-') || !name.endsWith('.json')) continue;
-      const host = JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as HostLaunchRecord;
-      if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') continue;
+      let host: HostLaunchRecord;
+      try {
+        host = JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as HostLaunchRecord;
+      } catch {
+        result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} cannot be read` });
+        continue;
+      }
+      if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') {
+        result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} is malformed` });
+        continue;
+      }
       hostIds.add(host.launchId);
+      const hostBound = typeof host.launcherSha256 === 'string' && typeof host.configSha256 === 'string';
+      const hostLauncherSha = hostBound ? host.launcherSha256.toLowerCase() : '';
+      const hostConfigSha = hostBound ? host.configSha256.toLowerCase() : '';
       // A missing receipt is not "unknown": the launcher writes its claim before
-      // CreateProcessW and aborts by itself when the host is gone, so no receipt
-      // means this launch never created a payload process.
+      // anything slow and aborts by itself when the host is gone, so no receipt
+      // means this launch never entered the launcher's execution phase.
       const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
       let receipt: LaunchReceipt | null = null;
       let unreadable = false;
@@ -258,20 +270,28 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
       } else if (!receipt) {
         status = 'never-started';
         reason = 'launcher recorded no claim; no payload process was created';
-      } else if (receipt.schemaVersion === 1 && receipt.launchId === host.launchId &&
-          receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0 &&
-          receipt.launcherSha256.toLowerCase() === host.launcherSha256.toLowerCase() &&
-          receipt.configSha256.toLowerCase() === host.configSha256.toLowerCase()) {
-        status = 'confirmed';
-        reason = 'closed receipt bound to this launch';
-      } else if (receipt.launchId !== host.launchId ||
-          receipt.launcherSha256.toLowerCase() !== host.launcherSha256.toLowerCase() ||
-          receipt.configSha256.toLowerCase() !== host.configSha256.toLowerCase()) {
-        reason = 'receipt is not bound to this host record';
-      } else if (receipt.stage !== 'closed') {
-        reason = `receipt reached ${receipt.stage}, not closed`;
-      } else if (receipt.activeProcesses !== 0) {
-        reason = `receipt reports ${receipt.activeProcesses} active processes`;
+      } else {
+        const receiptLauncherSha = typeof receipt.launcherSha256 === 'string' ? receipt.launcherSha256.toLowerCase() : null;
+        const receiptConfigSha = typeof receipt.configSha256 === 'string' ? receipt.configSha256.toLowerCase() : null;
+        const bound = receipt.launchId === host.launchId &&
+          receiptLauncherSha === hostLauncherSha && receiptConfigSha === hostConfigSha;
+        if (hostBound && receipt.schemaVersion === 1 && bound &&
+            receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0) {
+          status = 'confirmed';
+          reason = 'closed receipt bound to this launch';
+        } else if (!hostBound) {
+          reason = 'host record has no binding hashes';
+        } else if (receipt.schemaVersion !== 1) {
+          reason = 'receipt has an unsupported schema version';
+        } else if (!bound) {
+          reason = 'receipt is not bound to this host record';
+        } else if (receipt.stage !== 'closed') {
+          reason = `receipt reached ${receipt.stage}, not closed`;
+        } else if (receipt.confirmed !== true) {
+          reason = 'closed receipt is not confirmed';
+        } else if (receipt.activeProcesses !== 0) {
+          reason = `receipt reports ${receipt.activeProcesses} active processes`;
+        }
       }
       result.push({ host, receipt, status, reason });
     }
@@ -298,7 +318,11 @@ export function requestCancelLaunch(child: ChildProcess): void {
   const info = child as unknown as { starhelmAuditPath?: string; starhelmLaunchId?: string };
   if (typeof info.starhelmAuditPath !== 'string' || typeof info.starhelmLaunchId !== 'string') return;
   const sentinel = path.join(path.dirname(info.starhelmAuditPath), `${info.starhelmLaunchId}.cancel`);
-  writeFileSync(sentinel, 'cancel\n', { flag: 'wx' });
+  try {
+    writeFileSync(sentinel, 'cancel\n', { flag: 'wx' });
+  } catch {
+    // A timeout and an explicit cancel can race; the sentinel is idempotent.
+  }
 }
 
 async function verifyLauncher(launcherPath: string, configPath: string, timeoutMs: number): Promise<VerifyResult> {
@@ -445,6 +469,7 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
     mechanism: WINDOWS_LAUNCHER_MECHANISM,
     measuredAt: config.measuredAt,
     evidencePath: config.evidencePath,
+    auditDir: config.auditDir,
     spawn,
   });
 }

@@ -24,7 +24,9 @@ internal static class Program
 
   private static int Main(string[] args)
   {
-    Console.OutputEncoding = System.Text.Encoding.UTF8;
+    // Stdio may already be broken if the host died while this process started;
+    // encoding setup must not stop the receipt bookkeeping below.
+    try { Console.OutputEncoding = System.Text.Encoding.UTF8; } catch { }
     try
     {
       if (args.Length == 0) throw new ArgumentException("Run StarHelmLauncher with verify or run.");

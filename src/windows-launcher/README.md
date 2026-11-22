@@ -56,23 +56,27 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 每次 `run` 由宿主生成 `launchId`，并在审计目录写宿主记录 `host-<launchId>.json`。启动器分三次原子覆盖写 `<launchId>.receipt.json`：
 
-- `claim`：CreateProcessW 之前；
+- `claim`：进入执行阶段的第一步，早于 profile 校验、工作目录授权和可执行文件暂存；
 - `armed`：验证 AppContainer token 且进程在 Job 中之后、恢复线程之前；
 - `closed`：Job 已终止并确认 `activeProcesses = 0` 之后。
 
 只有 `stage=closed`、`confirmed=true`、`activeProcesses=0`，且 `launcherSha256` / `configSha256` 与宿主记录一致的收据才算确认退出。重启恢复时，未闭合收据会阻止新任务和清理；PID 消失或人工确认不算证明。
 
-判定分三种结果，新任务准入与 worktree 清理都直接读这套证据，不依赖内存屏障或任务终态：
+判定分三种结果，新任务准入、`runTask` 与 worktree 清理都直接读这套证据，不依赖内存屏障或任务终态：
 
 | 结果 | 依据 | 效果 |
 | --- | --- | --- |
-| 从未启动 | 有宿主记录但没有任何收据（启动器在 `CreateProcessW` 前写 `claim`，因此无 `claim` 即未创建进程） | 放行 |
+| 从未启动 | 有宿主记录但没有任何收据（启动器进入 `Run` 后第一步就写 `claim`，因此无 `claim` 即未进入执行阶段） | 放行 |
 | 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致 | 放行 |
-| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、或只有收据没有宿主记录 | 阻止新任务；该任务的 worktree 清理也被阻止 |
+| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
 
-宿主在拉起启动器时传 `--host-pid`。启动器发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。这让“无 `claim` 即从未启动”成立：任何真正创建过载荷的启动都会先留下 `claim`。
+宿主在拉起启动器时传 `--host-pid`，并持有该进程句柄；PID 复用时 `HasExited` 仍指向原进程。启动器在 `claim` 前以及 `CreateProcessW` 前各用这个句柄复检一次宿主；发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。
 
-仍不成立的边界：启动器自身被杀时不会留下任何收据，该启动永远是“无法确认”，实例会一直阻止新任务与该任务的清理，本轮不提供人工放行开关。
+取消由宿主写 `<auditDir>/<launchId>.cancel` 哨兵，启动器在等待循环里轮询到后终止 Job，写 `closed` / `disposition=cancelled` / `activeProcesses=0` 收据；宿主在宽限期后才回退到杀进程树。
+
+**边界（宿主死亡）**：如果宿主终止时把启动器一起终止（同一 Job/进程树，例如测试夹具直接杀宿主），启动器没有机会写 `closed` 收据，证据停在 `claim`（无法确认），实例保持阻止。这与“启动器自身被杀”是同一条边界，属于失败关闭；只有启动器幸存到复检时才会写 `host-gone`。没有人工放行开关。
+
+生产接线：`loadWindowsLauncherEnforcement()` 会把配置里的 `auditDir` 带在 `IsolationEnforcement` 上，`StarHelm.open()` 自动把它并入 `launchReceiptDirs`；显式传入的 `launchReceiptDirs` 仍会合并。这样适配器不必再记一份审计目录，否则证据检查会静默空转。
 
 ## 工作目录授权生命周期（Issue #2）
 

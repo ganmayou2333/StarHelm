@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createWorkspace, openInstance, rejectsWith } from './helpers.js';
+import { createApprovedTask, createWorkspace, openInstance, rejectsWith } from './helpers.js';
 import { readLaunchEvidence } from '../src/windows-launcher.js';
+import { createIsolationEnforcement } from '../src/isolation.js';
 
 function temporaryAuditRoot(): string {
   return mkdtempSync(path.join(tmpdir(), 'starhelm-receipts-'));
@@ -16,7 +17,7 @@ function writeJson(file: string, value: unknown): void {
   renameSync(temporary, file);
 }
 
-function writeReceipt(auditDir: string, launchId: string, taskId: string, overrides: Record<string, unknown> = {}): void {
+function writeReceipt(auditDir: string, launchId: string, taskId: string | null, overrides: Record<string, unknown> = {}): void {
   const launcherSha256 = 'a'.repeat(64);
   const configSha256 = 'b'.repeat(64);
   const host = {
@@ -238,4 +239,92 @@ test('an unreadable receipt is unconfirmed instead of never-started', (t) => {
   assert.equal(evidence.length, 1);
   assert.equal(evidence[0].status, 'unconfirmed');
   assert.match(evidence[0].reason, /cannot be read/iu);
+});
+
+test('unattributed evidence blocks scoped cleanup instead of being dropped', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  const task = await instance.createTask({ goal: 'cleanup must stay blocked by unattributed evidence' });
+  await instance.rejectTask(task.id, { rejectedBy: 'review', reason: 'probe' });
+
+  // The host record has no task binding (the shape agent launches produce today).
+  writeReceipt(auditDir, 'launch-unattributed', null);
+  await rejectsWith(instance.cleanupTask(task.id, { confirm: true }), 'PROCESS_UNCONFIRMED');
+  assert.ok(existsSync(task.worktreePath), 'worktree must be preserved while evidence is unconfirmed');
+});
+
+test('a receipt without a host record blocks scoped cleanup too', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  const task = await instance.createTask({ goal: 'orphan evidence must block scoped cleanup' });
+  await instance.rejectTask(task.id, { rejectedBy: 'review', reason: 'probe' });
+
+  writeReceipt(auditDir, 'launch-orphan-cleanup', null);
+  rmSync(path.join(auditDir, 'host-launch-orphan-cleanup.json'));
+  await rejectsWith(instance.cleanupTask(task.id, { confirm: true }), 'PROCESS_UNCONFIRMED');
+});
+
+test('a valid JSON receipt missing binding fields is unconfirmed, not a crash', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'incomplete');
+  mkdirSync(auditDir, { recursive: true });
+  writeReceipt(auditDir, 'incomplete-1', 'task-incomplete', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, exitCode: 0,
+    launcherSha256: undefined, configSha256: undefined,
+  });
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /not bound/iu);
+});
+
+test('an unreadable host record is unconfirmed, not a crash', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'broken-host');
+  mkdirSync(auditDir, { recursive: true });
+  writeFileSync(path.join(auditDir, 'host-broken.json'), '{"schemaVersion":1,');
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /cannot be read/iu);
+});
+
+test('runTask reads launch evidence directly before starting', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+  const instance = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => instance.close());
+  const task = await createApprovedTask(instance, 'late claim must stop runTask');
+
+  // The instance opened before the launch existed, so no barrier was persisted.
+  writeReceipt(auditDir, 'launch-late-claim', task.id);
+  await rejectsWith(instance.runTask(task.id), 'PROCESS_UNCONFIRMED');
+});
+
+test('an enforcement audit directory is wired into launch evidence', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'launcher-audit');
+  mkdirSync(auditDir, { recursive: true });
+  writeReceipt(auditDir, 'launch-wired', 'task-wired');
+  const enforcement = createIsolationEnforcement({
+    id: 'test-wired-enforcement',
+    purpose: 'checks',
+    mechanism: 'windows-appcontainer-token',
+    measuredAt: new Date().toISOString(),
+    evidencePath: path.join(workspace.root, 'evidence.txt'),
+    auditDir,
+    spawn: () => { throw new Error('this test never spawns'); },
+  });
+  const instance = await openInstance(workspace, { isolationEnforcement: enforcement });
+  t.after(() => instance.close());
+  await rejectsWith(instance.createTask({ goal: 'enforcement evidence must block' }), 'PROCESS_UNCONFIRMED');
 });

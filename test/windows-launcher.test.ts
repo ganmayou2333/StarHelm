@@ -904,7 +904,7 @@ while (Date.now() < end) { /* cancelled while running */ }
   assert.equal(entry.receipt?.confirmed, true);
 });
 
-test('a host that dies before the claim is recorded writes a host-gone receipt', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
+test('a host that dies during authorization leaves the launch unconfirmed and starts no payload', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
   const fixture = makeFixture();
   t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
 
@@ -943,7 +943,8 @@ setInterval(() => {}, 1000);
   }
   assert.ok(existsSync(ready), `host did not spawn a launcher: ${hostLog.join(' ').slice(0, 400)}`);
 
-  // Kill the host once the grant has started: the claim is not written yet.
+  // Kill the host once the grant has started. The claim is already durable at
+  // that point, so no reader may see "never started" while the launcher moves.
   const icacls = path.join(process.env.WINDIR ?? 'C://Windows', 'System32', 'icacls.exe');
   let aceSeen = false;
   for (let i = 0; i < 400 && !aceSeen; i += 1) {
@@ -953,16 +954,19 @@ setInterval(() => {}, 1000);
   assert.ok(aceSeen, 'grant never reached the work directory, so the window was missed');
   host.kill('SIGKILL');
   await once(host, 'close');
-  // The claim is already on disk when the host dies, so the decision must never
-  // be "never started" while the launcher is still moving.
+  // This harness terminates the whole process tree when it kills the host (the
+  // child is in the command's job), so the launcher itself dies with the host
+  // and cannot write a closed receipt. That is the documented "launcher killed"
+  // boundary: evidence stays claim/unconfirmed and the instance stays blocked.
+  // The receipt-writing path when the launcher does survive is covered by the
+  // direct-launcher test below.
   const atDeath = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
   assert.ok(atDeath, 'no launch evidence was recorded');
   assert.notEqual(atDeath.status, 'never-started', `decision at host death: ${atDeath.status} (${atDeath.reason})`);
 
-  // The launcher must not reach CreateProcessW after the host is gone: either
-  // it closes the launch itself (host-gone receipt) or it stops before the
-  // claim can turn into a payload. Both keep the instance blocked, which is the
-  // conservative outcome; a closed receipt would additionally unblock it.
+  // Either the launcher closed the launch itself (host-gone receipt) or it was
+  // killed with the host. Both keep the instance blocked, which is the
+  // conservative outcome; neither may turn into "never started" or a payload.
   await new Promise((r) => setTimeout(r, 5000));
   const evidence = readLaunchEvidence([fixture.audit]);
   const entry = evidence.find((item) => item.host !== null);
@@ -972,5 +976,59 @@ setInterval(() => {}, 1000);
     assert.equal(entry.receipt?.disposition, 'host-gone');
     assert.equal(entry.receipt?.activeProcesses, 0);
   }
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');
+});
+
+test('a launcher that survives its host records a closed host-gone receipt', { skip: !launcher || !manifestPath, timeout: 120_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+
+  const launchId = `host-gone-${Date.now()}`;
+  const auditPath = path.join(fixture.audit, `${launchId}.audit.json`);
+  const receiptPath = path.join(fixture.audit, `${launchId}.receipt.json`);
+  writeFileSync(path.join(fixture.audit, `host-${launchId}.json`), JSON.stringify({
+    schemaVersion: 1,
+    launchId,
+    taskId: 'task-review-host-gone',
+    checkId: 'unit',
+    receiptPath,
+    auditPath,
+    launcherSha256: launcherIdentity(launcher!),
+    configSha256: sha256File(fixture.configPath),
+    startedAt: new Date().toISOString(),
+  }, null, 2));
+
+  const host = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => { try { host.kill(); } catch { /* gone */ } });
+  await new Promise((r) => setTimeout(r, 300));
+
+  // The test process holds the launcher's pipes, so the launcher survives the
+  // dummy host and reaches its pre-CreateProcessW re-check. This is the path a
+  // host crash takes when it does not take the launcher down with it.
+  const child = spawn(launcher!, [
+    'run', '--config', fixture.configPath, '--purpose', 'checks', '--executable', process.execPath,
+    '--cwd', fixture.work, '--audit', auditPath, '--launch-id', launchId,
+    '--timeout-ms', '120000', '--host-pid', String(host.pid),
+    '--', '--preserve-symlinks-main', fixture.payload, fixture.work, fixture.outside,
+  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  t.after(() => { try { child.kill(); } catch { /* gone */ } });
+  child.stdout!.setEncoding('utf8').on('data', () => { /* drain */ });
+  child.stderr!.setEncoding('utf8').on('data', () => { /* drain */ });
+
+  // The claim is the launcher's first durable action; kill the host as soon as
+  // it exists so the launcher must stop at its re-check instead of launching.
+  for (let i = 0; i < 600 && !existsSync(receiptPath); i += 1) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(existsSync(receiptPath), 'launcher never wrote its claim');
+  host.kill('SIGKILL');
+
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, 'launcher did not finish the host-gone refusal');
+  const entry = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
+  assert.ok(entry, 'no launch evidence was recorded');
+  assert.equal(entry.status, 'confirmed', `expected confirmed host-gone evidence, got ${entry.status}: ${entry.reason}`);
+  assert.equal(entry.receipt?.disposition, 'host-gone');
+  assert.equal(entry.receipt?.activeProcesses, 0);
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');
 });
