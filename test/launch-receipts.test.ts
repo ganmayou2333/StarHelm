@@ -97,10 +97,10 @@ test('timeout and cancel receipts are confirmed only with zero active processes'
     stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'timeout', exitCode: 123,
   });
   writeReceipt(auditDir, 'cancel-1', 'task-cancel', {
-    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: null,
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: 130,
   });
   writeReceipt(auditDir, 'cancel-uncertain', 'task-cancel-2', {
-    stage: 'closed', confirmed: true, activeProcesses: 1, disposition: 'cancelled', exitCode: null,
+    stage: 'closed', confirmed: true, activeProcesses: 1, disposition: 'cancelled', exitCode: 130,
   });
   const evidence = readLaunchEvidence([auditDir]);
   assert.equal(evidence.filter((item) => item.status === 'confirmed').length, 2);
@@ -139,7 +139,7 @@ test('only a launch-bound closed receipt with zero active processes clears the b
   assert.ok(readFileSync(path.join(auditDir, 'host-launch-mismatch-1.json'), 'utf8').length > 0);
 });
 
-test('a host record without any claim means the launch never started', async (t) => {
+test('a host record without a receipt blocks admission and cleanup', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const auditDir = path.join(workspace.root, 'audit');
@@ -165,13 +165,36 @@ test('a host record without any claim means the launch never started', async (t)
 
   const evidence = readLaunchEvidence([auditDir]);
   assert.equal(evidence.length, 1);
-  assert.equal(evidence[0].status, 'never-started');
-  assert.match(evidence[0].reason, /no claim/iu);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /no durable exit receipt/iu);
 
   const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
   t.after(() => second.close());
-  const next = await second.createTask({ goal: 'allowed because nothing ever started' });
-  assert.equal(next.status, 'awaiting_approval');
+  await rejectsWith(second.createTask({ goal: 'must wait for positive exit proof' }), 'PROCESS_UNCONFIRMED');
+  await rejectsWith(second.cleanupTask(task.id, { confirm: true }), 'PROCESS_UNCONFIRMED');
+});
+
+test('only a bound positive no-start receipt proves a recorded launch never started', (t) => {
+  const auditDir = temporaryAuditRoot();
+  t.after(() => rmSync(auditDir, { recursive: true, force: true }));
+  const closed = { stage: 'closed', confirmed: true, activeProcesses: 0, pid: null, exitCode: 0 };
+  writeReceipt(auditDir, 'proved-no-start', 'task', { ...closed, disposition: 'host-gone' });
+  writeReceipt(auditDir, 'legacy-refused', 'task', { ...closed, disposition: 'refused' });
+  writeReceipt(auditDir, 'unreadable-shape', 'task');
+  writeJson(path.join(auditDir, 'unreadable-shape.receipt.json'), null);
+  writeReceipt(auditDir, 'incomplete-closed', 'task', closed);
+  writeReceipt(auditDir, 'contradictory-host-gone', 'task', { ...closed, disposition: 'host-gone', pid: 42 });
+  const statuses = Object.fromEntries(readLaunchEvidence([auditDir]).map((item) => [item.host?.launchId, item.status]));
+  assert.deepEqual(statuses, { 'proved-no-start': 'never-started', 'legacy-refused': 'unconfirmed', 'unreadable-shape': 'unconfirmed',
+    'incomplete-closed': 'unconfirmed', 'contradictory-host-gone': 'unconfirmed' });
+});
+
+test('a configured audit directory that cannot be read is not an empty evidence set', (t) => {
+  const root = temporaryAuditRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [evidence] = readLaunchEvidence([path.join(root, 'missing')]);
+  assert.equal(evidence.status, 'unconfirmed');
+  assert.equal(evidence.host, null);
 });
 
 test('a receipt without its host record blocks new tasks', async (t) => {
@@ -276,7 +299,7 @@ test('a valid JSON receipt missing binding fields is unconfirmed, not a crash', 
   const auditDir = path.join(temporaryAuditRoot(), 'incomplete');
   mkdirSync(auditDir, { recursive: true });
   writeReceipt(auditDir, 'incomplete-1', 'task-incomplete', {
-    stage: 'closed', confirmed: true, activeProcesses: 0, exitCode: 0,
+    stage: 'closed', confirmed: true, activeProcesses: 0, exitCode: 0, disposition: 'exited',
     launcherSha256: undefined, configSha256: undefined,
   });
   const evidence = readLaunchEvidence([auditDir]);

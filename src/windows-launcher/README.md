@@ -66,9 +66,9 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 | 结果 | 依据 | 效果 |
 | --- | --- | --- |
-| 从未启动 | 有宿主记录但没有任何收据（启动器进入 `Run` 后第一步就写 `claim`，因此无 `claim` 即未进入执行阶段） | 放行 |
+| 从未启动 | 与宿主记录绑定的 `closed/host-gone` 收据，明确证明未创建载荷 | 放行 |
 | 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致 | 放行 |
-| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
+| 无法确认 | 有宿主记录但无收据、`claim`/`armed` 未闭合、历史 `closed/refused` 收据未证明进程树退出、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
 
 宿主在拉起启动器时传 `--host-pid`，并持有该进程句柄；PID 复用时 `HasExited` 仍指向原进程。启动器在 `claim` 前以及 `CreateProcessW` 前各用这个句柄复检一次宿主；发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。
 

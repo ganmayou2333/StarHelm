@@ -71,13 +71,8 @@ internal static class Program
     int hostPid = int.TryParse(OptionalOption(args, "--host-pid"), out int parsedHost) ? parsedHost : 0;
     // Holding the process object keeps the OS handle open, so HasExited stays
     // accurate even if the PID is reused while the launcher runs.
-    System.Diagnostics.Process? hostProcess = null;
-    bool hostMissing = false;
-    if (hostPid > 0)
-    {
-      try { hostProcess = System.Diagnostics.Process.GetProcessById(hostPid); }
-      catch { hostProcess = null; hostMissing = true; }
-    }
+    using var hostProcess = OpenHostProcess(hostPid);
+    bool hostMissing = hostPid > 0 && hostProcess is null;
     if (!uint.TryParse(Option(args, "--timeout-ms"), out uint timeoutMs) || timeoutMs == 0)
       return Refuse(["run:invalid-timeout"]);
 
@@ -112,7 +107,7 @@ internal static class Program
 
     // If the host that asked for this launch is already gone, do not create a
     // payload: record a closed receipt instead so a later recovery can prove
-    // that nothing ran. IsolationEngine re-checks right before the claim too.
+    // that nothing ran. IsolationEngine re-checks before CreateProcessW.
     if (hostMissing || hostProcess is { HasExited: true })
     {
       IsolationEngine.WriteHostGoneReceipt(request);
@@ -140,6 +135,23 @@ internal static class Program
       audit,
     }, Json), error: false);
     return result.ExitCode;
+  }
+
+  private static System.Diagnostics.Process? OpenHostProcess(int pid)
+  {
+    if (pid <= 0) return null;
+    System.Diagnostics.Process? process = null;
+    try
+    {
+      process = System.Diagnostics.Process.GetProcessById(pid);
+      _ = process.SafeHandle;
+      return process;
+    }
+    catch
+    {
+      process?.Dispose();
+      return null;
+    }
   }
 
   private static int Refuse(IEnumerable<string> reasons)

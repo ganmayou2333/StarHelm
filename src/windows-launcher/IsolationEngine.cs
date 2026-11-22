@@ -108,46 +108,37 @@ internal static unsafe class IsolationEngine
     // only ever see "unconfirmed", never "never-started", while this launcher is
     // still moving towards CreateProcessW.
     WriteReceipt(request, "claim", null, null, null);
-    try
-    {
-      // The profile gate runs next: a refused launch must not stage files, add
-      // ACEs or touch the audit directory beyond the claim itself.
-      using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
-        request.Config.AuditDir, request.LaunchId);
-      string stagedExecutable = StageExecutable(request);
-      string command = BuildCommand(stagedExecutable, request.Arguments);
-      using var job = NewJob();
-      using var stdio = new CheckStdio();
-      GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
-      GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
-      GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
-      GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
+    // Leave the claim or armed receipt intact if an exception prevents exit proof.
+    // The profile gate runs next: a refused launch must not stage files, add
+    // ACEs or touch the audit directory beyond the claim itself.
+    using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
+      request.Config.AuditDir, request.LaunchId);
+    string stagedExecutable = StageExecutable(request);
+    string command = BuildCommand(stagedExecutable, request.Arguments);
+    using var job = NewJob();
+    using var stdio = new CheckStdio();
+    GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
+    GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
+    GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
+    GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
 
-      byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
-      request.ProfileSid.GetBinaryForm(sidBytes, 0);
-      uint exitCode;
-      bool timedOut = false;
-      string disposition;
-      fixed (byte* sidPointer = sidBytes)
-      {
-        var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
-        exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio, out disposition);
-        if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
-      }
-      uint active = DrainJob(job);
-      WriteReceipt(request, "closed", null, checked((int)exitCode), disposition, active);
-      clock.Stop();
-      var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, disposition);
-      WriteAudit(request, result, command);
-      return result;
-    }
-    catch (Exception)
+    byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
+    request.ProfileSid.GetBinaryForm(sidBytes, 0);
+    uint exitCode;
+    bool timedOut = false;
+    string disposition;
+    fixed (byte* sidPointer = sidBytes)
     {
-      // A refused or failed launch already wrote a claim; it must not linger as
-      // an unclosed receipt, so record that nothing ran and surface the failure.
-      WriteReceipt(request, "closed", null, 0, "refused", 0);
-      throw;
+      var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
+      exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio, out disposition);
+      if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
     }
+    uint active = DrainJob(job);
+    WriteReceipt(request, "closed", null, checked((int)exitCode), disposition, active);
+    clock.Stop();
+    var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, disposition);
+    WriteAudit(request, result, command);
+    return result;
   }
 
   private static string BuildCommand(string executable, IReadOnlyList<string> args)
@@ -218,7 +209,6 @@ internal static unsafe class IsolationEngine
         if (request.HostProcess is { HasExited: true })
         {
           disposition = "host-gone";
-          WriteReceipt(request, "closed", null, 0, "host-gone", 0);
           return 0;
         }
         WriteReceipt(request, "claim", null, null, null);

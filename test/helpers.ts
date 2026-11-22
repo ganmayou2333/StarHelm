@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   FakeCheckExecutor,
+  type CheckExecutor,
   FakeExecutor,
   FakeHelm,
   StarHelm,
@@ -51,8 +52,8 @@ export const DEFAULT_CHECKS: CheckConfig[] = [
   },
 ];
 
-export function createWorkspace(options: { checks?: CheckConfig[]; files?: Record<string, string> } = {}): Workspace {
-  const root = mkdtempSync(path.join(tmpdir(), 'starhelm-test-'));
+export function createWorkspace(options: { checks?: CheckConfig[]; files?: Record<string, string>; tempRoot?: string } = {}): Workspace {
+  const root = mkdtempSync(path.join(options.tempRoot ?? tmpdir(), 'starhelm-test-'));
   const repoPath = path.join(root, 'repo');
   const dataDir = path.join(root, 'instance');
   mkdirSync(repoPath, { recursive: true });
@@ -113,7 +114,7 @@ export async function openInstance(
   options: {
     helm?: HelmAgent;
     executor?: ExecutionAgent;
-    checkExecutor?: FakeCheckExecutor;
+    checkExecutor?: CheckExecutor;
     config?: unknown;
     isPidAlive?: (pid: number) => boolean;
     instanceId?: string;
