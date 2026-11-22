@@ -962,17 +962,17 @@ setInterval(() => {}, 1000);
   // direct-launcher test below.
   const atDeath = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
   assert.ok(atDeath, 'no launch evidence was recorded');
-  assert.notEqual(atDeath.status, 'never-started', `decision at host death: ${atDeath.status} (${atDeath.reason})`);
+  if (atDeath.status === 'never-started') assert.equal(atDeath.receipt?.disposition, 'host-gone');
+  else assert.equal(atDeath.status, 'unconfirmed', atDeath.reason);
 
   // Either the launcher closed the launch itself (host-gone receipt) or it was
-  // killed with the host. Both keep the instance blocked, which is the
-  // conservative outcome; neither may turn into "never started" or a payload.
+  // killed with the host. Only the bound host-gone receipt proves no start.
   await new Promise((r) => setTimeout(r, 5000));
   const evidence = readLaunchEvidence([fixture.audit]);
   const entry = evidence.find((item) => item.host !== null);
   assert.ok(entry, 'no launch evidence was recorded');
-  assert.notEqual(entry.status, 'never-started', `decision after host death: ${entry.status} (${entry.reason})`);
-  if (entry.status === 'confirmed') {
+  assert.ok(['never-started', 'unconfirmed'].includes(entry.status), `decision after host death: ${entry.status} (${entry.reason})`);
+  if (entry.status === 'never-started') {
     assert.equal(entry.receipt?.disposition, 'host-gone');
     assert.equal(entry.receipt?.activeProcesses, 0);
   }
@@ -1027,7 +1027,7 @@ test('a launcher that survives its host records a closed host-gone receipt', { s
   assert.equal(code, 0, 'launcher did not finish the host-gone refusal');
   const entry = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
   assert.ok(entry, 'no launch evidence was recorded');
-  assert.equal(entry.status, 'confirmed', `expected confirmed host-gone evidence, got ${entry.status}: ${entry.reason}`);
+  assert.equal(entry.status, 'never-started', `expected positive no-start evidence, got ${entry.status}: ${entry.reason}`);
   assert.equal(entry.receipt?.disposition, 'host-gone');
   assert.equal(entry.receipt?.activeProcesses, 0);
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');

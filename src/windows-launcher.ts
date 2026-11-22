@@ -245,7 +245,8 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
         result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} cannot be read` });
         continue;
       }
-      if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') {
+      if (!host || host.schemaVersion !== 1 || typeof host.launchId !== 'string' ||
+          !/^[a-z0-9_-]+$/iu.test(host.launchId) || name !== `host-${host.launchId}.json`) {
         result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} is malformed` });
         continue;
       }
@@ -253,32 +254,35 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
       const hostBound = typeof host.launcherSha256 === 'string' && typeof host.configSha256 === 'string';
       const hostLauncherSha = hostBound ? host.launcherSha256.toLowerCase() : '';
       const hostConfigSha = hostBound ? host.configSha256.toLowerCase() : '';
-      // A missing receipt is not "unknown": the launcher writes its claim before
-      // anything slow and aborts by itself when the host is gone, so no receipt
-      // means this launch never entered the launcher's execution phase.
+      // The host record is written before spawn. A missing claim is not proof
+      // that an already-spawned launcher cannot write one later.
       const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
       let receipt: LaunchReceipt | null = null;
-      let unreadable = false;
-      if (existsSync(receiptPath)) {
-        try { receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as LaunchReceipt; }
-        catch { unreadable = true; }
-      }
       let status: LaunchEvidence['status'] = 'unconfirmed';
       let reason = 'no durable exit receipt';
-      if (unreadable) {
-        reason = 'a receipt exists but cannot be read';
-      } else if (!receipt) {
-        status = 'never-started';
-        reason = 'launcher recorded no claim; no payload process was created';
-      } else {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reason = 'receipt is malformed';
+        else receipt = parsed as LaunchReceipt;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') reason = 'receipt cannot be read';
+      }
+      if (receipt) {
         const receiptLauncherSha = typeof receipt.launcherSha256 === 'string' ? receipt.launcherSha256.toLowerCase() : null;
         const receiptConfigSha = typeof receipt.configSha256 === 'string' ? receipt.configSha256.toLowerCase() : null;
         const bound = receipt.launchId === host.launchId &&
           receiptLauncherSha === hostLauncherSha && receiptConfigSha === hostConfigSha;
         if (hostBound && receipt.schemaVersion === 1 && bound &&
             receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0) {
-          status = 'confirmed';
-          reason = 'closed receipt bound to this launch';
+          if (receipt.disposition === 'refused') {
+            reason = 'refusal does not prove that the process tree exited';
+          } else if (receipt.disposition === 'host-gone' && receipt.pid === null && receipt.exitCode === 0) {
+            status = 'never-started';
+            reason = 'bound host-gone receipt proves no payload was created';
+          } else {
+            status = 'confirmed';
+            reason = 'closed receipt bound to this launch';
+          }
         } else if (!hostBound) {
           reason = 'host record has no binding hashes';
         } else if (receipt.schemaVersion !== 1) {

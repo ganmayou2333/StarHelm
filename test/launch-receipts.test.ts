@@ -139,7 +139,7 @@ test('only a launch-bound closed receipt with zero active processes clears the b
   assert.ok(readFileSync(path.join(auditDir, 'host-launch-mismatch-1.json'), 'utf8').length > 0);
 });
 
-test('a host record without any claim means the launch never started', async (t) => {
+test('a host record without a receipt blocks admission and cleanup', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const auditDir = path.join(workspace.root, 'audit');
@@ -165,13 +165,25 @@ test('a host record without any claim means the launch never started', async (t)
 
   const evidence = readLaunchEvidence([auditDir]);
   assert.equal(evidence.length, 1);
-  assert.equal(evidence[0].status, 'never-started');
-  assert.match(evidence[0].reason, /no claim/iu);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /no durable exit receipt/iu);
 
   const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
   t.after(() => second.close());
-  const next = await second.createTask({ goal: 'allowed because nothing ever started' });
-  assert.equal(next.status, 'awaiting_approval');
+  await rejectsWith(second.createTask({ goal: 'must wait for positive exit proof' }), 'PROCESS_UNCONFIRMED');
+  await rejectsWith(second.cleanupTask(task.id, { confirm: true }), 'PROCESS_UNCONFIRMED');
+});
+
+test('only a bound positive no-start receipt proves a recorded launch never started', (t) => {
+  const auditDir = temporaryAuditRoot();
+  t.after(() => rmSync(auditDir, { recursive: true, force: true }));
+  const closed = { stage: 'closed', confirmed: true, activeProcesses: 0, pid: null, exitCode: 0 };
+  writeReceipt(auditDir, 'proved-no-start', 'task', { ...closed, disposition: 'host-gone' });
+  writeReceipt(auditDir, 'legacy-refused', 'task', { ...closed, disposition: 'refused' });
+  writeReceipt(auditDir, 'unreadable-shape', 'task');
+  writeJson(path.join(auditDir, 'unreadable-shape.receipt.json'), null);
+  const statuses = Object.fromEntries(readLaunchEvidence([auditDir]).map((item) => [item.host?.launchId, item.status]));
+  assert.deepEqual(statuses, { 'proved-no-start': 'never-started', 'legacy-refused': 'unconfirmed', 'unreadable-shape': 'unconfirmed' });
 });
 
 test('a receipt without its host record blocks new tasks', async (t) => {
