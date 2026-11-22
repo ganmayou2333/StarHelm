@@ -16,7 +16,8 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
-import { loadWindowsLauncherEnforcement, preflightWindowsLauncher, readLaunchEvidence } from '../src/windows-launcher.js';
+import { loadWindowsLauncherEnforcement, preflightWindowsLauncher, readLaunchEvidence, requestCancelLaunch, type LaunchEvidence } from '../src/windows-launcher.js';
+import { pathToFileURL } from 'node:url';
 import { createWorkspace, openInstance, rejectsWith } from './helpers.js';
 
 const execFileAsync = promisify(execFile);
@@ -75,8 +76,9 @@ console.log(JSON.stringify({ writeDenied, readDenied }));
     purpose: 'checks',
     mechanism: MECHANISM,
     launcherSha256: launcherIdentity(launcher),
-    profileName: process.env.STARHELM_LAUNCHER_PROFILE_NAME
-      ?? `StarHelmAcceptance-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    // A unique suffix per fixture keeps runs isolated even when a launch is
+    // deliberately killed and leaves its grant behind.
+    profileName: `${process.env.STARHELM_LAUNCHER_PROFILE_NAME ?? 'StarHelmAcceptance'}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     executables: [{ path: process.execPath, sha256: sha256File(process.execPath) }],
     allowedRoots: [work],
     auditDir: audit,
@@ -190,8 +192,9 @@ console.log(JSON.stringify({ wroteEarlier, readEarlier }));
     purpose: 'checks',
     mechanism: MECHANISM,
     launcherSha256: launcherIdentity(launcher),
-    profileName: process.env.STARHELM_LAUNCHER_PROFILE_NAME
-      ?? `StarHelmAcceptance-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    // A unique suffix per fixture keeps runs isolated even when a launch is
+    // deliberately killed and leaves its grant behind.
+    profileName: `${process.env.STARHELM_LAUNCHER_PROFILE_NAME ?? 'StarHelmAcceptance'}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     executables: [{ path: process.execPath, sha256: sha256File(process.execPath) }],
     allowedRoots: [workA, workB],
     auditDir: audit,
@@ -865,4 +868,109 @@ test('real adapters still refuse without their own purpose-level enforcement', {
   assert.throws(() => gate.requireEnforcement('checks'), /PERMISSION_UNVERIFIED|hard-refused/iu);
   assert.throws(() => gate.requireEnforcement('codex-readonly'), /PERMISSION_UNVERIFIED|hard-refused/iu);
   assert.throws(() => gate.requireEnforcement('codex-write'), /PERMISSION_UNVERIFIED|hard-refused/iu);
+});
+
+test('a cancel sentinel stops the payload and writes a closed cancelled receipt', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+  const slow = path.join(fixture.work, 'slow.cjs');
+  writeFileSync(slow, `
+const fs = require('node:fs');
+const path = require('node:path');
+fs.writeFileSync(path.join(process.argv[2], 'inside.txt'), 'started');
+const end = Date.now() + 120000;
+while (Date.now() < end) { /* cancelled while running */ }
+`);
+  const enforcement = await loadWindowsLauncherEnforcement({ ...loadOptions(fixture.configPath), timeoutMs: 120_000 });
+  const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', slow, fixture.work], {
+    cwd: fixture.work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  child.stderr!.setEncoding('utf8').on('data', () => { /* ignore */ });
+  for (let i = 0; i < 600 && !existsSync(path.join(fixture.work, 'inside.txt')); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(existsSync(path.join(fixture.work, 'inside.txt')), 'payload did not start');
+
+  requestCancelLaunch(child);
+  const [code] = await once(child, 'close');
+  assert.equal(code, 130, 'launcher did not report the cancelled exit code');
+
+  const evidence = readLaunchEvidence([fixture.audit]);
+  const entry = evidence.find((item) => item.host !== null);
+  assert.ok(entry, 'no launch evidence was recorded');
+  assert.equal(entry.status, 'confirmed', `expected a confirmed exit, got ${entry.status}: ${entry.reason}`);
+  assert.equal(entry.receipt?.disposition, 'cancelled');
+  assert.equal(entry.receipt?.activeProcesses, 0);
+  assert.equal(entry.receipt?.confirmed, true);
+});
+
+test('a host that dies before the claim is recorded writes a host-gone receipt', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => { clearLedgerFor(fixture.root); cleanup(fixture); });
+
+  const hostScript = path.join(fixture.root, 'host.mjs');
+  writeFileSync(hostScript, `
+import { writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { loadWindowsLauncherEnforcement } = await import(${JSON.stringify(pathToFileURL(path.resolve('dist/src/windows-launcher.js')).href)});
+const [configPath, work, payload, ready] = process.argv.slice(2);
+const enforcement = await loadWindowsLauncherEnforcement({
+  launcherPath: process.env.SH_LAUNCHER, configPath, purpose: 'checks',
+  manifestPath: process.env.SH_MANIFEST, timeoutMs: 120000,
+});
+const child = enforcement.spawn(process.execPath, ['--preserve-symlinks-main', payload], {
+  cwd: work, env: {}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+});
+child.stderr.setEncoding('utf8').on('data', (c) => {
+  try { writeFileSync(process.env.SH_LAUNCHER_LOG, c, { flag: 'a' }); } catch { /* ignore */ }
+});
+writeFileSync(ready, String(child.pid));
+setInterval(() => {}, 1000);
+`);
+
+  const ready = path.join(fixture.root, 'ready.txt');
+  const launcherLog = path.join(fixture.root, 'launcher.log');
+  const hostLog: string[] = [];
+  const host = spawn(process.execPath, [hostScript, fixture.configPath, fixture.work, fixture.payload, ready], {
+    env: { ...process.env, SH_LAUNCHER: launcher!, SH_MANIFEST: manifestPath!, SH_LAUNCHER_LOG: launcherLog },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  host.stderr.setEncoding('utf8').on('data', (c) => { hostLog.push(c); });
+  for (let i = 0; i < 600 && !existsSync(ready); i += 1) {
+    if (host.exitCode !== null) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(existsSync(ready), `host did not spawn a launcher: ${hostLog.join(' ').slice(0, 400)}`);
+
+  // Kill the host once the grant has started: the claim is not written yet.
+  const icacls = path.join(process.env.WINDIR ?? 'C://Windows', 'System32', 'icacls.exe');
+  let aceSeen = false;
+  for (let i = 0; i < 400 && !aceSeen; i += 1) {
+    if (/S-1-15-2-/u.test(spawnSync(icacls, [fixture.work], { encoding: 'utf8' }).stdout)) aceSeen = true;
+    else await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(aceSeen, 'grant never reached the work directory, so the window was missed');
+  host.kill('SIGKILL');
+  await once(host, 'close');
+  // The claim is already on disk when the host dies, so the decision must never
+  // be "never started" while the launcher is still moving.
+  const atDeath = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
+  assert.ok(atDeath, 'no launch evidence was recorded');
+  assert.notEqual(atDeath.status, 'never-started', `decision at host death: ${atDeath.status} (${atDeath.reason})`);
+
+  // The launcher must not reach CreateProcessW after the host is gone: either
+  // it closes the launch itself (host-gone receipt) or it stops before the
+  // claim can turn into a payload. Both keep the instance blocked, which is the
+  // conservative outcome; a closed receipt would additionally unblock it.
+  await new Promise((r) => setTimeout(r, 5000));
+  const evidence = readLaunchEvidence([fixture.audit]);
+  const entry = evidence.find((item) => item.host !== null);
+  assert.ok(entry, 'no launch evidence was recorded');
+  assert.notEqual(entry.status, 'never-started', `decision after host death: ${entry.status} (${entry.reason})`);
+  if (entry.status === 'confirmed') {
+    assert.equal(entry.receipt?.disposition, 'host-gone');
+    assert.equal(entry.receipt?.activeProcesses, 0);
+  }
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');
 });

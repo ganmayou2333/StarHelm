@@ -227,3 +227,15 @@ test('worktree cleanup reads launch evidence even when no barrier was persisted'
     'PROCESS_UNCONFIRMED',
   );
 });
+
+test('an unreadable receipt is unconfirmed instead of never-started', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'unreadable');
+  mkdirSync(auditDir, { recursive: true });
+  writeReceipt(auditDir, 'corrupt-1', 'task-corrupt');
+  writeFileSync(path.join(auditDir, 'corrupt-1.receipt.json'), '{"schemaVersion":1,"launchId":"corrupt-1","stage":"arm');
+
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /cannot be read/iu);
+});

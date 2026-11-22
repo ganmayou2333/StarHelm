@@ -88,7 +88,8 @@ internal sealed record RunRequest(
   string WorkingDirectory,
   string AuditPath,
   uint TimeoutMs,
-  SecurityIdentifier ProfileSid);
+  SecurityIdentifier ProfileSid,
+  System.Diagnostics.Process? HostProcess);
 
 internal sealed record RunResult(int ExitCode, bool TimedOut, uint ActiveProcesses, long DurationMs, string Status);
 
@@ -98,39 +99,55 @@ internal static unsafe class IsolationEngine
   private const nuint HandleListAttribute = 0x00020002;
   private const nuint JobListAttribute = 0x0002000D;
   private const uint TimeoutExitCode = 123;
+  private const uint CancelExitCode = 130;
 
   internal static RunResult Run(RunRequest request)
   {
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    // The profile gate runs first: a refused launch must not stage files, add
-    // ACEs or touch the audit directory before it is rejected.
-    using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
-      request.Config.AuditDir, request.LaunchId);
-    string stagedExecutable = StageExecutable(request);
-    string command = BuildCommand(stagedExecutable, request.Arguments);
-    using var job = NewJob();
-    using var stdio = new CheckStdio();
-    GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
-    GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
-    GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
-    GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
-
-    byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
-    request.ProfileSid.GetBinaryForm(sidBytes, 0);
-    uint exitCode;
-    bool timedOut = false;
-    fixed (byte* sidPointer = sidBytes)
+    // The claim is written before anything slow: from this moment a recovery can
+    // only ever see "unconfirmed", never "never-started", while this launcher is
+    // still moving towards CreateProcessW.
+    WriteReceipt(request, "claim", null, null, null);
+    try
     {
-      var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
-      exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio);
-      if (exitCode == TimeoutExitCode) timedOut = true;
+      // The profile gate runs next: a refused launch must not stage files, add
+      // ACEs or touch the audit directory beyond the claim itself.
+      using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
+        request.Config.AuditDir, request.LaunchId);
+      string stagedExecutable = StageExecutable(request);
+      string command = BuildCommand(stagedExecutable, request.Arguments);
+      using var job = NewJob();
+      using var stdio = new CheckStdio();
+      GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
+      GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
+      GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
+      GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
+
+      byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
+      request.ProfileSid.GetBinaryForm(sidBytes, 0);
+      uint exitCode;
+      bool timedOut = false;
+      string disposition;
+      fixed (byte* sidPointer = sidBytes)
+      {
+        var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
+        exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio, out disposition);
+        if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
+      }
+      uint active = DrainJob(job);
+      WriteReceipt(request, "closed", null, checked((int)exitCode), disposition, active);
+      clock.Stop();
+      var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, disposition);
+      WriteAudit(request, result, command);
+      return result;
     }
-    uint active = DrainJob(job);
-    WriteReceipt(request, "closed", null, checked((int)exitCode), timedOut ? "timeout" : "exited", active);
-    clock.Stop();
-    var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, timedOut ? "timeout" : "exited");
-    WriteAudit(request, result, command);
-    return result;
+    catch (Exception)
+    {
+      // A refused or failed launch already wrote a claim; it must not linger as
+      // an unclosed receipt, so record that nothing ran and surface the failure.
+      WriteReceipt(request, "closed", null, 0, "refused", 0);
+      throw;
+    }
   }
 
   private static string BuildCommand(string executable, IReadOnlyList<string> args)
@@ -168,8 +185,9 @@ internal static unsafe class IsolationEngine
   }
 
   private static uint CreateAndWait(RunRequest request, string stagedExecutable, SafeFileHandle job, string command, string environment,
-    SecurityCapabilities* caps, CheckStdio stdio)
+    SecurityCapabilities* caps, CheckStdio stdio, out string disposition)
   {
+    disposition = "exited";
     nuint size = 0;
     if (InitializeProcThreadAttributeList(0, 3, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
       throw new InvalidOperationException("Could not size process attributes");
@@ -195,6 +213,14 @@ internal static unsafe class IsolationEngine
         };
         const uint flags = 0x00000004 | 0x00000400 | 0x00080000 | 0x08000000;
         ProcessInfo info;
+        // The host may have died after the early check: this is the last moment
+        // before a payload can exist, so re-check with the held handle.
+        if (request.HostProcess is { HasExited: true })
+        {
+          disposition = "host-gone";
+          WriteReceipt(request, "closed", null, 0, "host-gone", 0);
+          return 0;
+        }
         WriteReceipt(request, "claim", null, null, null);
         fixed (char* env = environment)
         {
@@ -213,12 +239,27 @@ internal static unsafe class IsolationEngine
           WriteReceipt(request, "armed", info.Pid, null, null);
           Require(ResumeThread(thread) == 1, "ResumeThread");
           resumed = true;
-          uint wait = WaitForSingleObject(process, request.TimeoutMs);
-          if (wait == 258)
+          // Waiting in slices keeps the launcher responsive to a host-requested
+          // cancellation, which writes <auditDir>/<launchId>.cancel.
+          uint waitedMs = 0;
+          uint wait;
+          while ((wait = WaitForSingleObject(process, 500)) == 258)
           {
-            Require(TerminateJobObject(job, TimeoutExitCode), "TerminateJobObject (timeout)");
-            Require(WaitForSingleObject(process, 5000) == 0, "wait for timed-out process");
-            return TimeoutExitCode;
+            waitedMs += 500;
+            if (waitedMs >= request.TimeoutMs)
+            {
+              Require(TerminateJobObject(job, TimeoutExitCode), "TerminateJobObject (timeout)");
+              Require(WaitForSingleObject(process, 5000) == 0, "wait for timed-out process");
+              disposition = "timeout";
+              return TimeoutExitCode;
+            }
+            if (File.Exists(Path.Combine(request.Config.AuditDir, $"{request.LaunchId}.cancel")))
+            {
+              Require(TerminateJobObject(job, CancelExitCode), "TerminateJobObject (cancelled)");
+              Require(WaitForSingleObject(process, 5000) == 0, "wait for cancelled process");
+              disposition = "cancelled";
+              return CancelExitCode;
+            }
           }
           Require(wait == 0, "WaitForSingleObject");
           Require(GetExitCodeProcess(process, out uint code), "GetExitCodeProcess");
@@ -503,13 +544,20 @@ internal static unsafe class IsolationEngine
     private static void LabelLow(DirectoryInfo target)
     {
       string icacls = Path.Combine(Environment.SystemDirectory, "icacls.exe");
+      // The launcher's own stdio pipes may already be dead (the host died);
+      // icacls must inherit fresh pipes, not the broken ones.
       using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(icacls)
       {
         UseShellExecute = false,
         CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
         ArgumentList = { target.FullName, "/setintegritylevel", "(OI)(CI)L", "/T", "/Q" },
       }) ?? throw new InvalidOperationException("Could not start icacls");
-      process.WaitForExit(10_000);
+      // No short cap here: on a large tree the walk can take longer than any
+      // fixed timeout, and an abort here would leave the launch without a claim
+      // receipt, which recovery would misread as "never started".
+      process.WaitForExit();
       if (process.ExitCode != 0) throw new InvalidOperationException("icacls failed to set the low integrity label");
     }
 

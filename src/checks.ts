@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CheckExecutor, CheckRunContext, CheckRunResult } from './agents.js';
 import { commandLineOf, type CheckConfig } from './config.js';
 import { messageOf } from './errors.js';
+import { requestCancelLaunch } from './windows-launcher.js';
 import type { PermissionGate } from './permissions.js';
 import type { ProcessControl, ProcessRegistry } from './processes.js';
 
@@ -94,8 +95,17 @@ export class LocalCheckExecutor implements CheckExecutor {
     child.stdout?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
     child.stderr?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
 
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
     const kill = (): void => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       if (typeof pid === 'number') void this.control.killTree(pid);
+    };
+    // Give the launcher a chance to write its own closed receipt (with the real
+    // disposition) before the tree is killed outright.
+    const requestGracefulStop = (): void => {
+      if (killTimer) return;
+      requestCancelLaunch(child);
+      killTimer = setTimeout(kill, Math.min(this.killGraceMs, 10_000));
     };
 
     const closed = new Promise<{ code: number | null }>((resolve) => {
@@ -112,16 +122,18 @@ export class LocalCheckExecutor implements CheckExecutor {
 
     const abortHandler = (): void => {
       cancelled = true;
-      kill();
+      requestGracefulStop();
     };
     context.signal.addEventListener('abort', abortHandler, { once: true });
 
     const timeoutTimer = setTimeout(() => {
+      if (exitObserved) return;
       timedOut = true;
-      kill();
+      requestGracefulStop();
     }, check.timeoutMs);
 
     // A killed process should close, but never let a stuck child hang the run.
+    closed.then(() => { if (killTimer) { clearTimeout(killTimer); killTimer = null; } });
     const raced = await Promise.race([
       closed,
       delay(check.timeoutMs + this.killGraceMs).then(() => ({ code: null, stuck: true as const })),

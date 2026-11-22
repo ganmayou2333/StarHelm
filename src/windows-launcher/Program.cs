@@ -7,6 +7,21 @@ internal static class Program
 {
   private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
+  /// <summary>
+  /// The host's stdio pipes die with the host. Writing to them must never take
+  /// the launcher down before it can record a receipt, so every console write
+  /// is best-effort.
+  /// </summary>
+  private static void TryWrite(string text, bool error)
+  {
+    try
+    {
+      if (error) Console.Error.WriteLine(text);
+      else Console.WriteLine(text);
+    }
+    catch { /* a broken pipe must not stop receipt or audit bookkeeping */ }
+  }
+
   private static int Main(string[] args)
   {
     Console.OutputEncoding = System.Text.Encoding.UTF8;
@@ -22,7 +37,7 @@ internal static class Program
     }
     catch (Exception error)
     {
-      Console.Error.WriteLine(JsonSerializer.Serialize(new { trusted = false, reasons = new[] { $"launcher-error: {error.Message}" } }, Json));
+      TryWrite(JsonSerializer.Serialize(new { trusted = false, reasons = new[] { $"launcher-error: {error.Message}" } }, Json), error: true);
       return 125;
     }
   }
@@ -36,10 +51,10 @@ internal static class Program
     var profile = ConfigLoader.Profile(config);
     reasons.AddRange(profile.Reasons);
     if (!profile.Ok) return Refuse(reasons);
-    Console.Error.WriteLine($"profile lifecycle: {Describe(profile.Info)}");
+    TryWrite($"profile lifecycle: {Describe(profile.Info)}", error: true);
     var result = new VerifyResult(1, true, config.Purpose, config.Mechanism,
       ConfigLoader.LauncherIdentity(launcherPath), profile.Sid, profile.Info, reasons);
-    Console.WriteLine(JsonSerializer.Serialize(result, Json));
+    TryWrite(JsonSerializer.Serialize(result, Json), error: false);
     return 0;
   }
 
@@ -52,6 +67,15 @@ internal static class Program
     string audit = Path.GetFullPath(Option(args, "--audit"));
     string launchId = OptionalOption(args, "--launch-id") ?? Guid.NewGuid().ToString("N");
     int hostPid = int.TryParse(OptionalOption(args, "--host-pid"), out int parsedHost) ? parsedHost : 0;
+    // Holding the process object keeps the OS handle open, so HasExited stays
+    // accurate even if the PID is reused while the launcher runs.
+    System.Diagnostics.Process? hostProcess = null;
+    bool hostMissing = false;
+    if (hostPid > 0)
+    {
+      try { hostProcess = System.Diagnostics.Process.GetProcessById(hostPid); }
+      catch { hostProcess = null; hostMissing = true; }
+    }
     if (!uint.TryParse(Option(args, "--timeout-ms"), out uint timeoutMs) || timeoutMs == 0)
       return Refuse(["run:invalid-timeout"]);
 
@@ -80,17 +104,17 @@ internal static class Program
     var profile = ConfigLoader.Profile(config);
     reasons.AddRange(profile.Reasons);
     if (!profile.Ok) return Refuse(reasons);
-    Console.Error.WriteLine($"profile lifecycle: {Describe(profile.Info)}");
+    TryWrite($"profile lifecycle: {Describe(profile.Info)}", error: true);
     var request = new RunRequest(config, launcherPath, configPath, launchId, purpose, executable, payloadArgs, cwd,
-      audit, timeoutMs, new SecurityIdentifier(profile.Sid));
+      audit, timeoutMs, new SecurityIdentifier(profile.Sid), hostProcess);
 
     // If the host that asked for this launch is already gone, do not create a
     // payload: record a closed receipt instead so a later recovery can prove
-    // that nothing ran.
-    if (hostPid > 0 && !HostAlive(hostPid))
+    // that nothing ran. IsolationEngine re-checks right before the claim too.
+    if (hostMissing || hostProcess is { HasExited: true })
     {
       IsolationEngine.WriteHostGoneReceipt(request);
-      Console.WriteLine(JsonSerializer.Serialize(new
+      TryWrite(JsonSerializer.Serialize(new
       {
         trusted = true,
         purpose,
@@ -99,12 +123,12 @@ internal static class Program
         activeProcesses = 0,
         disposition = "host-gone",
         audit,
-      }, Json));
+      }, Json), error: false);
       return 0;
     }
 
     var result = IsolationEngine.Run(request);
-    Console.WriteLine(JsonSerializer.Serialize(new
+    TryWrite(JsonSerializer.Serialize(new
     {
       trusted = true,
       purpose,
@@ -112,28 +136,15 @@ internal static class Program
       timedOut = result.TimedOut,
       activeProcesses = result.ActiveProcesses,
       audit,
-    }, Json));
+    }, Json), error: false);
     return result.ExitCode;
   }
 
   private static int Refuse(IEnumerable<string> reasons)
   {
     var list = reasons.Distinct().ToList();
-    Console.Error.WriteLine(JsonSerializer.Serialize(new { trusted = false, reasons = list }, Json));
+    TryWrite(JsonSerializer.Serialize(new { trusted = false, reasons = list }, Json), error: true);
     return 2;
-  }
-
-  private static bool HostAlive(int pid)
-  {
-    try
-    {
-      using var process = System.Diagnostics.Process.GetProcessById(pid);
-      return !process.HasExited;
-    }
-    catch
-    {
-      return false;
-    }
   }
 
   private static string Describe(ProfileInfo? info) => info is null

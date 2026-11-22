@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn as spawnChild } from 'node:child_process';
+import { execFile, execFileSync, spawn as spawnChild, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -244,11 +244,18 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
       // A missing receipt is not "unknown": the launcher writes its claim before
       // CreateProcessW and aborts by itself when the host is gone, so no receipt
       // means this launch never created a payload process.
+      const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
       let receipt: LaunchReceipt | null = null;
-      try { receipt = JSON.parse(readFileSync(path.join(dir, `${host.launchId}.receipt.json`), 'utf8')) as LaunchReceipt; } catch { receipt = null; }
+      let unreadable = false;
+      if (existsSync(receiptPath)) {
+        try { receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as LaunchReceipt; }
+        catch { unreadable = true; }
+      }
       let status: LaunchEvidence['status'] = 'unconfirmed';
       let reason = 'no durable exit receipt';
-      if (!receipt) {
+      if (unreadable) {
+        reason = 'a receipt exists but cannot be read';
+      } else if (!receipt) {
         status = 'never-started';
         reason = 'launcher recorded no claim; no payload process was created';
       } else if (receipt.schemaVersion === 1 && receipt.launchId === host.launchId &&
@@ -273,11 +280,25 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
     for (const launchId of receiptIds) {
       if (hostIds.has(launchId)) continue;
       let receipt: LaunchReceipt | null = null;
-      try { receipt = JSON.parse(readFileSync(path.join(dir, `${launchId}.receipt.json`), 'utf8')) as LaunchReceipt; } catch { receipt = null; }
-      result.push({ host: null, receipt, status: 'unconfirmed', reason: 'receipt has no host record binding it to a launch' });
+      let reason = 'receipt has no host record binding it to a launch';
+      try { receipt = JSON.parse(readFileSync(path.join(dir, `${launchId}.receipt.json`), 'utf8')) as LaunchReceipt; }
+      catch { receipt = null; reason = 'orphan receipt exists but cannot be read'; }
+      result.push({ host: null, receipt, status: 'unconfirmed', reason });
     }
   }
   return result;
+}
+
+/**
+ * Asks a running launch to wind down: the launcher terminates its job and
+ * writes a closed receipt with a cancelled disposition, which later recovery
+ * can treat as a bound exit proof.
+ */
+export function requestCancelLaunch(child: ChildProcess): void {
+  const info = child as unknown as { starhelmAuditPath?: string; starhelmLaunchId?: string };
+  if (typeof info.starhelmAuditPath !== 'string' || typeof info.starhelmLaunchId !== 'string') return;
+  const sentinel = path.join(path.dirname(info.starhelmAuditPath), `${info.starhelmLaunchId}.cancel`);
+  writeFileSync(sentinel, 'cancel\n', { flag: 'wx' });
 }
 
 async function verifyLauncher(launcherPath: string, configPath: string, timeoutMs: number): Promise<VerifyResult> {
