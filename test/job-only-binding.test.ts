@@ -133,7 +133,8 @@ test('the launcher itself refuses a job-only checks config', { skip: !launcher, 
   try {
     stdout = execFileSync(launcher!, ['verify', '--config', configPath], { encoding: 'utf8', windowsHide: true });
   } catch (error) {
-    stdout = String((error as { stdout?: string }).stdout ?? '');
+    // A refused verify exits non-zero and writes the JSON verdict to stderr.
+    stdout = String((error as { stdout?: string }).stdout ?? '') || String((error as { stderr?: string }).stderr ?? '');
   }
   const result = JSON.parse(stdout) as { trusted: boolean; reasons: string[] };
   assert.equal(result.trusted, false);
