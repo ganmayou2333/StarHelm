@@ -1232,6 +1232,9 @@ export class StarHelm {
           logSha256: checkRun ? checkRun.log_sha256 : null,
         };
       });
+      // A truncated patch cannot bind the acceptance to the final change set,
+      // so it is never sent: an unreadable diff is unverified evidence.
+      const diffView = truncate(changeEvidence.patch, 150_000);
       const acceptRequest: HelmAcceptRequest = {
         taskId,
         goal: task.goal,
@@ -1248,13 +1251,20 @@ export class StarHelm {
           files: changeEvidence.files,
           shortStat: changeEvidence.shortStat,
           diffPath: changeEvidence.diffPath,
-          diffText: truncate(changeEvidence.patch, 150_000).text,
-          diffTruncated: truncate(changeEvidence.patch, 150_000).truncated,
+          diffText: diffView.text,
+          diffTruncated: diffView.truncated,
           capturedAt: changeEvidence.capturedAt,
         },
         checks: evidenceViews,
         requiredCheckCount: requiredChecks.length,
       };
+      if (diffView.truncated) {
+        noteFailure(
+          ErrorCode.HelmInvalidAcceptance,
+          `refusing to accept from a truncated diff: ${changeEvidence.patch.length} bytes exceed the 150000-byte acceptance payload`,
+        );
+        assertNoFailure();
+      }
       this.emit(taskId, 'helm.acceptance_started', { diffSha256: post.diffSha });
       let rawAcceptance: unknown;
       try {
@@ -1357,6 +1367,10 @@ export class StarHelm {
     if (code === ErrorCode.HelmInvalidAcceptance || code === ErrorCode.EvidenceDrift) {
       return 'unverified';
     }
+    // A call that produced no structured answer is missing evidence, not a
+    // proven failure: a malformed or absent acceptance output must not turn the
+    // task into failed.
+    if (code === ErrorCode.HelmCallFailed) return 'unverified';
     if (code === ErrorCode.Cancelled) return 'cancelled';
     return 'failed';
   }

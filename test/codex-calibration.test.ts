@@ -45,7 +45,7 @@ test('a stream without an agent message is a typed failure, not a crash', () => 
   assert.throws(
     () => extractStructuredAnswer(stream),
     (error: unknown) => isStarHelmError(error) && error.code === 'HELM_CALL_FAILED' &&
-      /structured answer/u.test(error.message),
+      /JSON object|structured answer/u.test(error.message),
   );
 });
 
@@ -71,3 +71,16 @@ test('pinned flags match the calibrated codex-cli 0.172.0 surface', () => {
 });
 
 const pathResolve = (value: string): string => path.resolve(value);
+
+test('a real event stream whose agent message is not JSON is a typed failure', () => {
+  const stream = [
+    '{"type":"thread.started","thread_id":"t"}',
+    '{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"I could not complete the review."}}',
+    '{"type":"turn.completed"}',
+  ].join('\n');
+  assert.throws(
+    () => extractStructuredAnswer(stream),
+    (error: unknown) => isStarHelmError(error) && error.code === 'HELM_CALL_FAILED' &&
+      /JSON object|structured answer/u.test(error.message),
+  );
+});

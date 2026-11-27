@@ -3,8 +3,10 @@ import path from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import {
+  ErrorCode,
   FakeCheckExecutor,
   FakeHelm,
+  StarHelmError,
   defaultAcceptance,
   writeWorktreeFile,
   type CheckConfig,
@@ -280,4 +282,50 @@ test('Helm may refuse even when every check passed', async (t) => {
     path.isAbsolute(finished.artifactsDir) && workspace.readReportMarkdown(finished).length > 0,
     'report written on rejection',
   );
+});
+
+test('an acceptance call without a structured answer leaves the task unverified', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const helm = new FakeHelm();
+  helm.setAccept(() => {
+    // The real Codex CLI shape when the answer is missing: a JSONL stream with
+    // no parseable structured answer. The adapter raises HELM_CALL_FAILED.
+    throw new StarHelmError(ErrorCode.HelmCallFailed, 'Codex output did not contain a structured answer', {
+      preview: '{"type":"thread.started","thread_id":"t"}\n{"type":"turn.completed"}',
+    });
+  });
+  const { instance } = await setup(t, workspace, { helm });
+
+  const finished = await runApproved(instance, 'real CLI shape without a structured answer');
+
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
+  assert.equal(finished.failure?.code, 'HELM_CALL_FAILED');
+  assert.match(finished.failure?.reason ?? '', /structured answer/u);
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
+  const report = workspace.readReportJson(finished) as any;
+  assert.equal(report.outcome, 'unverified');
+  assert.ok(report.unverifiedReason, 'report states the missing-answer reason');
+});
+
+test('a truncated diff is never sent for acceptance and stays unverified', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const helm = new FakeHelm();
+  const instance = await openInstance(workspace, {
+    helm,
+    executor: executorWriting({ 'src/big.ts': 'x'.repeat(200_000) }),
+    checkExecutor: new FakeCheckExecutor(),
+  });
+  t.after(() => instance.close());
+
+  const finished = await runApproved(instance, 'diff larger than the acceptance payload');
+
+  assert.equal(finished.status, 'unverified');
+  assert.equal(finished.outcome, 'unverified');
+  assert.equal(finished.failure?.code, 'HELM_INVALID_ACCEPTANCE');
+  assert.match(finished.failure?.reason ?? '', /truncated diff/u);
+  assert.equal(helm.acceptCalls.length, 0, 'a truncated patch must not be submitted for approval');
+  assert.ok(finished.worktreeExists, 'scene preserved for inspection');
 });
