@@ -37,11 +37,9 @@ param(
   [string[]] $Executable = @(),
   [ValidateSet('checks', 'codex-readonly', 'codex-write')][string] $Purpose = 'checks',
   [string[]] $Capability = @(),
-  [string[]] $EnvAllowlist = @()
-
+  [string[]] $EnvAllowlist = @(),
+  [ValidateSet('appcontainer', 'job-only')][string] $TokenMode = 'appcontainer'
 )
-
-
 
 $ErrorActionPreference = 'Stop'
 
@@ -69,13 +67,9 @@ if ($AllowedRoot.Count -eq 0 -or $Executable.Count -eq 0) {
 
 }
 
-
-
 $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 $icacls = Join-Path $env:WINDIR 'System32\icacls.exe'
-
-
 
 # An earlier build kept its grant records beside the audit directory. Any record
 
@@ -107,8 +101,6 @@ if (Test-Path -LiteralPath $legacyDir -PathType Container) {
 
 }
 
-
-
 function Secure-Directory([string] $Directory) {
 
   if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { New-Item -ItemType Directory -Path $Directory -Force | Out-Null }
@@ -129,8 +121,6 @@ function Secure-File([string] $File) {
 
 }
 
-
-
 $publish = Join-Path ([IO.Path]::GetTempPath()) ('starhelm-launcher-publish-' + [guid]::NewGuid().ToString('N'))
 
 try {
@@ -150,8 +140,6 @@ try {
   $bytes = [IO.File]::ReadAllBytes($exe) + [IO.File]::ReadAllBytes($dll)
 
   $hash = [Convert]::ToHexString($sha.ComputeHash($bytes)).ToLowerInvariant()
-
-
 
   $install = Join-Path $InstallRoot $Version
 
@@ -181,8 +169,6 @@ try {
 
   Secure-File $manifestPath
 
-
-
   $executables = foreach ($item in $Executable) {
 
     $resolved = (Resolve-Path -LiteralPath $item -ErrorAction Stop).Path
@@ -191,13 +177,14 @@ try {
 
   }
 
+  $mechanism = if ($TokenMode -eq 'job-only') { 'windows-job-object-delegated-sandbox' } else { 'windows-appcontainer-token' }
   $config = [ordered]@{
 
     schemaVersion   = 1
 
     purpose         = $Purpose
 
-    mechanism       = 'windows-appcontainer-token'
+    mechanism       = $mechanism
 
     launcherSha256  = $hash
 
@@ -214,6 +201,7 @@ try {
     measuredAt      = (Get-Date).ToUniversalTime().ToString('o')
     capabilities    = @($Capability)
     envAllowlist    = @($EnvAllowlist)
+    tokenMode       = $TokenMode
 
   }
 
@@ -230,8 +218,6 @@ try {
   $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
 
   Secure-File $ConfigPath
-
-
 
   $verifyJson = (& $installedExe verify --config $ConfigPath) -join "`n"
 

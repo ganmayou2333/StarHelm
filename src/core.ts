@@ -1959,6 +1959,32 @@ export class StarHelm {
     };
   }
 
+  /**
+   * Reports where the write boundary comes from. A delegated-sandbox launch
+   * path confines the process tree and the working copy, but the payload
+   * carries the sandbox — the report must say exactly that.
+   */
+  private describeBoundary(): ReportModel['boundary'] {
+    const status = this.gate.status();
+    const delegated = Object.values(status.byPurpose).some(
+      (purpose) => purpose.mechanism === 'windows-job-object-delegated-sandbox',
+    );
+    if (!delegated) {
+      return {
+        source: 'starhelm-isolation',
+        mechanism: status.byPurpose.checks.mechanism ?? null,
+        writeEnforcedBy: 'StarHelm 的隔离闸门（AppContainer 受限令牌）',
+        note: '写入范围由 StarHelm 自己施加的隔离机制限定。',
+      };
+    }
+    return {
+      source: 'agent-sandbox',
+      mechanism: 'windows-job-object-delegated-sandbox',
+      writeEnforcedBy: '载荷自身的沙箱（Codex CLI --sandbox read-only）',
+      note: 'StarHelm 只收敛进程树（Job）并提供一次性工作副本，不对载荷施加文件系统写限制。',
+    };
+  }
+
   private async writeReportSafely(taskId: string): Promise<void> {
     try {
       await this.writeReport(taskId);
@@ -2158,6 +2184,7 @@ export class StarHelm {
         note: '成功、失败与中断都保留现场；StarHelm 不会自动清理，也不自动 commit、push 或 merge。',
       },
       permissions: snapshot.permissions,
+      boundary: this.describeBoundary(),
       ...(unverifiedReason === undefined ? {} : { unverifiedReason }),
     };
   }

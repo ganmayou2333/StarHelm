@@ -1,4 +1,4 @@
-import { createWriteStream, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, createWriteStream, mkdtempSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -68,7 +68,10 @@ export function buildCodexArgs(
   options: { workdir: string; prompt: string; model?: string; extraArgs?: string[] },
 ): string[] {
   assertSafeExtraArgs(options.extraArgs);
-  const args: string[] = ['exec', '--sandbox', mode, '--cd', path.resolve(options.workdir), '--json'];
+  // The snapshot is a plain copy of the working tree, not a repository, so the
+  // git-repository check is skipped explicitly (pinned flag, audited against
+  // codex-cli 0.172.0).
+  const args: string[] = ['exec', '--sandbox', mode, '--cd', path.resolve(options.workdir), '--json', '--skip-git-repo-check'];
   if (mode === 'workspace-write') {
     args.push('-c', 'sandbox_workspace_write.network_access=false');
   }
@@ -282,6 +285,8 @@ function acceptPrompt(request: HelmAcceptRequest): string {
     '"criteria":[{"id":string,"satisfied":boolean,"note"?:string}],"notes"?:string}',
     `reviewedDiffSha256 MUST be exactly "${request.changes.diffSha256}".`,
     'Assess every criterion exactly once. Only approve when all criteria are satisfied and all required checks passed.',
+    'If you approve, "reasons" MUST contain at least one non-empty explanation; if you do not approve, list the concrete missing evidence.',
+    'Never emit an empty "reasons" array.',
     '',
     JSON.stringify(request, null, 2),
   ].join('\n');
@@ -317,8 +322,16 @@ export class CodexCliHelm implements HelmAgent {
     const workdir = path.join(scratch, 'repo');
     const execFileAsync = promisify(execFile);
     try {
-      await execFileAsync('git', ['clone', '--no-hardlinks', '--quiet', repoPath, workdir], {
-        windowsHide: true, timeout: 120_000,
+      // Copy the working tree, not the repository: the snapshot is a plain
+      // disposable copy of the files, without the object store, so the payload
+      // can never reach the source history and the copy stays small.
+      await execFileAsync('git', ['-C', repoPath, 'rev-parse', '--is-inside-work-tree'], {
+        windowsHide: true, timeout: 30_000,
+      }).catch(() => undefined);
+      cpSync(repoPath, workdir, {
+        recursive: true,
+        force: true,
+        filter: (source) => path.basename(source) !== '.git',
       });
     } catch (error) {
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

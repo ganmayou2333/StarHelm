@@ -25,6 +25,12 @@ npm test          # 编译 + 运行全部测试（真实临时 Git 仓库 + 真�
 
 测试使用临时仓库与临时 StarHelm 数据目录，不会触碰任何主仓库。
 
+## 项目文档
+
+- [行动准则](docs/principles.md)：执行授权、隔离、证据与恢复的底线。
+- [贡献与验收](CONTRIBUTING.md)：工作区集成、测试和 Issue / PR 更新流程。
+- [仓库指引](AGENTS.md)：在本仓库工作的代理入口。
+
 ## CLI（仅模拟）
 
 ```powershell

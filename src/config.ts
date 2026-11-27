@@ -46,7 +46,7 @@ export interface RawIsolationAttestation {
  * never authorize this section.
  */
 export interface ChecksLaunchPathConfig {
-  mechanism: 'windows-appcontainer-token';
+  mechanism: 'windows-appcontainer-token' | 'windows-job-object-delegated-sandbox';
   /** Absolute path to the installed StarHelmLauncher.exe. */
   launcherPath: string;
   /** Absolute path to the repo-external launcher config JSON. */
@@ -238,15 +238,32 @@ function optionalInt(value: unknown, field: string, min: number): number | undef
   return value as number;
 }
 
-function parseChecksLaunchPath(raw: unknown, repoPath: string): ChecksLaunchPathConfig | undefined {
+/**
+ * The checks purpose is confined by the AppContainer mechanism. The codex
+ * purposes may additionally use the delegated-sandbox mechanism, where
+ * StarHelm confines the process tree and the working copy but the write
+ * boundary is carried by the payload's own sandbox.
+ */
+const CHECKS_LAUNCH_MECHANISMS = ['windows-appcontainer-token'] as const;
+const CODEX_LAUNCH_MECHANISMS = [
+  'windows-appcontainer-token',
+  'windows-job-object-delegated-sandbox',
+] as const;
+
+function parseChecksLaunchPath(
+  raw: unknown,
+  repoPath: string,
+  field = 'checksLaunchPath',
+  allowed: readonly string[] = CHECKS_LAUNCH_MECHANISMS,
+): ChecksLaunchPathConfig | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    configError('config field "checksLaunchPath" must be an object');
+    configError(`config field "${field}" must be an object`);
   }
   const input = raw as Record<string, unknown>;
-  const mechanism = requireString(input.mechanism, 'checksLaunchPath.mechanism', 100);
-  if (mechanism !== 'windows-appcontainer-token') {
-    configError('checksLaunchPath.mechanism must be "windows-appcontainer-token"', { mechanism });
+  const mechanism = requireString(input.mechanism, `${field}.mechanism`, 100);
+  if (!allowed.includes(mechanism)) {
+    configError(`${field}.mechanism must be one of ${allowed.join(', ')}`, { mechanism });
   }
   const launcherPath = resolveFile(input.launcherPath, 'checksLaunchPath.launcherPath');
   const configPath = resolveFile(input.configPath, 'checksLaunchPath.configPath');
@@ -269,7 +286,7 @@ function parseChecksLaunchPath(raw: unknown, repoPath: string): ChecksLaunchPath
   const timeoutMs = optionalInt(input.timeoutMs, 'checksLaunchPath.timeoutMs', 1000);
   const verifyTimeoutMs = optionalInt(input.verifyTimeoutMs, 'checksLaunchPath.verifyTimeoutMs', 1000);
   return {
-    mechanism: 'windows-appcontainer-token',
+    mechanism: mechanism as ChecksLaunchPathConfig['mechanism'],
     launcherPath,
     configPath,
     ...(manifestPath === undefined ? {} : { manifestPath }),
@@ -328,7 +345,9 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
   const limits = parseLimits(input.limits);
   const isolation = parseIsolation(input.isolation);
   const checksLaunchPath = parseChecksLaunchPath(input.checksLaunchPath, repoPath);
-  const codexReadonlyLaunchPath = parseChecksLaunchPath(input.codexReadonlyLaunchPath, repoPath);
+  const codexReadonlyLaunchPath = parseChecksLaunchPath(
+    input.codexReadonlyLaunchPath, repoPath, 'codexReadonlyLaunchPath', CODEX_LAUNCH_MECHANISMS,
+  );
 
   return {
     repoPath,

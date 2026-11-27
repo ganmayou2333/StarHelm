@@ -21,6 +21,13 @@ export const ALLOWED_ISOLATION_MECHANISMS = [
   'windows-job-object-restricted-token',
   'windows-appcontainer-token',
   'windows-sandbox-api',
+  /**
+   * Job-only: the launch path confines the process tree and the working copy,
+   * but the payload carries its own sandbox. StarHelm imposes no filesystem
+   * restriction here, so anything that reports on this mechanism must say that
+   * the write boundary is delegated, not enforced by StarHelm.
+   */
+  'windows-job-object-delegated-sandbox',
 ] as const;
 
 export type IsolationMechanism = (typeof ALLOWED_ISOLATION_MECHANISMS)[number];

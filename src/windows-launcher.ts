@@ -15,11 +15,21 @@ import {
 
 const execFileAsync = promisify(execFile);
 export const WINDOWS_LAUNCHER_MECHANISM = 'windows-appcontainer-token' as const;
+/**
+ * Job-only mode: StarHelm confines the process tree (Job) and hands the
+ * working copy over as a disposable snapshot, but imposes no filesystem
+ * restriction on the payload — the payload carries its own sandbox. The name
+ * says so, because a report must never imply a boundary StarHelm does not
+ * enforce.
+ */
+export const WINDOWS_DELEGATED_SANDBOX_MECHANISM = 'windows-job-object-delegated-sandbox' as const;
+export const WINDOWS_LAUNCHER_MECHANISMS = [WINDOWS_LAUNCHER_MECHANISM, WINDOWS_DELEGATED_SANDBOX_MECHANISM] as const;
+export type WindowsLauncherMechanism = (typeof WINDOWS_LAUNCHER_MECHANISMS)[number];
 
 interface LauncherConfig {
   schemaVersion: number;
   purpose: SpawnPurpose;
-  mechanism: string;
+  mechanism: WindowsLauncherMechanism;
   launcherSha256: string;
   profileName: string;
   executables: Array<{ path: string; sha256: string }>;
@@ -27,6 +37,8 @@ interface LauncherConfig {
   auditDir: string;
   evidencePath: string;
   measuredAt: string;
+  /** "appcontainer" (default) confines the payload; "job-only" delegates the sandbox. */
+  tokenMode?: 'appcontainer' | 'job-only';
   /** Names the launcher may hand to the payload (Codex purposes need CODEX_HOME). */
   envAllowlist?: string[];
   /** AppContainer capabilities this purpose requests (only the Codex purposes). */
@@ -77,7 +89,17 @@ function readConfig(configPath: string): LauncherConfig {
   const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Partial<LauncherConfig>;
   if (raw.schemaVersion !== 1) throw new Error('unsupported launcher config schemaVersion');
   if (!SPAWN_PURPOSES.some((purpose) => purpose === raw.purpose)) throw new Error('invalid launcher config purpose');
-  if (raw.mechanism !== WINDOWS_LAUNCHER_MECHANISM) throw new Error('invalid launcher config mechanism');
+  if (!WINDOWS_LAUNCHER_MECHANISMS.some((mechanism) => mechanism === raw.mechanism)) {
+    throw new Error('invalid launcher config mechanism');
+  }
+  const tokenMode = raw.tokenMode ?? 'appcontainer';
+  if (tokenMode !== 'appcontainer' && tokenMode !== 'job-only') throw new Error('invalid launcher config tokenMode');
+  if (tokenMode === 'job-only' && raw.mechanism !== WINDOWS_DELEGATED_SANDBOX_MECHANISM) {
+    throw new Error('job-only token mode requires the delegated sandbox mechanism');
+  }
+  if (tokenMode === 'appcontainer' && raw.mechanism !== WINDOWS_LAUNCHER_MECHANISM) {
+    throw new Error('appcontainer token mode requires the appcontainer mechanism');
+  }
   if (typeof raw.launcherSha256 !== 'string' || !/^[a-f0-9]{64}$/iu.test(raw.launcherSha256)) {
     throw new Error('invalid launcherSha256');
   }
@@ -427,7 +449,7 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
   if (!verification.trusted || verification.reasons.length > 0) {
     fail(ErrorCode.PermissionUnverified, `Windows launcher is not trusted: ${verification.reasons.join('; ')}`);
   }
-  if (verification.purpose !== options.purpose || verification.mechanism !== WINDOWS_LAUNCHER_MECHANISM) {
+  if (verification.purpose !== options.purpose || verification.mechanism !== config.mechanism) {
     fail(ErrorCode.PermissionUnverified, 'Windows launcher verified a different purpose or mechanism');
   }
   if (verification.launcherSha256.toLowerCase() !== actualHash || !verification.profileSid.trim()) {
@@ -538,9 +560,9 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
   };
 
   return createIsolationEnforcement({
-    id: `windows-appcontainer-${options.purpose}-${createHash('sha256').update(`${launcherPath}\0${configPath}`).digest('hex').slice(0, 12)}`,
+    id: `${config.mechanism}-${options.purpose}-${createHash('sha256').update(`${launcherPath}\0${configPath}`).digest('hex').slice(0, 12)}`,
     purpose: options.purpose,
-    mechanism: WINDOWS_LAUNCHER_MECHANISM,
+    mechanism: config.mechanism,
     measuredAt: config.measuredAt,
     evidencePath: config.evidencePath,
     auditDir: config.auditDir,

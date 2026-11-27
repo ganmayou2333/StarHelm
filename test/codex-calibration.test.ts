@@ -58,10 +58,10 @@ test('non-JSON noise alone is a typed failure', () => {
 
 test('pinned flags match the calibrated codex-cli 0.172.0 surface', () => {
   const readOnly = buildCodexArgs('read-only', { workdir: 'C:\\repo', prompt: 'p' });
-  assert.deepEqual(readOnly, ['exec', '--sandbox', 'read-only', '--cd', pathResolve('C:\\repo'), '--json', 'p']);
+  assert.deepEqual(readOnly, ['exec', '--sandbox', 'read-only', '--cd', pathResolve('C:\\repo'), '--json', '--skip-git-repo-check', 'p']);
   const write = buildCodexArgs('workspace-write', { workdir: 'C:\\w', prompt: 'p' });
   assert.deepEqual(write, [
-    'exec', '--sandbox', 'workspace-write', '--cd', pathResolve('C:\\w'), '--json',
+    'exec', '--sandbox', 'workspace-write', '--cd', pathResolve('C:\\w'), '--json', '--skip-git-repo-check',
     '-c', 'sandbox_workspace_write.network_access=false', 'p',
   ]);
   assert.throws(

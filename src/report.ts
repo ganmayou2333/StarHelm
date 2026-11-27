@@ -103,6 +103,17 @@ export interface ReportModel {
   outcomeReasons: string[];
   preserved: { worktreeExists: boolean; note: string };
   permissions: IsolationStatus;
+  /**
+   * Who actually enforces the write boundary for this task. StarHelm's own OS
+   * restriction is one source; a payload that carries its own sandbox is
+   * another, and a report must never blur the two.
+   */
+  boundary: {
+    source: 'starhelm-isolation' | 'agent-sandbox';
+    mechanism: string | null;
+    writeEnforcedBy: string;
+    note: string;
+  };
   unverifiedReason?: string;
 }
 
@@ -128,6 +139,10 @@ export function renderReportMarkdown(model: ReportModel): string {
   lines.push(`# StarHelm 任务报告 · ${model.taskId}`);
   lines.push('');
   lines.push(`- 状态：**${model.status}**（outcome: ${model.outcome}）`);
+  lines.push(
+    `- 边界归属：${model.boundary.source === 'starhelm-isolation' ? 'StarHelm 隔离' : '载荷自带沙箱（委派）'}；写入由 ${model.boundary.writeEnforcedBy} 保证`,
+  );
+  lines.push(`  - ${model.boundary.note}`);
   lines.push(`- 目标：${model.goal}`);
   lines.push(`- 仓库：${model.repo.path}`);
   lines.push(`- 基线提交：${model.repo.baseSha}`);

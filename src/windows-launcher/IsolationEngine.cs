@@ -110,18 +110,27 @@ internal static unsafe class IsolationEngine
     WriteReceipt(request, "claim", null, null, null);
     try
     {
-      // The profile gate runs next: a refused launch must not stage files, add
-      // ACEs or touch the audit directory beyond the claim itself.
-      using var grant = new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid,
-        request.Config.AuditDir, request.LaunchId);
-      string stagedExecutable = StageExecutable(request);
+      // "job-only" confines the process tree and nothing else: the payload
+      // keeps the caller's own token and carries its own sandbox. StarHelm
+      // must not pretend to restrict it — the mechanism name says so, and the
+      // report states where the write boundary comes from.
+      bool jobOnly = string.Equals(request.Config.TokenMode ?? "appcontainer", "job-only", StringComparison.Ordinal);
+      WorkDirectoryGrant? grant = jobOnly
+        ? null
+        : new WorkDirectoryGrant(request.WorkingDirectory, request.ProfileSid, request.Config.AuditDir, request.LaunchId);
+      try
+      {
+      string stagedExecutable = StageExecutable(request, jobOnly);
       string command = BuildCommand(stagedExecutable, request.Arguments);
       using var job = NewJob();
       using var stdio = new CheckStdio();
-      GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
-      GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
-      GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
-      GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
+      if (!jobOnly)
+      {
+        GrantTraverseOn(Path.GetDirectoryName(request.Config.AuditDir), request.ProfileSid);
+        GrantTraverseOn(request.Config.AuditDir, request.ProfileSid);
+        GrantTraverseOn(Path.Combine(request.Config.AuditDir, "runtime"), request.ProfileSid);
+        GrantTraverseOn(Path.GetDirectoryName(request.WorkingDirectory), request.ProfileSid);
+      }
 
       byte[] sidBytes = new byte[request.ProfileSid.BinaryLength];
       request.ProfileSid.GetBinaryForm(sidBytes, 0);
@@ -131,15 +140,22 @@ internal static unsafe class IsolationEngine
       // Optional AppContainer capabilities (Codex purposes only): the model
       // client must reach the model service. The capabilities are derived from
       // their names by Windows and must stay alive until the process is created.
-      CapabilitySet capabilities = CapabilitySet.Derive(request.Config.Capabilities);
+      CapabilitySet capabilities = CapabilitySet.Derive(jobOnly ? null : request.Config.Capabilities);
       try
       {
-        fixed (byte* sidPointer = sidBytes)
+        if (jobOnly)
         {
-          SecurityCapabilities caps = capabilities.Apply(new SecurityCapabilities { AppContainerSid = (nint)sidPointer });
-          exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(request.Config), &caps, stdio, out disposition, capabilities.CapabilitySids);
-          if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
+          exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(request.Config), null, stdio, out disposition, Array.Empty<string>(), restrictToken: false);
         }
+        else
+        {
+          fixed (byte* sidPointer = sidBytes)
+          {
+            SecurityCapabilities caps = capabilities.Apply(new SecurityCapabilities { AppContainerSid = (nint)sidPointer });
+            exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(request.Config), &caps, stdio, out disposition, capabilities.CapabilitySids, restrictToken: true);
+          }
+        }
+        if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
       }
       finally
       {
@@ -151,6 +167,8 @@ internal static unsafe class IsolationEngine
       var result = new RunResult(checked((int)exitCode), timedOut, active, clock.ElapsedMilliseconds, disposition);
       WriteAudit(request, result, command);
       return result;
+      }
+      finally { grant?.Dispose(); }
     }
     catch (Exception)
     {
@@ -298,19 +316,22 @@ internal static unsafe class IsolationEngine
   }
 
   private static uint CreateAndWait(RunRequest request, string stagedExecutable, SafeFileHandle job, string command, string environment,
-    SecurityCapabilities* caps, CheckStdio stdio, out string disposition, IReadOnlyList<string> expectedCapabilitySids)
+    SecurityCapabilities* caps, CheckStdio stdio, out string disposition, IReadOnlyList<string> expectedCapabilitySids,
+    bool restrictToken)
   {
     disposition = "exited";
+    int attributeCount = restrictToken ? 3 : 2;
     nuint size = 0;
-    if (InitializeProcThreadAttributeList(0, 3, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
+    if (InitializeProcThreadAttributeList(0, attributeCount, 0, ref size) || Marshal.GetLastWin32Error() != 122 || size == 0)
       throw new InvalidOperationException("Could not size process attributes");
     nint list = Marshal.AllocHGlobal(checked((nint)size));
     try
     {
-      Require(InitializeProcThreadAttributeList(list, 3, 0, ref size), "InitializeProcThreadAttributeList");
+      Require(InitializeProcThreadAttributeList(list, attributeCount, 0, ref size), "InitializeProcThreadAttributeList");
       try
       {
-        Require(UpdateProcThreadAttribute(list, 0, SecurityCapabilitiesAttribute, (nint)caps, (nuint)sizeof(SecurityCapabilities), 0, 0), "SECURITY_CAPABILITIES");
+        if (restrictToken)
+          Require(UpdateProcThreadAttribute(list, 0, SecurityCapabilitiesAttribute, (nint)caps, (nuint)sizeof(SecurityCapabilities), 0, 0), "SECURITY_CAPABILITIES");
         nint jobValue = job.DangerousGetHandle();
         Require(UpdateProcThreadAttribute(list, 0, JobListAttribute, (nint)(&jobValue), (nuint)sizeof(nint), 0, 0), "JOB_LIST");
         nint* handles = stackalloc nint[3] { stdio.InputHandle, stdio.OutputHandle, stdio.ErrorHandle };
@@ -348,7 +369,7 @@ internal static unsafe class IsolationEngine
         bool resumed = false;
         try
         {
-          VerifyBeforeResume(process, job, request.ProfileSid, expectedCapabilitySids);
+          VerifyBeforeResume(process, job, request.ProfileSid, expectedCapabilitySids, restrictToken);
           WriteReceipt(request, "armed", info.Pid, null, null);
           Require(ResumeThread(thread) == 1, "ResumeThread");
           resumed = true;
@@ -404,7 +425,7 @@ internal static unsafe class IsolationEngine
   /// checks purpose configures none, so its payload stays capability-free.
   /// </summary>
   private static void VerifyBeforeResume(SafeFileHandle process, SafeFileHandle job, SecurityIdentifier expected,
-    IReadOnlyList<string> expectedCapabilitySids)
+    IReadOnlyList<string> expectedCapabilitySids, bool restrictToken)
   {
     Require(IsProcessInJob(process, job, out bool assigned), "IsProcessInJob");
     if (!assigned) throw new InvalidOperationException("payload is not in the Job");
@@ -412,6 +433,26 @@ internal static unsafe class IsolationEngine
     using (token)
     {
       Require(GetTokenInformation(token, 29, out uint isAppContainer, 4, out _), "TokenIsAppContainer");
+      if (!restrictToken)
+      {
+        // Job-only mode: the payload must NOT be confined by an AppContainer and
+        // must not have gained rights it did not have — it runs as the caller.
+        if (isAppContainer != 0)
+          throw new InvalidOperationException("job-only payload unexpectedly ran inside an AppContainer");
+        SecurityIdentifier caller = WindowsIdentity.GetCurrent().User!;
+        GetTokenInformation(token, 1, IntPtr.Zero, 0, out uint userSize);
+        if (userSize == 0) throw new InvalidOperationException("could not size TokenUser");
+        nint userBuffer = Marshal.AllocHGlobal(checked((int)userSize));
+        try
+        {
+          Require(GetTokenInformation(token, 1, userBuffer, userSize, out _), "TokenUser");
+          IntPtr userSid = Marshal.ReadIntPtr(userBuffer);
+          if (!new SecurityIdentifier(userSid).Equals(caller))
+            throw new InvalidOperationException("job-only payload does not run as the launching user");
+        }
+        finally { Marshal.FreeHGlobal(userBuffer); }
+        return;
+      }
       if (isAppContainer != 1)
         throw new InvalidOperationException("payload token is not an AppContainer token");
       // The AppContainer SID itself (a single PSID).
@@ -446,7 +487,7 @@ internal static unsafe class IsolationEngine
     finally { Marshal.FreeHGlobal(buffer); }
   }
 
-  private static string StageExecutable(RunRequest request)
+  private static string StageExecutable(RunRequest request, bool jobOnly = false)
   {
     string source = Path.GetFullPath(request.Executable);
     string hash = ConfigLoader.Sha256(source);
@@ -456,10 +497,13 @@ internal static unsafe class IsolationEngine
       File.Copy(file, Path.Combine(directory, Path.GetFileName(file)), overwrite: true);
     string target = Path.Combine(directory, Path.GetFileName(source));
     if (!File.Exists(target) || ConfigLoader.Sha256(target) != hash) throw new InvalidOperationException("staged executable hash mismatch");
-    var acl = new DirectoryInfo(directory).GetAccessControl();
-    acl.AddAccessRule(new FileSystemAccessRule(request.ProfileSid, FileSystemRights.ReadAndExecute,
-      InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-    new DirectoryInfo(directory).SetAccessControl(acl);
+    if (!jobOnly)
+    {
+      var acl = new DirectoryInfo(directory).GetAccessControl();
+      acl.AddAccessRule(new FileSystemAccessRule(request.ProfileSid, FileSystemRights.ReadAndExecute,
+        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+      new DirectoryInfo(directory).SetAccessControl(acl);
+    }
     return target;
   }
 

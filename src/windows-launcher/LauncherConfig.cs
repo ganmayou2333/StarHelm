@@ -32,7 +32,16 @@ internal sealed record LauncherConfig(
   /// model client must reach the model service, while the commands it starts
   /// stay inside the agent's own sandbox.
   /// </summary>
-  [property: JsonPropertyName("capabilities")] List<string>? Capabilities);
+  [property: JsonPropertyName("capabilities")] List<string>? Capabilities,
+  /// <summary>
+  /// How the payload token is shaped.
+  /// "appcontainer" (default) confines the payload in an AppContainer;
+  /// "job-only" runs the payload with the caller's own token and confines only
+  /// the process tree in the Job. In "job-only" mode StarHelm imposes no
+  /// filesystem restriction on the payload — the payload must carry its own
+  /// sandbox, and the mechanism name says so.
+  /// </summary>
+  [property: JsonPropertyName("tokenMode")] string? TokenMode);
 
 internal sealed record VerifyResult(
   [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
@@ -48,6 +57,8 @@ internal static class ConfigLoader
 {
   private static readonly string[] Purposes = ["checks", "codex-readonly", "codex-write"];
   private const string Mechanism = "windows-appcontainer-token";
+  /// <summary>Job-only mode: process containment, sandbox delegated to the payload.</summary>
+  internal const string DelegatedMechanism = "windows-job-object-delegated-sandbox";
 
   internal static (LauncherConfig? Config, List<string> Reasons) Load(string configPath, string launcherPath)
   {
@@ -73,7 +84,6 @@ internal static class ConfigLoader
 
     if (config.SchemaVersion != 1) reasons.Add("config:schemaVersion");
     if (!Purposes.Contains(config.Purpose)) reasons.Add("config:purpose");
-    if (config.Mechanism != Mechanism) reasons.Add("config:mechanism");
     if (!IsSha256(config.LauncherSha256)) reasons.Add("config:launcherSha256");
     if (string.IsNullOrWhiteSpace(config.ProfileName) || config.ProfileName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0)
       reasons.Add("config:profileName");
@@ -89,6 +99,14 @@ internal static class ConfigLoader
     if (config.EnvAllowlist is not null)
       foreach (var name in config.EnvAllowlist)
         if (!IsAllowedEnvName(name)) reasons.Add($"config:env-allowlist-entry:{name}");
+    string tokenMode = config.TokenMode ?? "appcontainer";
+    if (tokenMode != "appcontainer" && tokenMode != "job-only") reasons.Add("config:tokenMode");
+    if (tokenMode == "job-only")
+    {
+      if (config.Capabilities is { Count: > 0 }) reasons.Add("config:capabilities-for-job-only");
+      if (config.Mechanism != DelegatedMechanism) reasons.Add("config:mechanism-for-token-mode");
+    }
+    else if (config.Mechanism != Mechanism) reasons.Add("config:mechanism");
     if (config.Capabilities is not null)
     {
       foreach (var name in config.Capabilities)
@@ -121,7 +139,7 @@ internal static class ConfigLoader
       else
       {
         string text = File.ReadAllText(config.EvidencePath);
-        if (text.Trim().Length < 50 || !text.Contains(Mechanism, StringComparison.Ordinal)) reasons.Add("evidence:substantive");
+        if (text.Trim().Length < 50 || !text.Contains(config.Mechanism, StringComparison.Ordinal)) reasons.Add("evidence:substantive");
       }
     }
     if (config.AllowedRoots is not null)
