@@ -65,6 +65,8 @@ export interface StarHelmConfig {
   limits: LimitsConfig;
   isolation?: RawIsolationAttestation;
   checksLaunchPath?: ChecksLaunchPathConfig;
+  /** codex-readonly 用途的独立启动路径（Issue #5）：与 checks 用途互相独立。 */
+  codexReadonlyLaunchPath?: ChecksLaunchPathConfig;
   configPath?: string;
 }
 
@@ -326,6 +328,7 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
   const limits = parseLimits(input.limits);
   const isolation = parseIsolation(input.isolation);
   const checksLaunchPath = parseChecksLaunchPath(input.checksLaunchPath, repoPath);
+  const codexReadonlyLaunchPath = parseChecksLaunchPath(input.codexReadonlyLaunchPath, repoPath);
 
   return {
     repoPath,
@@ -335,6 +338,7 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
     limits,
     ...(isolation === undefined ? {} : { isolation }),
     ...(checksLaunchPath === undefined ? {} : { checksLaunchPath }),
+    ...(codexReadonlyLaunchPath === undefined ? {} : { codexReadonlyLaunchPath }),
     ...(options.configPath ? { configPath: path.resolve(options.configPath) } : {}),
   };
 }

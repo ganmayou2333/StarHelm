@@ -72,18 +72,33 @@ export interface IsolationStatus extends PurposeIsolationStatus {
 
 export class PermissionGate {
   private readonly attestation: RawIsolationAttestation | undefined;
-  private readonly enforcement: IsolationEnforcement | null;
+  /** Purpose-bound enforcements; each purpose can only ever use its own. */
+  private readonly enforcements: ReadonlyMap<SpawnPurpose, IsolationEnforcement>;
   private readonly now: () => Date;
 
   constructor(
     attestation?: RawIsolationAttestation,
-    options: { now?: () => Date; enforcement?: IsolationEnforcement | null } = {},
+    options: {
+      now?: () => Date;
+      enforcement?: IsolationEnforcement | null;
+      /** Purpose-keyed enforcements; duplicates for one purpose are rejected. */
+      enforcements?: readonly IsolationEnforcement[];
+    } = {},
   ) {
     this.attestation = attestation;
     this.now = options.now ?? (() => new Date());
-    this.enforcement = options.enforcement && isIsolationEnforcement(options.enforcement)
-      ? options.enforcement
-      : null;
+    const map = new Map<SpawnPurpose, IsolationEnforcement>();
+    if (options.enforcement && isIsolationEnforcement(options.enforcement)) {
+      map.set(options.enforcement.purpose, options.enforcement);
+    }
+    for (const item of options.enforcements ?? []) {
+      if (!isIsolationEnforcement(item)) continue;
+      if (map.has(item.purpose)) {
+        fail(ErrorCode.ConfigInvalid, `multiple enforcements bound for purpose ${item.purpose}`, { purpose: item.purpose });
+      }
+      map.set(item.purpose, item);
+    }
+    this.enforcements = map;
   }
 
   /**
@@ -120,7 +135,7 @@ export class PermissionGate {
 
   private inspectPurpose(purpose: SpawnPurpose, record: AttestationInspection): PurposeIsolationStatus {
     const launch = describeLaunchPath(purpose);
-    const enforcement = this.enforcement?.purpose === purpose ? this.enforcement : null;
+    const enforcement = this.enforcements.get(purpose) ?? null;
     const issues = [...record.issues];
     if (record.present && enforcement) {
       if (!record.enforcementId) issues.push('enforcementId:missing');
@@ -224,7 +239,8 @@ export class PermissionGate {
    */
   requireEnforcement(purpose: SpawnPurpose): IsolationEnforcement {
     const status = this.inspectPurpose(purpose, this.inspectAttestation());
-    if (status.verified && this.enforcement?.purpose === purpose) return this.enforcement;
+    const bound = this.enforcements.get(purpose);
+    if (status.verified && bound) return bound;
     fail(
       ErrorCode.PermissionUnverified,
       `refusing to start ${PURPOSE_LABEL[purpose]}: ${status.reason}`,

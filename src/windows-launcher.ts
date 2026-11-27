@@ -27,6 +27,10 @@ interface LauncherConfig {
   auditDir: string;
   evidencePath: string;
   measuredAt: string;
+  /** Names the launcher may hand to the payload (Codex purposes need CODEX_HOME). */
+  envAllowlist?: string[];
+  /** AppContainer capabilities this purpose requests (only the Codex purposes). */
+  capabilities?: string[];
 }
 
 interface VerifyResult {
@@ -488,6 +492,14 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
     writeFileSync(hostRecordPath, JSON.stringify(hostRecord, null, 2), { flag: 'wx' });
     let child: ChildProcess;
     try {
+      // The launcher decides which environment names reach the payload; the
+      // host only forwards the values the caller asked for, by name, so the
+      // allowlist stays a property of the verified launcher config.
+      const launcherEnv: NodeJS.ProcessEnv = { ...process.env };
+      for (const name of config.envAllowlist ?? []) {
+        const value = spawnOptions.env[name];
+        if (typeof value === 'string') launcherEnv[name] = value;
+      }
       child = spawnChild(launcherPath, [
         'run',
         '--config', configPath,
@@ -499,7 +511,7 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
         '--timeout-ms', String(timeoutMs),
         '--host-pid', String(process.pid),
         '--', ...args.map(String),
-      ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true });
+      ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true, env: launcherEnv });
     } catch (error) {
       // Nothing was spawned, so no claim can ever appear for this launchId.
       // Record the host-observed end of the launch so recovery can prove

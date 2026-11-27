@@ -19,7 +19,20 @@ internal sealed record LauncherConfig(
   [property: JsonPropertyName("allowedRoots")] List<string> AllowedRoots,
   [property: JsonPropertyName("auditDir")] string AuditDir,
   [property: JsonPropertyName("evidencePath")] string EvidencePath,
-  [property: JsonPropertyName("measuredAt")] string MeasuredAt);
+  [property: JsonPropertyName("measuredAt")] string MeasuredAt,
+  /// <summary>
+  /// Extra environment variable names passed to the payload. The launcher only
+  /// ever hands over the names listed here; every other host variable stays
+  /// out of the AppContainer.
+  /// </summary>
+  [property: JsonPropertyName("envAllowlist")] List<string>? EnvAllowlist,
+  /// <summary>
+  /// AppContainer capabilities requested for this purpose. Only the Codex
+  /// purposes may ask for a capability, and only "internetClient" exists: the
+  /// model client must reach the model service, while the commands it starts
+  /// stay inside the agent's own sandbox.
+  /// </summary>
+  [property: JsonPropertyName("capabilities")] List<string>? Capabilities);
 
 internal sealed record VerifyResult(
   [property: JsonPropertyName("schemaVersion")] int SchemaVersion,
@@ -73,6 +86,19 @@ internal static class ConfigLoader
     if (!IsAbsolute(config.AuditDir)) reasons.Add("config:auditDir-not-absolute");
     if (!IsAbsolute(config.EvidencePath)) reasons.Add("config:evidencePath-not-absolute");
     if (!DateTimeOffset.TryParse(config.MeasuredAt, out _)) reasons.Add("config:measuredAt");
+    if (config.EnvAllowlist is not null)
+      foreach (var name in config.EnvAllowlist)
+        if (!IsAllowedEnvName(name)) reasons.Add($"config:env-allowlist-entry:{name}");
+    if (config.Capabilities is not null)
+    {
+      foreach (var name in config.Capabilities)
+        if (!AllowedCapabilities.Contains(name)) reasons.Add($"config:capability:{name}");
+      if (config.Capabilities.Count > 1) reasons.Add("config:capability-count");
+      // The checks purpose stays capability-free: a check command must never
+      // reach the network.
+      if (config.Capabilities.Count > 0 && config.Purpose == "checks")
+        reasons.Add("config:capabilities-for-checks-purpose");
+    }
 
     if (IsSha256(config.LauncherSha256) && LauncherIdentity(fullLauncher) != config.LauncherSha256.ToLowerInvariant())
       reasons.Add("launcher:hash-mismatch");
@@ -155,6 +181,21 @@ internal static class ConfigLoader
     if (!File.Exists(dll)) throw new FileNotFoundException("Launcher payload is missing", dll);
     byte[] bytes = [.. File.ReadAllBytes(launcherPath), .. File.ReadAllBytes(dll)];
     return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+  }
+
+  private static readonly string[] AllowedCapabilities = ["internetClient"];
+
+  /// <summary>Environment names the launcher may hand to a payload.</summary>
+  internal static bool IsAllowedEnvName(string? name)
+  {
+    if (string.IsNullOrEmpty(name)) return false;
+    if (name.Length > 64) return false;
+    if (!char.IsLetter(name[0]) && name[0] != '_') return false;
+    foreach (char c in name)
+      if (!char.IsLetterOrDigit(c) && c != '_') return false;
+    // The launcher always sets these itself; an allowlist entry would only
+    // shadow the controlled value.
+    return name is not ("PATH" or "SystemRoot" or "LOCALAPPDATA" or "DOTNET_EnableDiagnostics");
   }
 
   private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);

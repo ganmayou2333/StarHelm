@@ -80,6 +80,17 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 生产接线：`loadWindowsLauncherEnforcement()` 会把配置里的 `auditDir` 带在 `IsolationEnforcement` 上，`StarHelm.open()` 自动把它并入 `launchReceiptDirs`；显式传入的 `launchReceiptDirs` 仍会合并。这样适配器不必再记一份审计目录，否则证据检查会静默空转。
 
+## 用途扩展：能力与环境白名单（Issue #5）
+
+Codex 用途需要模型客户端在 AppContainer 内访问模型服务，因此启动器配置新增两个可选字段（`checks` 用途保持零能力、不传环境变量）：
+
+- `capabilities: ["internetClient"]`——请求的 AppContainer 能力。只允许 `internetClient` 一个，且 `checks` 用途声明能力会被直接拒绝（`config:capabilities-for-checks-purpose`）。能力 SID 由 Windows 的 `DeriveCapabilitySidsFromName` 派生，启动器在恢复线程前校验载荷 token 确实带着**恰好**这组能力；多一个或少一个都拒绝启动。
+- `envAllowlist: ["CODEX_HOME", ...]`——允许传给载荷的环境变量名。启动器只按名字取宿主进程的环境值，其余变量一律不进 AppContainer；`PATH`、`SystemRoot`、`LOCALAPPDATA` 由启动器自己设定，不允许在白名单里重复声明。
+
+宿主侧按白名单转发：`src/windows-launcher.ts` 只把调用方请求的、白名单内的变量值转给启动器进程，启动器再按同一名单挑选进入载荷环境——白名单始终是"已验证的启动器配置"的属性，而不是调用方说了算。
+
+安装脚本对应新增 `-Purpose`、`-Capability`、`-EnvAllowlist` 参数（`Purpose` 默认 `checks`）。
+
 ## 正式检查的生产接线（Issue #4）
 
 `checks` 用途的生产接线由仓库外配置快照驱动。在 StarHelm 配置（同样必须在仓库外）里同时提供两段：

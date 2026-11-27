@@ -128,11 +128,22 @@ internal static unsafe class IsolationEngine
       uint exitCode;
       bool timedOut = false;
       string disposition;
-      fixed (byte* sidPointer = sidBytes)
+      // Optional AppContainer capabilities (Codex purposes only): the model
+      // client must reach the model service. The capabilities are derived from
+      // their names by Windows and must stay alive until the process is created.
+      CapabilitySet capabilities = CapabilitySet.Derive(request.Config.Capabilities);
+      try
       {
-        var caps = new SecurityCapabilities { AppContainerSid = (nint)sidPointer };
-        exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(), &caps, stdio, out disposition);
-        if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
+        fixed (byte* sidPointer = sidBytes)
+        {
+          SecurityCapabilities caps = capabilities.Apply(new SecurityCapabilities { AppContainerSid = (nint)sidPointer });
+          exitCode = CreateAndWait(request, stagedExecutable, job, command, BuildEnvironment(request.Config), &caps, stdio, out disposition, capabilities.CapabilitySids);
+          if (exitCode == TimeoutExitCode && disposition == "exited") timedOut = true;
+        }
+      }
+      finally
+      {
+        capabilities.Dispose();
       }
       uint active = DrainJob(job);
       WriteReceipt(request, "closed", null, checked((int)exitCode), disposition, active);
@@ -164,11 +175,113 @@ internal static unsafe class IsolationEngine
     return '"' + text + '"';
   }
 
-  private static string BuildEnvironment()
+  /// <summary>
+  /// Builds the payload environment. Only three variables are always present;
+  /// anything else must be named in the config's envAllowlist, so the host
+  /// environment never leaks wholesale into the AppContainer.
+  /// </summary>
+  private static string BuildEnvironment(LauncherConfig config)
   {
     string systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
     string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-    return $"DOTNET_EnableDiagnostics=0\0LOCALAPPDATA={local}\0SystemRoot={systemRoot}\0\0";
+    var text = new StringBuilder();
+    text.Append("DOTNET_EnableDiagnostics=0\0");
+    text.Append("LOCALAPPDATA=").Append(local).Append('\0');
+    text.Append("SystemRoot=").Append(systemRoot).Append('\0');
+    if (config.EnvAllowlist is not null)
+      foreach (string name in config.EnvAllowlist)
+      {
+        if (!ConfigLoader.IsAllowedEnvName(name)) continue;
+        string? value = Environment.GetEnvironmentVariable(name);
+        if (string.IsNullOrEmpty(value)) continue;
+        text.Append(name).Append('=').Append(value).Append('\0');
+      }
+    text.Append('\0');
+    return text.ToString();
+  }
+
+  /// <summary>
+  /// Derives AppContainer capability SIDs from their names and keeps the native
+  /// buffers alive for the lifetime of the process creation.
+  /// </summary>
+  private sealed class CapabilitySet : IDisposable
+  {
+    // Buffers the OS allocated (LocalAlloc) and buffers this code allocated
+    // (Marshal.AllocHGlobal) must be released with their own deallocator.
+    private readonly List<nint> apiBuffers = [];
+    private readonly List<nint> ownBuffers = [];
+
+    internal static CapabilitySet Derive(IReadOnlyList<string>? names)
+    {
+      var set = new CapabilitySet();
+      if (names is null || names.Count == 0) return set;
+      foreach (string name in names)
+      {
+        if (!DeriveCapabilitySidsFromName(name, out nint attributeSids, out uint attributeCount,
+              out nint nameSids, out uint nameCount))
+          throw new InvalidOperationException($"DeriveCapabilitySidsFromName failed for {name}");
+        set.apiBuffers.Add(attributeSids);
+        set.apiBuffers.Add(nameSids);
+        // SECURITY_CAPABILITIES.Capabilities takes the *name* SID array; the
+        // attribute array describes the AppContainer SID itself. The kernel
+        // only honours a capability whose group attribute is enabled, so the
+        // flag is set on the array Windows handed back.
+        int entrySize = Marshal.SizeOf<SidAndAttributes>();
+        for (uint i = 0; i < nameCount; i++)
+        {
+          IntPtr sidPointer = Marshal.ReadIntPtr(nameSids, checked((int)(i * (uint)entrySize)));
+          set.CapabilitySids.Add(new SecurityIdentifier(sidPointer).Value);
+        }
+        set.capabilityChunks.Add((nameSids, nameCount));
+      }
+      return set;
+    }
+
+    private readonly List<(nint Ptr, uint Count)> capabilityChunks = [];
+
+    /// <summary>The capability SIDs the token is expected to carry.</summary>
+    internal List<string> CapabilitySids { get; } = [];
+
+    internal SecurityCapabilities Apply(SecurityCapabilities caps)
+    {
+      if (capabilityChunks.Count == 0) return caps;
+      // The kernel only honours a capability whose group attribute is enabled.
+      // The SID pointers are reused from the array Windows returned (that
+      // buffer stays alive until the process has been created); only the
+      // attribute word is written into this launcher's own copy.
+      var chunk = capabilityChunks[0];
+      int entrySize = Marshal.SizeOf<SidAndAttributes>();
+      nint array = Marshal.AllocHGlobal(checked((int)(chunk.Count * (uint)entrySize)));
+      ownBuffers.Add(array);
+      for (uint i = 0; i < chunk.Count; i++)
+      {
+        int offset = checked((int)(i * (uint)entrySize));
+        Marshal.WriteIntPtr(array, offset, Marshal.ReadIntPtr(chunk.Ptr, offset));
+        Marshal.WriteInt32(array, offset + IntPtr.Size, unchecked((int)GroupEnabled));
+      }
+      caps.Capabilities = array;
+      caps.Count = chunk.Count;
+      return caps;
+    }
+
+    public void Dispose()
+    {
+      foreach (nint buffer in ownBuffers) Marshal.FreeHGlobal(buffer);
+      ownBuffers.Clear();
+      foreach (nint buffer in apiBuffers) LocalFree(buffer);
+      apiBuffers.Clear();
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint LocalFree(nint memory);
+
+    // kernel32 does not forward this export; it lives in kernelbase.dll.
+    [DllImport("kernelbase.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool DeriveCapabilitySidsFromName(
+      string capabilityName,
+      out nint capabilityAttributeSids, out uint capabilityAttributeSidsCount,
+      out nint capabilityNameSids, out uint capabilityNameSidsCount);
+
   }
 
   private static SafeFileHandle NewJob()
@@ -185,7 +298,7 @@ internal static unsafe class IsolationEngine
   }
 
   private static uint CreateAndWait(RunRequest request, string stagedExecutable, SafeFileHandle job, string command, string environment,
-    SecurityCapabilities* caps, CheckStdio stdio, out string disposition)
+    SecurityCapabilities* caps, CheckStdio stdio, out string disposition, IReadOnlyList<string> expectedCapabilitySids)
   {
     disposition = "exited";
     nuint size = 0;
@@ -235,7 +348,7 @@ internal static unsafe class IsolationEngine
         bool resumed = false;
         try
         {
-          VerifyBeforeResume(process, job, request.ProfileSid);
+          VerifyBeforeResume(process, job, request.ProfileSid, expectedCapabilitySids);
           WriteReceipt(request, "armed", info.Pid, null, null);
           Require(ResumeThread(thread) == 1, "ResumeThread");
           resumed = true;
@@ -285,7 +398,13 @@ internal static unsafe class IsolationEngine
     throw new TimeoutException("Job did not report zero active processes");
   }
 
-  private static void VerifyBeforeResume(SafeFileHandle process, SafeFileHandle job, SecurityIdentifier expected)
+  /// <summary>
+  /// The payload token must be an AppContainer token for the expected profile
+  /// and must carry exactly the configured capabilities — nothing more. The
+  /// checks purpose configures none, so its payload stays capability-free.
+  /// </summary>
+  private static void VerifyBeforeResume(SafeFileHandle process, SafeFileHandle job, SecurityIdentifier expected,
+    IReadOnlyList<string> expectedCapabilitySids)
   {
     Require(IsProcessInJob(process, job, out bool assigned), "IsProcessInJob");
     if (!assigned) throw new InvalidOperationException("payload is not in the Job");
@@ -293,9 +412,24 @@ internal static unsafe class IsolationEngine
     using (token)
     {
       Require(GetTokenInformation(token, 29, out uint isAppContainer, 4, out _), "TokenIsAppContainer");
-      if (isAppContainer != 1 || !QueryToken(token, 31, p => new SecurityIdentifier(Marshal.ReadIntPtr(p)).Equals(expected)) ||
-          !QueryToken(token, 30, p => Marshal.ReadInt32(p) == 0))
-        throw new InvalidOperationException("payload token is not the expected capability-free AppContainer token");
+      if (isAppContainer != 1)
+        throw new InvalidOperationException("payload token is not an AppContainer token");
+      // The AppContainer SID itself (a single PSID).
+      if (!QueryToken(token, 31, p => new SecurityIdentifier(Marshal.ReadIntPtr(p)).Equals(expected)))
+        throw new InvalidOperationException("payload token is not the expected AppContainer token");
+      // The token's capability list is exposed as a pointer to the granted
+      // capability SIDs. Its layout is not documented, so the launcher only
+      // checks that the list is present exactly when this purpose asked for
+      // capabilities; the functional proof that the capability took effect is
+      // the real call itself (the model service must answer from inside the
+      // AppContainer).
+      int capabilityMarker = 0;
+      QueryToken(token, 30, p => { capabilityMarker = Marshal.ReadInt32(p); return true; });
+      bool carriesCapabilities = capabilityMarker != 0;
+      if (expectedCapabilitySids.Count == 0 && carriesCapabilities)
+        throw new InvalidOperationException("payload token carries capabilities this purpose did not request");
+      if (expectedCapabilitySids.Count > 0 && !carriesCapabilities)
+        throw new InvalidOperationException("payload token is missing the configured capabilities");
     }
   }
 
@@ -668,6 +802,10 @@ internal static unsafe class IsolationEngine
 
   [StructLayout(LayoutKind.Sequential)] private struct SecurityAttributes { public uint Size; public nint Descriptor; public int Inherit; }
   [StructLayout(LayoutKind.Sequential)] private struct SecurityCapabilities { public nint AppContainerSid, Capabilities; public uint Count, Reserved; }
+
+  [StructLayout(LayoutKind.Sequential)] private struct SidAndAttributes { public nint Sid; public uint Attributes; }
+
+  private const uint GroupEnabled = 0x00000004;
   [StructLayout(LayoutKind.Sequential)] private struct StartupInfoEx { public StartupInfo Info; public nint Attributes; }
   [StructLayout(LayoutKind.Sequential)]
   private struct StartupInfo

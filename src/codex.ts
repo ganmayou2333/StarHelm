@@ -1,4 +1,6 @@
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, mkdtempSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import type {
   CheckExecutor,
@@ -21,6 +23,14 @@ export interface CodexCliOptions {
   executable?: string;
   model?: string;
   extraArgs?: string[];
+  /**
+   * Read-only Helm calls never point codex at the user's repository: the repo
+   * is cloned (no hardlinks) into this host-managed scratch root, which must
+   * sit inside the purpose launcher's allowedRoots. The AppContainer therefore
+   * never touches the real checkout, and the scratch copy is removed after the
+   * call.
+   */
+  snapshotRoot?: string;
 }
 
 const FORBIDDEN_EXTRA_ARGS = [
@@ -151,11 +161,11 @@ class CodexCliTransport {
     params.signal.addEventListener('abort', abort, { once: true });
 
     const closed = await new Promise<CodexCommandResult>((resolve) => {
-      child.once('error', (error) => {
+      child.once('error', (error: Error) => {
         writeLog(`\n# spawn error: ${messageOf(error)}\n`);
         resolve({ code: null, stdout: '', stderr: messageOf(error) });
       });
-      child.once('close', (code) => {
+      child.once('close', (code: number | null) => {
         resolve({
           code,
           stdout: Buffer.concat(out).toString('utf8'),
@@ -170,6 +180,11 @@ class CodexCliTransport {
       await new Promise<void>((resolve) => log.end(() => resolve()));
     }
     return closed;
+  }
+
+  /** Throws unless the purpose has a bound, implemented enforcement. */
+  require(purpose: 'codex-readonly' | 'codex-write'): void {
+    this.gate.requireEnforcement(purpose);
   }
 }
 
@@ -276,45 +291,84 @@ function acceptPrompt(request: HelmAcceptRequest): string {
  * Helm over the Codex CLI. Each call is a fresh process: no session is reused
  * across draft and acceptance, so a stale conversational context cannot leak
  * into the acceptance decision.
+ *
+ * Read-only calls never touch the user's checkout: the repository is cloned
+ * without hardlinks into a scratch snapshot inside the purpose launcher's
+ * allowedRoots, codex runs against that snapshot, and the snapshot is removed
+ * afterwards. The AppContainer therefore never gains access to the real repo.
  */
 export class CodexCliHelm implements HelmAgent {
   readonly kind = 'codex-cli';
   private readonly transport: CodexCliTransport;
+  private readonly snapshotRoot?: string;
 
   constructor(options: { gate: PermissionGate; control: ProcessControl; cli?: CodexCliOptions }) {
     this.transport = new CodexCliTransport(options);
+    this.snapshotRoot = options.cli?.snapshotRoot;
+  }
+
+  /** Host-side read of the repo into a disposable snapshot (no hardlinks:
+   * a write into the copy must never reach the source object store). */
+  private async prepareSnapshot(repoPath: string): Promise<{ workdir: string; cleanup: () => void }> {
+    if (!this.snapshotRoot || !path.isAbsolute(this.snapshotRoot)) {
+      fail(ErrorCode.InvalidInput, 'read-only Codex calls require an absolute cli.snapshotRoot inside the purpose launcher allowedRoots');
+    }
+    const scratch = mkdtempSync(path.join(this.snapshotRoot, 'helm-'));
+    const workdir = path.join(scratch, 'repo');
+    const execFileAsync = promisify(execFile);
+    try {
+      await execFileAsync('git', ['clone', '--no-hardlinks', '--quiet', repoPath, workdir], {
+        windowsHide: true, timeout: 120_000,
+      });
+    } catch (error) {
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fail(ErrorCode.HelmCallFailed, `could not snapshot the repository for the read-only Codex call: ${messageOf(error)}`);
+    }
+    return { workdir, cleanup: () => rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
   }
 
   async draft(request: HelmDraftRequest, context: HelmCallContext): Promise<unknown> {
-    const result = await this.transport.run({
-      purpose: 'codex-readonly',
-      mode: 'read-only',
-      workdir: request.repo.path,
-      prompt: draftPrompt(request),
-      signal: context.signal,
-    });
-    if (result.code !== 0) {
-      fail(ErrorCode.HelmCallFailed, `Codex draft call exited with code ${result.code}`, {
-        stderr: result.stderr.slice(0, 2000),
+    this.transport.require('codex-readonly');
+    const snapshot = await this.prepareSnapshot(request.repo.path);
+    try {
+      const result = await this.transport.run({
+        purpose: 'codex-readonly',
+        mode: 'read-only',
+        workdir: snapshot.workdir,
+        prompt: draftPrompt(request),
+        signal: context.signal,
       });
+      if (result.code !== 0) {
+        fail(ErrorCode.HelmCallFailed, `Codex draft call exited with code ${result.code}`, {
+          stderr: result.stderr.slice(0, 2000),
+        });
+      }
+      return extractStructuredAnswer(result.stdout);
+    } finally {
+      snapshot.cleanup();
     }
-    return extractStructuredAnswer(result.stdout);
   }
 
   async accept(request: HelmAcceptRequest, context: HelmCallContext): Promise<unknown> {
-    const result = await this.transport.run({
-      purpose: 'codex-readonly',
-      mode: 'read-only',
-      workdir: request.repo.path,
-      prompt: acceptPrompt(request),
-      signal: context.signal,
-    });
-    if (result.code !== 0) {
-      fail(ErrorCode.HelmCallFailed, `Codex acceptance call exited with code ${result.code}`, {
-        stderr: result.stderr.slice(0, 2000),
+    this.transport.require('codex-readonly');
+    const snapshot = await this.prepareSnapshot(request.repo.path);
+    try {
+      const result = await this.transport.run({
+        purpose: 'codex-readonly',
+        mode: 'read-only',
+        workdir: snapshot.workdir,
+        prompt: acceptPrompt(request),
+        signal: context.signal,
       });
+      if (result.code !== 0) {
+        fail(ErrorCode.HelmCallFailed, `Codex acceptance call exited with code ${result.code}`, {
+          stderr: result.stderr.slice(0, 2000),
+        });
+      }
+      return extractStructuredAnswer(result.stdout);
+    } finally {
+      snapshot.cleanup();
     }
-    return extractStructuredAnswer(result.stdout);
   }
 }
 

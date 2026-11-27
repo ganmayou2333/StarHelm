@@ -331,18 +331,20 @@ export class StarHelm {
       now,
       ...(options.isPidAlive ? { isAlive: options.isPidAlive } : {}),
     });
-    // A repo-external checksLaunchPath binds the real verified Windows launch
-    // path for the `checks` purpose only; Codex purposes stay refused until
-    // their own issues wire them separately.
-    let configuredEnforcement: import('./isolation.js').IsolationEnforcement | undefined = options.isolationEnforcement;
+    // Purpose-level launch paths: each config section binds exactly one
+    // purpose; an explicit option covers a single purpose as well (tests and
+    // custom adapters). Codex purposes stay refused until their own section
+    // is configured.
+    const enforcements: import('./isolation.js').IsolationEnforcement[] = [];
+    if (options.isolationEnforcement) enforcements.push(options.isolationEnforcement);
     if (config.checksLaunchPath) {
-      if (options.isolationEnforcement) {
-        fail(ErrorCode.ConfigInvalid, 'provide either config.checksLaunchPath or an explicit isolationEnforcement, not both');
-      }
       if (process.platform !== 'win32') {
         fail(ErrorCode.ConfigInvalid, 'config.checksLaunchPath requires Windows');
       }
-      configuredEnforcement = await loadWindowsLauncherEnforcement({
+      if (enforcements.some((item) => item.purpose === 'checks')) {
+        fail(ErrorCode.ConfigInvalid, 'provide either config.checksLaunchPath or an explicit checks enforcement, not both');
+      }
+      enforcements.push(await loadWindowsLauncherEnforcement({
         launcherPath: config.checksLaunchPath.launcherPath,
         configPath: config.checksLaunchPath.configPath,
         purpose: 'checks',
@@ -350,12 +352,26 @@ export class StarHelm {
         ...(config.checksLaunchPath.timeoutMs !== undefined ? { timeoutMs: config.checksLaunchPath.timeoutMs } : {}),
         ...(config.checksLaunchPath.verifyTimeoutMs !== undefined
           ? { verifyTimeoutMs: config.checksLaunchPath.verifyTimeoutMs } : {}),
-      });
+      }));
     }
-    const gate = new PermissionGate(config.isolation, {
-      now,
-      ...(configuredEnforcement ? { enforcement: configuredEnforcement } : {}),
-    });
+    if (config.codexReadonlyLaunchPath) {
+      if (process.platform !== 'win32') {
+        fail(ErrorCode.ConfigInvalid, 'config.codexReadonlyLaunchPath requires Windows');
+      }
+      if (enforcements.some((item) => item.purpose === 'codex-readonly')) {
+        fail(ErrorCode.ConfigInvalid, 'provide either config.codexReadonlyLaunchPath or an explicit codex-readonly enforcement, not both');
+      }
+      enforcements.push(await loadWindowsLauncherEnforcement({
+        launcherPath: config.codexReadonlyLaunchPath.launcherPath,
+        configPath: config.codexReadonlyLaunchPath.configPath,
+        purpose: 'codex-readonly',
+        ...(config.codexReadonlyLaunchPath.manifestPath ? { manifestPath: config.codexReadonlyLaunchPath.manifestPath } : {}),
+        ...(config.codexReadonlyLaunchPath.timeoutMs !== undefined ? { timeoutMs: config.codexReadonlyLaunchPath.timeoutMs } : {}),
+        ...(config.codexReadonlyLaunchPath.verifyTimeoutMs !== undefined
+          ? { verifyTimeoutMs: config.codexReadonlyLaunchPath.verifyTimeoutMs } : {}),
+      }));
+    }
+    const gate = new PermissionGate(config.isolation, { now, enforcements });
     const checkExecutor =
       options.checkExecutor ??
       new LocalCheckExecutor({
@@ -381,7 +397,7 @@ export class StarHelm {
         // A real launcher knows where it writes its host records and receipts;
         // wire that directory automatically so evidence checks cannot silently
         // no-op when the caller forgets the separate option.
-        ...(configuredEnforcement?.auditDir ? [configuredEnforcement.auditDir] : []),
+        ...enforcements.flatMap((item) => (item.auditDir ? [item.auditDir] : [])),
       ])],
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });
