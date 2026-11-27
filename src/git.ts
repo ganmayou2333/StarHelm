@@ -2,6 +2,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCode, fail, messageOf } from './errors.js';
+import { sha256Hex } from './ids.js';
+
+/** Fingerprints the complete change set, including new files. */
+export function computeDiffSha(patch: string, files: StatusEntry[]): string {
+  const list = files.map((file) => `${file.status}\t${file.path}`).join('\n');
+  return sha256Hex(`${list}\u0000${patch}`);
+}
 
 const GIT_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CAPTURE_BYTES = 128 * 1024 * 1024;

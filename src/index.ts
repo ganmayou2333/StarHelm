@@ -17,6 +17,7 @@ export type {
   StarHelmOptions,
   TaskSnapshot,
 } from './core.js';
+export type { TaskReviewView, ReviewCheckView } from './review.js';
 export type {
   AcceptanceCriterion,
   CheckEvidenceView,

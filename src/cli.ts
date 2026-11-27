@@ -14,10 +14,12 @@ const help = `StarHelm — Windows 本地任务编排（当前仅支持模拟运
   starhelm run --config <文件> --demo --goal <任务描述>
   starhelm list --config <文件>
   starhelm show <任务 ID> --config <文件>
+  starhelm review <任务 ID> --config <文件>
   starhelm clean <任务 ID> --config <文件>
 
 --demo 使用模拟 Helm、执行代理和检查器；不会运行 Codex 或配置中的检查命令。
-模拟仍会创建真正的任务 worktree 和示例文件，请使用测试仓库。`;
+模拟仍会创建真正的任务 worktree 和示例文件，请使用测试仓库。
+review 是只读审阅视图：不改变工作区或 Git 状态，也没有提交、推送、合入入口。`;
 
 const output = (line: string) => process.stdout.write(`${line}\n`);
 const DEMO_NOTICE = '模拟模式：不会运行 Codex 或配置中的检查命令。检查结果与验收意见仅用于演示。';
@@ -124,6 +126,72 @@ function renderSummary(task: TaskSnapshot): void {
   else output('尚无审阅报告。');
 }
 
+/** 只读审阅视图（Issue #9）：一个视图覆盖基线、分支、worktree、文件列表、
+ * 逐行 diff、检查日志与 Helm 验收意见；不做任何 Git 写操作。 */
+function renderReview(view: import('./review.js').TaskReviewView): void {
+  output(`任务审阅（只读）· ${view.taskId}`);
+  output(`状态：${view.status}（outcome: ${view.outcome}）`);
+  output(`审阅状态：${view.reviewState.kind}`);
+  for (const reason of view.reviewState.reasons) output(`  · ${quoted(reason)}`);
+  output('');
+  output(`基线提交：${view.repo.baseSha}`);
+  output(`任务分支：${view.repo.branch}`);
+  output(`Worktree（${view.repo.worktreeExists ? '存在' : '不存在'}）：${displayPath(view.repo.worktreePath)}`);
+  output(`证据目录：${displayPath(view.repo.artifactsDir)}`);
+  if (view.plan) {
+    output('');
+    output(`任务单目标：${quoted(view.plan.objective)}`);
+    output(`允许修改：${view.plan.scope.allowedPaths.map(quoted).join('、') || '无'}`);
+    for (const item of view.plan.acceptanceCriteria) output(`验收条件：${quoted(item.id)} ${quoted(item.description)}`);
+  }
+  if (view.approval) output(`人工确认：${quoted(view.approval.approvedBy)} @ ${view.approval.at}`);
+  if (view.rejection) output(`已拒绝：${quoted(view.rejection.reason)}`);
+
+  output('');
+  output('正式检查：');
+  if (!view.checks.length) output('  无');
+  for (const check of view.checks) {
+    output(`  ${check.required ? '[必需]' : '[可选]'} ${quoted(check.title)}：${check.status}（exit ${check.exitCode ?? '无'}）`);
+    output(`    日志：${check.logAvailable ? displayPath(check.logPath ?? '') : '不可用'}` +
+      (check.logShaMatch === null ? '' : `（SHA-256 ${check.logShaMatch ? '一致' : '不一致'}）`));
+    if (check.logExcerpt) {
+      for (const line of safeText(check.logExcerpt).split('\n').slice(0, 20)) output(`    | ${line}`);
+      if (check.logTruncated) output('    | …（日志已截断）');
+    }
+  }
+
+  output('');
+  if (view.changes && view.changes.snapshotAvailable) {
+    output(`受检快照 diff（${view.changes.files.length} 个文件，captured ${view.changes.capturedAt ?? '未知'}）：`);
+    output(`  ${view.changes.shortStat || '(空)'}`);
+    for (const file of view.changes.files) output(`  ${file.status} ${file.path}`);
+    output('  逐行 diff：');
+    for (const line of safeText(view.changes.patch ?? '').split('\n').slice(0, 200)) output(`  ${line}`);
+    if (view.changes.patchTruncated) output('  …（diff 已截断，完整内容见 diff.patch）');
+  } else {
+    output('受检快照 diff：不可用（缺少 diff.patch 或哈希不一致）');
+  }
+
+  output('');
+  output(`漂移检测：${view.drift.note}`);
+  if (view.drift.liveDiffSha256) output(`  当前 worktree 指纹：${view.drift.liveDiffSha256}`);
+  if (view.changes?.diffSha256) output(`  受检快照指纹：${view.changes.diffSha256}`);
+
+  if (view.acceptance) {
+    output('');
+    output(`Helm 验收意见：${view.acceptance.approved ? '通过' : '未通过'}`);
+    for (const reason of view.acceptance.reasons) output(`  · ${quoted(reason)}`);
+    for (const item of view.acceptance.criteria) output(`  · ${quoted(item.id)}：${item.satisfied ? '满足' : '不满足'}`);
+    output(`  审阅的 diff 指纹：${view.acceptance.reviewedDiffSha256}`);
+  }
+  const chain = view.evidenceChain;
+  if (chain) {
+    output('');
+    output(`证据链：基线干净 ${chain.baselineClean ? '是' : '否'}；HEAD 未变 ${chain.headUnchanged ? '是' : '否'}；diff 稳定 ${chain.diffStable ? '是' : '否'}；验收对应最终 diff ${chain.acceptanceMatchesDiff ? '是' : '否'}；必需检查在案 ${chain.requiredChecksPresent ? '是' : '否'}`);
+  }
+  if (view.unverifiedReason) output(`未验证原因：${quoted(view.unverifiedReason)}`);
+}
+
 async function run(core: StarHelm, goal: string, interrupt: AbortController): Promise<number> {
   output(DEMO_NOTICE);
   if (interrupt.signal.aborted) return 130;
@@ -187,10 +255,10 @@ async function main(args: string[]): Promise<number> {
   const [command, id, ...rest] = positionals;
   const configPath = values.config;
   if (!configPath?.trim()) throw new Error('请用 --config 指定仓库外的本地配置。');
-  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'clean') {
+  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'review' && command !== 'clean') {
     throw new Error('未知命令。请查看 --help。');
   }
-  if ((command === 'show' || command === 'clean') ? !id?.trim() || rest.length : id !== undefined) {
+  if ((command === 'show' || command === 'clean' || command === 'review') ? !id?.trim() || rest.length : id !== undefined) {
     throw new Error(`${command} 的参数不正确。请查看 --help。`);
   }
   if (command === 'run') {
@@ -216,6 +284,10 @@ async function main(args: string[]): Promise<number> {
 
     const task = core.getTask(id);
     if (!task) throw new Error('找不到指定任务。');
+    if (command === 'review') {
+      renderReview(await core.getTaskReview(id));
+      return 0;
+    }
     if (command === 'show') {
       output(`任务 ID：${task.id}`);
       if (task.plan?.acceptanceCriteria.some(({ id }) => id === 'demo-file')) output(DEMO_NOTICE);

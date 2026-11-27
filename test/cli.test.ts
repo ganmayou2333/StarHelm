@@ -113,3 +113,28 @@ test('clean requires confirmation, refuses dirty worktrees and retains reports a
   assert.equal(readFileSync(report, 'utf8'), contents);
   assert.ok(workspace.git(['branch', '--list', `starhelm/task-${id}`]).trim());
 });
+
+test('review renders a read-only view and leaves Git state untouched', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const config = configure(workspace);
+  const run = await invoke(config, ['run', '--demo', '--goal', '验证只读审阅'], 'yes');
+  assert.equal(run.code, 0, run.stderr + run.stdout);
+  const id = taskId(run.stdout);
+  const before = workspace.git(['status', '--porcelain']);
+
+  const review = await invoke(config, ['review', id]);
+  assert.equal(review.code, 0, review.stderr + review.stdout);
+  assert.match(review.stdout, /任务审阅（只读）· /u);
+  assert.match(review.stdout, /基线提交：/u);
+  assert.match(review.stdout, /任务分支：/u);
+  assert.match(review.stdout, /受检快照 diff/u);
+  assert.match(review.stdout, /逐行 diff：/u);
+  assert.match(review.stdout, /正式检查：/u);
+  assert.match(review.stdout, /Helm 验收意见：/u);
+  assert.match(review.stdout, /漂移检测：/u);
+  assert.match(review.stdout, /一致/u);
+  assert.doesNotMatch(review.stdout, /commit|push|merge|提交入口|推送入口/iu);
+
+  assert.deepEqual(workspace.git(['status', '--porcelain']), before, 'the review view must not touch Git state');
+});

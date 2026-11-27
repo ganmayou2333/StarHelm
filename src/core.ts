@@ -42,6 +42,7 @@ import {
   branchAheadCount,
   collectChangeSet,
   createTaskWorktree,
+  computeDiffSha,
   deleteBranch,
   removeTaskWorktree,
   statusEntries,
@@ -53,6 +54,7 @@ import { InstanceLock, type LockHolder } from './lock.js';
 import { PermissionGate, type IsolationStatus } from './permissions.js';
 import { NodeProcessControl, ProcessRegistry, type ProcessControl, type SupervisedCheck } from './processes.js';
 import { renderReportMarkdown, type ReportModel, type ReportPlan } from './report.js';
+import { buildReviewView, type TaskReviewView } from './review.js';
 import {
   ACTIVE_STATUSES,
   RUNNING_STATUSES,
@@ -215,11 +217,6 @@ function parseJson<T>(text: string | null, fallback: T): T {
 }
 
 /** Fingerprints the complete change set, including new files. */
-function computeDiffSha(patch: string, files: StatusEntry[]): string {
-  const list = files.map((file) => `${file.status}\t${file.path}`).join('\n');
-  return sha256Hex(`${list}\u0000${patch}`);
-}
-
 function truncate(text: string, limit: number): { text: string; truncated: boolean } {
   if (text.length <= limit) return { text, truncated: false };
   return { text: text.slice(0, limit), truncated: true };
@@ -1759,6 +1756,18 @@ export class StarHelm {
 
   permissions(): IsolationStatus {
     return this.gate.status();
+  }
+
+  /**
+   * Read-only review view (Issue #9): baseline, branch, worktree, file list,
+   * line diff, check logs and Helm acceptance in one snapshot, plus a drift
+   * probe between the captured snapshot and the live worktree. It never
+   * modifies the workspace or Git state and carries no commit/push/merge path.
+   */
+  async getTaskReview(taskId: string): Promise<TaskReviewView> {
+    const row = this.mustGet(taskId);
+    const model = this.buildReportModel(row);
+    return buildReviewView(model, { now: this.now });
   }
 
   async readReport(taskId: string): Promise<{
