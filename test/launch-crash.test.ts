@@ -2,12 +2,18 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { createWorkspace, openInstance, rejectsWith } from './helpers.js';
+import { Store } from '../src/db.js';
+import { LocalCheckExecutor } from '../src/checks.js';
+import { NodeProcessControl, ProcessRegistry } from '../src/processes.js';
+import { PermissionGate } from '../src/permissions.js';
+import { loadWindowsLauncherEnforcement } from '../src/windows-launcher.js';
+import type { StarHelm } from '../src/index.js';
+import { baseConfig, createApprovedTask, createWorkspace, git, openInstance, executorWriting, rejectsWith, waitForFile } from './helpers.js';
 import { readLaunchEvidence } from '../src/windows-launcher.js';
 
 const launcher = process.env.STARHELM_LAUNCHER_EXE;
@@ -163,4 +169,109 @@ test('killing the launcher (cancel path) leaves no closed receipt and blocks cle
   const instance = await openInstance(workspace, { launchReceiptDirs: [fixture.audit] });
   t.after(() => instance.close());
   await rejectsWith(instance.createTask({ goal: 'must stay blocked after a cancelled launch' }), 'PROCESS_UNCONFIRMED');
+});
+
+test('cancelTask drains a real isolated check and a fresh host admits work and cleans the retained worktree', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  const fixture = makeCrashFixture();
+  const workspace = createWorkspace({
+    tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
+    checks: [{
+      id: 'cancel-check', title: 'cooperative cancel fixture', command: process.execPath,
+      args: ['--preserve-symlinks-main', 'cancel-fixture.cjs'], cwd: '.', required: true, timeoutMs: 90_000,
+    }],
+    files: { 'src/app.ts': 'export const value = 1;\n', 'cancel-fixture.cjs': `require('node:fs').writeFileSync('started.marker', 'started'); setInterval(() => {}, 1000);` },
+  });
+  let instance: Awaited<ReturnType<typeof openInstance>> | undefined;
+  let store: Store | undefined;
+  let running: ReturnType<StarHelm['runTask']> | undefined;
+  let freshHost: ReturnType<typeof spawn> | undefined;
+  let taskId: string | undefined;
+  t.after(async () => {
+    if (freshHost && freshHost.exitCode === null && freshHost.signalCode === null) {
+      const exited = once(freshHost, 'close');
+      freshHost.kill();
+      await exited;
+    }
+    if (instance && running && taskId) {
+      try { await instance.cancelTask(taskId); } catch { /* run already finished */ }
+      await running.catch(() => {});
+    }
+    instance?.close();
+    store?.close();
+    workspace.cleanup();
+    rmSync(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  // The task worktree lives inside the workspace, so the launcher's allowed
+  // root must cover it; the fixture config is outside the repository.
+  const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+  config.allowedRoots = [workspace.root];
+  writeFileSync(fixture.configPath, JSON.stringify(config));
+  const enforcement = await loadWindowsLauncherEnforcement({
+    launcherPath: launcher!, manifestPath: manifestPath!, configPath: fixture.configPath,
+    purpose: 'checks', timeoutMs: 120_000,
+  });
+  // Inject only the verified launcher into the test executor; production
+  // permission defaults are unchanged.
+  class FixtureGate extends PermissionGate {
+    override requireEnforcement(purpose: Parameters<PermissionGate['requireEnforcement']>[0]) {
+      assert.equal(purpose, 'checks');
+      return enforcement;
+    }
+  }
+  store = new Store(path.join(fixture.root, 'fixture.sqlite'));
+  const control = new NodeProcessControl();
+  const now = (): Date => new Date();
+  const checkExecutor = new LocalCheckExecutor({
+    gate: new FixtureGate(),
+    processes: new ProcessRegistry(store, control, now),
+    control, now,
+  });
+  instance = await openInstance(workspace, {
+    executor: executorWriting({ 'src/app.ts': 'export const value = 2;\n' }),
+    checkExecutor,
+    isolationEnforcement: enforcement,
+  });
+  const approved = await createApprovedTask(instance);
+  taskId = approved.id;
+  running = instance.runTask(approved.id);
+  const started = path.join(approved.worktreePath, 'started.marker');
+  await waitForFile(started, 45_000);
+  assert.equal(readLaunchEvidence([fixture.audit])[0].receipt?.stage, 'armed');
+
+  const cancelled = await instance.cancelTask(approved.id);
+  await running;
+  assert.equal(cancelled.status, 'cancelled');
+  const [proof] = readLaunchEvidence([fixture.audit]);
+  assert.equal(proof.status, 'confirmed', proof.reason);
+  assert.equal(proof.host?.taskId, approved.id);
+  assert.equal(proof.receipt?.disposition, 'cancelled');
+  assert.equal(proof.receipt?.activeProcesses, 0);
+
+  // Explicitly discard only this fixture's changes before testing clean removal.
+  unlinkSync(started);
+  git(approved.worktreePath, ['restore', '--', 'src/app.ts']);
+  instance.close();
+
+  const recoveryScript = path.join(fixture.root, 'recover-cancelled.mjs');
+  writeFileSync(recoveryScript, `
+import assert from 'node:assert/strict';
+const { StarHelm, FakeHelm, FakeExecutor, FakeCheckExecutor } = await import(${JSON.stringify(pathToFileURL(path.resolve('dist/src/index.js')).href)});
+const [config, auditDir, id] = process.argv.slice(2);
+const host = await StarHelm.open({ config: JSON.parse(config), helm: new FakeHelm(), executor: new FakeExecutor(), checkExecutor: new FakeCheckExecutor(), launchReceiptDirs: [auditDir] });
+try {
+  assert.equal(host.getTask(id)?.status, 'cancelled');
+  assert.equal((await host.cleanupTask(id, { confirm: true })).worktreeRemoved, true);
+  assert.equal((await host.createTask({ goal: 'admitted after verified cancellation' })).status, 'awaiting_approval');
+} finally { host.close(); }
+`);
+  freshHost = spawn(process.execPath, [recoveryScript, JSON.stringify(baseConfig(workspace)), fixture.audit, approved.id], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let errors = '';
+  freshHost.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors += chunk; });
+  const [code] = await once(freshHost, 'close', { signal: AbortSignal.timeout(25_000) });
+  assert.equal(code, 0, errors);
+  assert.equal(existsSync(approved.worktreePath), false);
+  assert.equal(readLaunchEvidence([fixture.audit]).length, 1, 'fresh host did not redispatch the cancelled task');
 });

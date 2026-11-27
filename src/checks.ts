@@ -85,13 +85,6 @@ export class LocalCheckExecutor implements CheckExecutor {
 
     const pid = child.pid;
     let finishHandle: ((code: number | null) => void) | null = null;
-    if (typeof pid === 'number') {
-      finishHandle = context.track(pid, `check:${check.id}`, {
-        command: check.command,
-        args: check.args,
-      });
-    }
-
     child.stdout?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
     child.stderr?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
 
@@ -120,11 +113,32 @@ export class LocalCheckExecutor implements CheckExecutor {
       });
     });
 
+    const clearStopTimer = (): void => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+    };
+    void closed.then(clearStopTimer);
     const abortHandler = (): void => {
       cancelled = true;
       requestGracefulStop();
     };
+    if (typeof pid === 'number') {
+      try {
+        // The stop channel must be durable before the launch can arm: a cancel
+        // that arrives later goes through the sentinel, not a tree kill.
+        finishHandle = context.track(pid, `check:${check.id}`, {
+          command: check.command,
+          args: check.args,
+        }, { requestStop: requestGracefulStop });
+      } catch (error) {
+        requestGracefulStop();
+        try { await Promise.race([closed, delay(this.killGraceMs + 15_000)]); }
+        finally { log.end(); }
+        throw error;
+      }
+    }
     context.signal.addEventListener('abort', abortHandler, { once: true });
+
+    if (context.signal.aborted) abortHandler();
 
     const timeoutTimer = setTimeout(() => {
       if (exitObserved) return;
@@ -132,8 +146,6 @@ export class LocalCheckExecutor implements CheckExecutor {
       requestGracefulStop();
     }, check.timeoutMs);
 
-    // A killed process should close, but never let a stuck child hang the run.
-    closed.then(() => { if (killTimer) { clearTimeout(killTimer); killTimer = null; } });
     const raced = await Promise.race([
       closed,
       delay(check.timeoutMs + this.killGraceMs).then(() => ({ code: null, stuck: true as const })),

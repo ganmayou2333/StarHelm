@@ -109,7 +109,10 @@ export interface HostLaunchRecord {
   launcherSha256: string;
   configSha256: string;
   startedAt: string;
+  /** Host-observed launcher exit (or a spawn failure): no claim can appear after this. */
   closedAt?: string;
+  /** Set when the launcher process could not be spawned at all. */
+  spawnError?: string;
 }
 
 export interface LaunchReceipt {
@@ -227,11 +230,32 @@ export function preflightWindowsLauncher(options: {
   return { manifestPath, manifest: manifest as InstallManifest, launcherSha256: identity, checkedPaths };
 }
 
+function hostObservedExit(host: HostLaunchRecord): boolean {
+  return typeof host.closedAt === 'string' && !Number.isNaN(Date.parse(host.closedAt));
+}
+
+/**
+ * Bound no-start proof: the launcher checked host liveness immediately before
+ * the only code path that can create a payload, found the host gone, and closed
+ * the receipt without a pid. Nothing ran and nothing can appear later.
+ */
+function provesNoStart(receipt: LaunchReceipt): boolean {
+  return receipt.disposition === 'host-gone' && receipt.pid === null && receipt.exitCode === 0;
+}
+
+/** Dispositions whose closed receipt carries a real, bound process exit. */
+const EXIT_DISPOSITIONS = new Set(['exited', 'cancelled', 'timeout']);
+
 export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence[] {
   const result: LaunchEvidence[] = [];
   for (const dir of auditDirs) {
-    if (!existsSync(dir)) continue;
-    const names = readdirSync(dir);
+    let names: string[];
+    try { names = readdirSync(dir); }
+    catch {
+      // An unreadable audit directory must not read as "no launches".
+      result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `audit directory ${dir} cannot be read` });
+      continue;
+    }
     const receiptIds = new Set(
       names.filter((name) => name.endsWith('.receipt.json')).map((name) => name.slice(0, -'.receipt.json'.length)),
     );
@@ -245,7 +269,8 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
         result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} cannot be read` });
         continue;
       }
-      if (host.schemaVersion !== 1 || typeof host.launchId !== 'string') {
+      if (!host || host.schemaVersion !== 1 || typeof host.launchId !== 'string' ||
+          !/^[a-z0-9_-]+$/iu.test(host.launchId) || name !== `host-${host.launchId}.json`) {
         result.push({ host: null, receipt: null, status: 'unconfirmed', reason: `host record ${name} is malformed` });
         continue;
       }
@@ -253,32 +278,46 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
       const hostBound = typeof host.launcherSha256 === 'string' && typeof host.configSha256 === 'string';
       const hostLauncherSha = hostBound ? host.launcherSha256.toLowerCase() : '';
       const hostConfigSha = hostBound ? host.configSha256.toLowerCase() : '';
-      // A missing receipt is not "unknown": the launcher writes its claim before
-      // anything slow and aborts by itself when the host is gone, so no receipt
-      // means this launch never entered the launcher's execution phase.
+      // The host record is written before spawn, so a missing receipt alone does
+      // not exclude a launcher that has been spawned but has not reached its
+      // claim yet. Only a host-observed launcher exit closes that window: the
+      // claim precedes payload creation, so an exited launcher with no receipt
+      // on disk can never create a payload, and no late launch is possible.
       const receiptPath = path.join(dir, `${host.launchId}.receipt.json`);
       let receipt: LaunchReceipt | null = null;
-      let unreadable = false;
-      if (existsSync(receiptPath)) {
-        try { receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as LaunchReceipt; }
-        catch { unreadable = true; }
-      }
+      let reason = 'no durable receipt; a spawned launcher may not have reached its claim yet';
       let status: LaunchEvidence['status'] = 'unconfirmed';
-      let reason = 'no durable exit receipt';
-      if (unreadable) {
-        reason = 'a receipt exists but cannot be read';
-      } else if (!receipt) {
-        status = 'never-started';
-        reason = 'launcher recorded no claim; no payload process was created';
-      } else {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(receiptPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reason = 'receipt is malformed';
+        else receipt = parsed as LaunchReceipt;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') reason = 'receipt cannot be read';
+      }
+      if (receipt) {
         const receiptLauncherSha = typeof receipt.launcherSha256 === 'string' ? receipt.launcherSha256.toLowerCase() : null;
         const receiptConfigSha = typeof receipt.configSha256 === 'string' ? receipt.configSha256.toLowerCase() : null;
         const bound = receipt.launchId === host.launchId &&
           receiptLauncherSha === hostLauncherSha && receiptConfigSha === hostConfigSha;
         if (hostBound && receipt.schemaVersion === 1 && bound &&
             receipt.stage === 'closed' && receipt.confirmed === true && receipt.activeProcesses === 0) {
-          status = 'confirmed';
-          reason = 'closed receipt bound to this launch';
+          if (provesNoStart(receipt)) {
+            status = 'never-started';
+            reason = 'bound host-gone receipt proves no payload was created';
+          } else if (receipt.disposition === 'refused') {
+            // A refusal never created a payload, but the tree-exit proof is the
+            // launcher process exit, which only its host can observe.
+            if (hostObservedExit(host)) {
+              status = 'confirmed';
+              reason = 'closed refusal bound to this launch; the host observed the launcher exit';
+            } else reason = 'refusal receipt without a host-observed launcher exit';
+          } else if (EXIT_DISPOSITIONS.has(receipt.disposition ?? '') &&
+              typeof receipt.exitCode === 'number' && Number.isInteger(receipt.exitCode)) {
+            status = 'confirmed';
+            reason = 'closed receipt bound to this launch';
+          } else {
+            reason = 'closed receipt lacks a valid exit or no-start disposition';
+          }
         } else if (!hostBound) {
           reason = 'host record has no binding hashes';
         } else if (receipt.schemaVersion !== 1) {
@@ -292,6 +331,9 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
         } else if (receipt.activeProcesses !== 0) {
           reason = `receipt reports ${receipt.activeProcesses} active processes`;
         }
+      } else if (hostObservedExit(host)) {
+        status = 'never-started';
+        reason = 'host-observed launcher exit with no claim: no payload process was created';
       }
       result.push({ host, receipt, status, reason });
     }
@@ -439,18 +481,33 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
       startedAt: new Date().toISOString(),
     };
     writeFileSync(hostRecordPath, JSON.stringify(hostRecord, null, 2), { flag: 'wx' });
-    const child = spawnChild(launcherPath, [
-      'run',
-      '--config', configPath,
-      '--purpose', options.purpose,
-      '--executable', command,
-      '--cwd', spawnOptions.cwd,
-      '--audit', auditPath,
-      '--launch-id', launchId,
-      '--timeout-ms', String(timeoutMs),
-      '--host-pid', String(process.pid),
-      '--', ...args.map(String),
-    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true });
+    let child: ChildProcess;
+    try {
+      child = spawnChild(launcherPath, [
+        'run',
+        '--config', configPath,
+        '--purpose', options.purpose,
+        '--executable', command,
+        '--cwd', spawnOptions.cwd,
+        '--audit', auditPath,
+        '--launch-id', launchId,
+        '--timeout-ms', String(timeoutMs),
+        '--host-pid', String(process.pid),
+        '--', ...args.map(String),
+      ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: spawnOptions.windowsHide ?? true });
+    } catch (error) {
+      // Nothing was spawned, so no claim can ever appear for this launchId.
+      // Record the host-observed end of the launch so recovery can prove
+      // never-started instead of blocking on an impossible receipt.
+      try {
+        writeFileSync(hostRecordPath, JSON.stringify({
+          ...hostRecord,
+          closedAt: new Date().toISOString(),
+          spawnError: error instanceof Error ? error.message : String(error),
+        }, null, 2));
+      } catch { /* the conservative unconfirmed verdict stays safe */ }
+      throw error;
+    }
     Object.defineProperties(child, {
       starhelmAuditPath: { value: auditPath, enumerable: true },
       starhelmLaunchId: { value: launchId, enumerable: true },

@@ -66,13 +66,15 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 | 结果 | 依据 | 效果 |
 | --- | --- | --- |
-| 从未启动 | 有宿主记录但没有任何收据（启动器进入 `Run` 后第一步就写 `claim`，因此无 `claim` 即未进入执行阶段） | 放行 |
-| 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致 | 放行 |
-| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
+| 从未启动 | 正向证据二选一：宿主记录带 `closedAt`（宿主观察到本次启动的启动器进程已退出）且没有任何收据；或 `closed` / `disposition=host-gone` / `pid=null` / `exitCode=0` 的绑定收据 | 放行 |
+| 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + `disposition ∈ {exited, cancelled, timeout}` 且退出码为整数 + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致；`disposition=refused` 的收据还需宿主观察到的启动器退出 | 放行 |
+| 无法确认 | 只有宿主记录而无收据且无 `closedAt`（启动器可能已被拉起但尚未写 `claim`，迟到启动因此被排除）、`claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、收据缺有效退出处置、宿主记录 `launchId` 与文件名不符、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
 
-宿主在拉起启动器时传 `--host-pid`，并持有该进程句柄；PID 复用时 `HasExited` 仍指向原进程。启动器在 `claim` 前以及 `CreateProcessW` 前各用这个句柄复检一次宿主；发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。
+宿主记录在拉起启动器**之前**写入，因此"没有收据"本身不构成未启动证明：启动器可能已spawn但还没走到 `claim`。`closedAt` 由宿主在启动器进程 `close` 时写入（spawn 失败时也立即写入并记 `spawnError`）；`claim` 先于 `CreateProcessW`，所以"启动器已退出 + 无任何收据"可以安全判定为从未启动，也不会与迟到启动竞争。
 
-取消由宿主写 `<auditDir>/<launchId>.cancel` 哨兵，启动器在等待循环里轮询到后终止 Job，写 `closed` / `disposition=cancelled` / `activeProcesses=0` 收据；宿主在宽限期后才回退到杀进程树。
+宿主在拉起启动器时传 `--host-pid`，并持有该进程句柄；PID 复用时 `HasExited` 仍指向原进程。启动器在 `claim` 前以及 `CreateProcessW` 前各用这个句柄复检一次宿主；发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明"什么都没跑"。
+
+取消由宿主写 `<auditDir>/<launchId>.cancel` 哨兵，启动器在等待循环里轮询到后终止 Job，写 `closed` / `disposition=cancelled` / `exitCode=130` / `activeProcesses=0` 收据；宿主在宽限期后才回退到杀进程树。检查执行器把停止通道注册进进程登记（`ProcessRegistry.killOpen` 优先走哨兵而不是杀树），因此 `cancelTask` 的取消总是让启动器自己写绑定收据，而不是把收据窗口留在未闭合状态。
 
 **边界（宿主死亡）**：如果宿主终止时把启动器一起终止（同一 Job/进程树，例如测试夹具直接杀宿主），启动器没有机会写 `closed` 收据，证据停在 `claim`（无法确认），实例保持阻止。这与“启动器自身被杀”是同一条边界，属于失败关闭；只有启动器幸存到复检时才会写 `host-gone`。没有人工放行开关。
 

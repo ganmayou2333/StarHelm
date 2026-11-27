@@ -8,7 +8,11 @@ import { isCompletionId, readCheckCompletion } from './check-completion.js';
 const execFileAsync = promisify(execFile);
 
 export interface SupervisedCheck {
-  completionId: string;
+  /**
+   * Durable completion receipt id. Omit it when the bound launch receipt is the
+   * durable proof for this process; the stop channel still works while live.
+   */
+  completionId?: string;
   /** Idempotent stop request via the live launcher channel, never a PID kill. */
   requestStop(): void;
 }
@@ -71,7 +75,9 @@ export class ProcessRegistry {
   }
 
   track(taskId: string, pid: number, role: string, command: unknown, supervision?: SupervisedCheck): number {
-    if (supervision && !isCompletionId(supervision.completionId)) throw new Error('invalid supervised check completion ID');
+    if (supervision?.completionId !== undefined && !isCompletionId(supervision.completionId)) {
+      throw new Error('invalid supervised check completion ID');
+    }
     const id = this.store.addProcess(taskId, pid, role, command, this.now().toISOString(), supervision?.completionId ?? null);
     if (supervision) this.ownedStops.set(id, () => supervision.requestStop());
     return id;
@@ -111,9 +117,11 @@ export class ProcessRegistry {
   async killOpen(taskId?: string): Promise<{ attempted: number; unconfirmed: number[] }> {
     const open = this.open(taskId);
     for (const row of open) {
-      if (row.completion_id !== null) {
-        // After restart we have no live control channel. A recycled PID must never be signalled.
-        this.ownedStops.get(row.id)?.();
+      const stop = this.ownedStops.get(row.id);
+      if (stop) {
+        // A live stop channel exists: ask the launcher to wind down and write
+        // its own bound closed receipt instead of killing the tree outright.
+        stop();
       } else if (this.control.isAlive(row.pid)) {
         await this.control.killTree(row.pid);
       }

@@ -17,7 +17,13 @@ function writeJson(file: string, value: unknown): void {
   renameSync(temporary, file);
 }
 
-function writeReceipt(auditDir: string, launchId: string, taskId: string | null, overrides: Record<string, unknown> = {}): void {
+function writeReceipt(
+  auditDir: string,
+  launchId: string,
+  taskId: string | null,
+  overrides: Record<string, unknown> = {},
+  hostOverrides: Record<string, unknown> = {},
+): void {
   const launcherSha256 = 'a'.repeat(64);
   const configSha256 = 'b'.repeat(64);
   const host = {
@@ -30,6 +36,7 @@ function writeReceipt(auditDir: string, launchId: string, taskId: string | null,
     launcherSha256,
     configSha256,
     startedAt: new Date().toISOString(),
+    ...hostOverrides,
   };
   writeJson(path.join(auditDir, `host-${launchId}.json`), host);
   const receipt = {
@@ -90,21 +97,29 @@ test('no launch record means the task never started and does not block recovery'
   assert.equal(task.status, 'awaiting_approval');
 });
 
-test('timeout and cancel receipts are confirmed only with zero active processes', (t) => {
+test('timeout and cancel receipts are confirmed only with zero active processes and a real exit', (t) => {
   const auditDir = path.join(temporaryAuditRoot(), 'timeout-cancel');
   mkdirSync(auditDir, { recursive: true });
   writeReceipt(auditDir, 'timeout-1', 'task-timeout', {
     stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'timeout', exitCode: 123,
   });
   writeReceipt(auditDir, 'cancel-1', 'task-cancel', {
-    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: null,
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: 130,
   });
   writeReceipt(auditDir, 'cancel-uncertain', 'task-cancel-2', {
-    stage: 'closed', confirmed: true, activeProcesses: 1, disposition: 'cancelled', exitCode: null,
+    stage: 'closed', confirmed: true, activeProcesses: 1, disposition: 'cancelled', exitCode: 130,
+  });
+  writeReceipt(auditDir, 'cancel-no-exit', 'task-cancel-3', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'cancelled', exitCode: null,
   });
   const evidence = readLaunchEvidence([auditDir]);
-  assert.equal(evidence.filter((item) => item.status === 'confirmed').length, 2);
-  assert.equal(evidence.filter((item) => item.status === 'unconfirmed').length, 1);
+  const statuses = Object.fromEntries(evidence.map((item) => [item.host?.launchId, item.status]));
+  assert.deepEqual(statuses, {
+    'timeout-1': 'confirmed',
+    'cancel-1': 'confirmed',
+    'cancel-uncertain': 'unconfirmed',
+    'cancel-no-exit': 'unconfirmed',
+  });
 });
 
 test('only a launch-bound closed receipt with zero active processes clears the barrier', async (t) => {
@@ -139,7 +154,7 @@ test('only a launch-bound closed receipt with zero active processes clears the b
   assert.ok(readFileSync(path.join(auditDir, 'host-launch-mismatch-1.json'), 'utf8').length > 0);
 });
 
-test('a host record without any claim means the launch never started', async (t) => {
+test('a host record without a receipt or a host-observed exit stays unconfirmed', async (t) => {
   const workspace = createWorkspace();
   t.after(() => workspace.cleanup());
   const auditDir = path.join(workspace.root, 'audit');
@@ -150,7 +165,9 @@ test('a host record without any claim means the launch never started', async (t)
   await first.rejectTask(task.id, { rejectedBy: 'test', reason: 'never launched' });
   first.close();
 
-  const launchId = 'launch-never-started';
+  // The host record is written before spawn: until the launcher exit is
+  // observed, a spawned-but-quiet launcher could still write a claim.
+  const launchId = 'launch-quiet-launcher';
   writeJson(path.join(auditDir, `host-${launchId}.json`), {
     schemaVersion: 1,
     launchId,
@@ -165,13 +182,113 @@ test('a host record without any claim means the launch never started', async (t)
 
   const evidence = readLaunchEvidence([auditDir]);
   assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /claim/iu);
+
+  const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
+  t.after(() => second.close());
+  await rejectsWith(second.createTask({ goal: 'late launch must not be excluded' }), 'PROCESS_UNCONFIRMED');
+  await rejectsWith(
+    second.resolveInterruption(task.id, { confirmProcessesStopped: true }),
+    'PROCESS_UNCONFIRMED',
+  );
+});
+
+test('a host-observed launcher exit without a claim proves the launch never started', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const auditDir = path.join(workspace.root, 'audit');
+  mkdirSync(auditDir, { recursive: true });
+
+  const first = await openInstance(workspace);
+  const task = await first.createTask({ goal: 'launcher exited before its claim' });
+  await first.rejectTask(task.id, { rejectedBy: 'test', reason: 'never launched' });
+  first.close();
+
+  const launchId = 'launch-never-started';
+  writeJson(path.join(auditDir, `host-${launchId}.json`), {
+    schemaVersion: 1,
+    launchId,
+    taskId: task.id,
+    checkId: null,
+    receiptPath: path.join(auditDir, `${launchId}.receipt.json`),
+    auditPath: path.join(auditDir, `${launchId}.audit.json`),
+    launcherSha256: 'a'.repeat(64),
+    configSha256: 'b'.repeat(64),
+    startedAt: new Date().toISOString(),
+    closedAt: new Date().toISOString(),
+  });
+
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
   assert.equal(evidence[0].status, 'never-started');
-  assert.match(evidence[0].reason, /no claim/iu);
+  assert.match(evidence[0].reason, /host-observed launcher exit/iu);
 
   const second = await openInstance(workspace, { launchReceiptDirs: [auditDir] });
   t.after(() => second.close());
   const next = await second.createTask({ goal: 'allowed because nothing ever started' });
   assert.equal(next.status, 'awaiting_approval');
+});
+
+test('refusal receipts are confirmed only with a host-observed launcher exit', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'refused');
+  mkdirSync(auditDir, { recursive: true });
+  writeReceipt(auditDir, 'refuse-observed', 'task-refused', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'refused', exitCode: 0, pid: null,
+  }, { closedAt: new Date().toISOString() });
+  writeReceipt(auditDir, 'refuse-unobserved', 'task-refused-2', {
+    stage: 'closed', confirmed: true, activeProcesses: 0, disposition: 'refused', exitCode: 0, pid: null,
+  });
+  const evidence = readLaunchEvidence([auditDir]);
+  const statuses = Object.fromEntries(evidence.map((item) => [item.host?.launchId, item.status]));
+  assert.deepEqual(statuses, { 'refuse-observed': 'confirmed', 'refuse-unobserved': 'unconfirmed' });
+});
+
+test('only a bound host-gone receipt without a pid proves a launch never started', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'no-start');
+  mkdirSync(auditDir, { recursive: true });
+  const closed = { stage: 'closed', confirmed: true, activeProcesses: 0, exitCode: 0, pid: null };
+  writeReceipt(auditDir, 'proved-no-start', 'task', { ...closed, disposition: 'host-gone' });
+  writeReceipt(auditDir, 'contradictory-host-gone', 'task', { ...closed, disposition: 'host-gone', pid: 42 });
+  writeReceipt(auditDir, 'closed-no-disposition', 'task', { ...closed, disposition: null, exitCode: 0 });
+  const evidence = readLaunchEvidence([auditDir]);
+  const statuses = Object.fromEntries(evidence.map((item) => [item.host?.launchId, item.status]));
+  assert.deepEqual(statuses, {
+    'proved-no-start': 'never-started',
+    'contradictory-host-gone': 'unconfirmed',
+    'closed-no-disposition': 'unconfirmed',
+  });
+});
+
+test('a host record whose launchId does not bind its filename is unconfirmed', (t) => {
+  const auditDir = path.join(temporaryAuditRoot(), 'misbound');
+  mkdirSync(auditDir, { recursive: true });
+  writeJson(path.join(auditDir, 'host-launch-a.json'), {
+    schemaVersion: 1,
+    launchId: 'launch-b',
+    taskId: null,
+    checkId: null,
+    receiptPath: path.join(auditDir, 'launch-b.receipt.json'),
+    auditPath: path.join(auditDir, 'launch-b.audit.json'),
+    launcherSha256: 'a'.repeat(64),
+    configSha256: 'b'.repeat(64),
+    startedAt: new Date().toISOString(),
+    closedAt: new Date().toISOString(),
+  });
+  const evidence = readLaunchEvidence([auditDir]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.match(evidence[0].reason, /malformed/iu);
+});
+
+test('an audit directory that cannot be read is an unconfirmed evidence entry, not empty', (t) => {
+  const root = temporaryAuditRoot();
+  const missing = path.join(root, 'missing');
+  const evidence = readLaunchEvidence([missing]);
+  assert.equal(evidence.length, 1);
+  assert.equal(evidence[0].status, 'unconfirmed');
+  assert.equal(evidence[0].host, null);
+  assert.match(evidence[0].reason, /cannot be read/iu);
 });
 
 test('a receipt without its host record blocks new tasks', async (t) => {
