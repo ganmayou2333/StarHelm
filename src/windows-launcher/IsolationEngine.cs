@@ -202,18 +202,34 @@ internal static unsafe class IsolationEngine
   {
     string systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
     string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-    var text = new StringBuilder();
-    text.Append("DOTNET_EnableDiagnostics=0\0");
-    text.Append("LOCALAPPDATA=").Append(local).Append('\0');
-    text.Append("SystemRoot=").Append(systemRoot).Append('\0');
+    var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+      ["DOTNET_EnableDiagnostics"] = "0",
+      ["LOCALAPPDATA"] = local,
+      ["SystemRoot"] = systemRoot,
+    };
+    if (string.Equals(config.TokenMode ?? "appcontainer", "job-only", StringComparison.Ordinal))
+    {
+      // A job-only payload keeps the caller's token and carries its own sandbox,
+      // so it needs the ordinary Windows environment. Without SystemDrive/TEMP/
+      // USERPROFILE its tools resolve literal "%SystemDrive%" paths inside the
+      // working copy: a real Codex CLI wrote a stray directory there.
+      foreach (string name in new[] { "SystemDrive", "PATH", "TEMP", "TMP", "USERPROFILE", "USERNAME", "COMSPEC", "PATHEXT", "ProgramData", "ProgramFiles" })
+      {
+        string? value = Environment.GetEnvironmentVariable(name);
+        if (!string.IsNullOrEmpty(value)) values[name] = value;
+      }
+    }
     if (config.EnvAllowlist is not null)
       foreach (string name in config.EnvAllowlist)
       {
-        if (!ConfigLoader.IsAllowedEnvName(name)) continue;
+        if (!ConfigLoader.IsAllowedEnvName(name) || values.ContainsKey(name)) continue;
         string? value = Environment.GetEnvironmentVariable(name);
         if (string.IsNullOrEmpty(value)) continue;
-        text.Append(name).Append('=').Append(value).Append('\0');
+        values[name] = value;
       }
+    var text = new StringBuilder();
+    foreach (var pair in values) text.Append(pair.Key).Append('=').Append(pair.Value).Append('\0');
     text.Append('\0');
     return text.ToString();
   }
