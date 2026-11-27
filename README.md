@@ -189,7 +189,7 @@ worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件�
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **生产隔离启动路径**：正式检查、Codex 只读和 Codex 受限写入需要分别接入并验证。单一机制探针、固定夹具或证明文件都不能替代对实际启动路径的验证。
+1. **生产隔离启动路径**：仓库已提供[可单独安装和验证的 Windows 启动器](src/windows-launcher/README.md)。正式检查、Codex 只读和 Codex 受限写入仍需分别接入并验证；启动器、固定夹具或证明文件都不能让任一生产用途自动放行。
 2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
 3. **通用 Windows 检查**：已有 [AppContainer + Job Object 实验记录](experiments/windows-isolation/README.md)，仍需验证真实工具链（如 `npm test`）、真实仓库输入与临时输出策略，以及隔离帮助程序异常退出后的进程树退出确认。
 4. **进程树退出边界**：Windows 测试适配器绑定启动器写入的 Job 完成凭据；启动器崩溃且凭据缺失时，即使 PID 已消失，仍阻止新任务和工作树清理。默认路径仍不能用 `taskkill /T /F` 或 PID 探测证明整棵进程树退出。生产需要独立监督器或等效机制提供可恢复的退出证明。
@@ -210,6 +210,9 @@ src/
   lock.ts        跨进程锁文件
   processes.ts   子进程登记、存活探测、树杀
   isolation.ts   强制启动路径模型（私有 brand + 硬拒绝状态）
+  windows-launcher.ts  Windows 可信启动器的验证与 binding（仅代码调用，不由配置注册）
+src/windows-launcher/  AppContainer + Job Object 启动器与安装/验证说明
+scripts/install-windows-launcher.ps1  发布、安装并校验启动器
   permissions.ts 权限闸门：验证记录 + enforcement 绑定
   checks.ts      独立正式检查执行器（默认，受闸门保护）
   check-completion.ts  校验 Windows 实验启动器的 Job 完成凭据

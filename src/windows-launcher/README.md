@@ -1,0 +1,112 @@
+# 可信 Windows 隔离启动路径（Issue #2）
+
+这是 StarHelm 的**启动路径实现**，不是生产执行器。它只证明一个真实启动器能在 Windows 上施加 AppContainer + Job Object 限制，并且在不满足信任条件时于子进程创建前拒绝。正式检查、Codex 只读和 Codex 写入仍由各自的闸门拒绝，直到对应 Issue 单独验收。
+
+## 受信任主体与边界
+
+| 对象 | 信任规则 |
+| --- | --- |
+| 安装者 | 运行安装脚本的本地交互用户；只有该用户、SYSTEM、Administrators 能写安装目录。更新必须发布到新版本目录并更新配置哈希。 |
+| 启动器 | 自包含 `win-x64` 发布的 `StarHelmLauncher.exe`。配置固定其 SHA-256；替换或篡改后 `verify` 失败，且 `spawn` 不会创建。 |
+| 配置 | 必须位于仓库外，目录 ACL 不允许其他 SID 写入。配置固定用途、可执行文件、允许根目录、审计目录与证据路径。 |
+| 可执行文件 | 按绝对路径 + SHA-256 白名单；不在名单内即拒绝。启动器在恢复子进程前验证其令牌属于指定 AppContainer、零 capability，并且已在 Job 中。 |
+| 工作目录 | 必须在 `allowedRoots` 内且 ACL 可信；AppContainer 只获得该目录的 Modify 权限和 Low IL，退出时撤销该次授权。 |
+| 审计目录 | 必须位于仓库外且 ACL 可信；每次启动写独立 JSON 记录退出码、耗时、Job 活跃进程数与配置哈希。 |
+| 证明文件 | `evidencePath` 只是测量记录，不能替代启动器、配置或 ACL 校验。只有证明文件而无可信启动器时一律拒绝。 |
+| 用途 | `checks`、`codex-readonly`、`codex-write` 是三个独立用途；配置用途与调用用途不一致时拒绝。 |
+
+没有普通子进程回退、全权限开关，也不接受任意命令。固定测试载荷只用于验收，不注册为生产执行器。
+
+写权限判定只看原子写位（`WriteData`/`AppendData`/`WriteExtendedAttributes`/`WriteAttributes`/`Delete`/`DeleteSubdirectoriesAndFiles`/`ChangePermissions`/`TakeOwnership`）。`Modify`、`FullControl` 这类组合值同时包含读位，放进相交掩码会把只读 ACE 误判成写权限，因此不参与判定。
+
+## 安装
+
+在 Windows x64、.NET 10 SDK 环境，从仓库根目录运行：
+
+```powershell
+pwsh .\scripts\install-windows-launcher.ps1 `
+  -ConfigPath C:\starhelm-instance\launcher.json `
+  -AuditDir C:\starhelm-instance\audit `
+  -EvidencePath C:\starhelm-instance\launcher-evidence.txt `
+  -AllowedRoot G:\tmp\starhelm-worktrees `
+  -Executable (Get-Command node.exe).Source
+```
+
+脚本会自包含发布、把启动器安装到 `%LOCALAPPDATA%\StarHelm\launcher\v1`，收紧 ACL，写入独立的 `install-manifest.json`（固定 `.exe + .dll` 哈希与安装路径），写入带同一哈希的配置，并执行 `verify`。输出包含安装路径、清单路径和 `LAUNCHER_SHA256`。
+
+宿主在调用 `verify` 前，以及每次 `run` 前，独立读取该清单并重新核对启动器身份与 ACL；这一步不调用也不信任待验证启动器的自证。受保护安装目录、配置和审计目录只允许当前用户、SYSTEM、Administrators 写入；任务工作目录额外只接受本次 `verify` 返回的 profile SID 写入。任意 AppContainer SID 的写权限不算可信，其他 SID 的写权限会在启动前拒绝。
+
+其他用途需要各自独立的配置与证据；不要用 `checks` 配置启动 Codex。
+
+## AppContainer profile 生命周期
+
+启动器先调用 `CreateAppContainerProfile`；只有明确返回 `0x800700B7`（已存在）时才调用 `DeriveAppContainerSidFromAppContainerName`。其他创建错误直接拒绝。创建和重用两条路径都必须用 `GetAppContainerFolderPath` 解析 profile 目录；只拿到 SID 不算初始化成功。`verify` 的 JSON 和 stderr 会记录 `created/reused`、`createHResult`、`deriveHResult` 与 `folderResolved`。
+
+固定载荷在本机 AppContainer 中需要用 `--preserve-symlinks-main` 运行，否则 Node 对 `C:\` 的 `lstat` 会得到 `EPERM`。这是被测工具链的限制，不是生产放行规则。
+
+## 验证
+
+```powershell
+& "$env:LOCALAPPDATA\StarHelm\launcher\v1\StarHelmLauncher.exe" verify --config C:\starhelm-instance\launcher.json
+```
+
+成功时返回 `trusted: true`、绑定后的 `profileSid` 与启动器哈希。Node 侧通过 `loadWindowsLauncherEnforcement()` 再次核对二进制哈希、配置用途和验证结果，然后才铸出带私有 brand 的 `IsolationEnforcement`。配置或普通对象不能构造该对象。
+
+## 启动收据（Issue #3）
+
+每次 `run` 由宿主生成 `launchId`，并在审计目录写宿主记录 `host-<launchId>.json`。启动器分三次原子覆盖写 `<launchId>.receipt.json`：
+
+- `claim`：进入执行阶段的第一步，早于 profile 校验、工作目录授权和可执行文件暂存；
+- `armed`：验证 AppContainer token 且进程在 Job 中之后、恢复线程之前；
+- `closed`：Job 已终止并确认 `activeProcesses = 0` 之后。
+
+只有 `stage=closed`、`confirmed=true`、`activeProcesses=0`，且 `launcherSha256` / `configSha256` 与宿主记录一致的收据才算确认退出。重启恢复时，未闭合收据会阻止新任务和清理；PID 消失或人工确认不算证明。
+
+判定分三种结果，新任务准入、`runTask` 与 worktree 清理都直接读这套证据，不依赖内存屏障或任务终态：
+
+| 结果 | 依据 | 效果 |
+| --- | --- | --- |
+| 从未启动 | 有宿主记录但没有任何收据（启动器进入 `Run` 后第一步就写 `claim`，因此无 `claim` 即未进入执行阶段） | 放行 |
+| 已确认退出 | `closed` + `confirmed` + `activeProcesses=0` + 与宿主记录的 `launchId`、`launcherSha256`、`configSha256` 全部一致 | 放行 |
+| 无法确认 | `claim`/`armed` 未闭合、活动进程数非 0、绑定不匹配、收据或宿主记录存在但不可解析、或只有收据没有宿主记录 | 阻止新任务、`runTask`；该任务及无任务归属证据下的 worktree 清理也被阻止 |
+
+宿主在拉起启动器时传 `--host-pid`，并持有该进程句柄；PID 复用时 `HasExited` 仍指向原进程。启动器在 `claim` 前以及 `CreateProcessW` 前各用这个句柄复检一次宿主；发现宿主已不在时不会创建载荷，而是写一条 `closed` / `disposition=host-gone` / `activeProcesses=0` 的收据，让后续恢复能证明“什么都没跑”。
+
+取消由宿主写 `<auditDir>/<launchId>.cancel` 哨兵，启动器在等待循环里轮询到后终止 Job，写 `closed` / `disposition=cancelled` / `activeProcesses=0` 收据；宿主在宽限期后才回退到杀进程树。
+
+**边界（宿主死亡）**：如果宿主终止时把启动器一起终止（同一 Job/进程树，例如测试夹具直接杀宿主），启动器没有机会写 `closed` 收据，证据停在 `claim`（无法确认），实例保持阻止。这与“启动器自身被杀”是同一条边界，属于失败关闭；只有启动器幸存到复检时才会写 `host-gone`。没有人工放行开关。
+
+生产接线：`loadWindowsLauncherEnforcement()` 会把配置里的 `auditDir` 带在 `IsolationEnforcement` 上，`StarHelm.open()` 自动把它并入 `launchReceiptDirs`；显式传入的 `launchReceiptDirs` 仍会合并。这样适配器不必再记一份审计目录，否则证据检查会静默空转。
+
+## 工作目录授权生命周期（Issue #2）
+
+同一用途的多个任务共用一个 AppContainer profile，也就是共用同一个 SID。因此工作目录的 Modify 授权必须与单次启动同生共死，否则后续任务能读写前一任务保留的 worktree。
+
+**门禁作用域是 profile，不是工作目录。** 台账位于 `%LOCALAPPDATA%\StarHelm\grants\<profileSid>\`，与配置文件、审计目录无关，换目录、换配置或换审计目录都绕不过去：
+
+- 互斥：启动前先独占打开该目录下的 `lease.lock`（`FileShare.None`）。拿不到就说明同 profile 已有启动在进行，直接拒绝；检查台账与登记新授权都在这个租约内完成，两个启动不可能同时通过。
+- 来源：profile 必须带本版本写入的 `profile.marker`。`verify` 观察到 profile 由本版本创建时写这个标记；profile 已存在但没有标记时，返回 `profile:provenance-unconfirmed` 并拒绝。
+- 拒绝：台账里只要存在任一 `*.json`（包括别的目录的、上一次遗留的），就拒绝本次启动，并在错误里列出记录路径、workDirectory、launchId 与 pid。记录无法读取或无法解析同样拒绝，不猜测状态。
+- 旧记录：上一版把记录写在 `<auditDir>/grants/`。启动时扫描当前配置的这个目录，发现属于同一 SID 的旧记录即拒绝。**这个扫描只覆盖配置里的审计目录**，换审计目录就看不到旧记录；这种情况由上面的来源检查兜住：旧 profile 没有标记，直接拒绝。
+- 授权：先写记录，再加 `Modify (OI)(CI)` 与 Low IL。只添加本次需要的 ACE，不动原有 ACL；工作目录本来就对该 SID 有写权限时直接拒绝。
+- 释放：Job 归零后移除本次添加的那条 ACE（继承 ACE 会随目录写回传播到子项），复查该 SID 已无写权限，再删除记录并释放租约。任一步失败都保留记录、释放租约并以非零码退出。
+- 证明边界：Job 已结束、载荷 PID 消失、退出收据已闭合都**不能**代替“ACL 已释放”。只有复查通过并删掉记录才算释放；否则该 profile 的后续启动一律拒绝。
+- 覆盖范围：正常退出、超时（退出码 `123`）、载荷崩溃、CreateProcessW 失败都会走同一释放路径。宿主直接杀死启动器时释放无法执行，记录与 ACE 都会留下，之后该 profile 的任何启动都会被拒，需要人工处理。
+- 人工处理：先确认对应进程已退出，用 `icacls <workDirectory> /remove:<profileSid>` 去掉该 ACE，再删除该 SID 台账目录下的对应 `*.json`。只删记录而不删 ACE 会让旧目录继续可写，属于错误操作。
+- 仍在的残留：为到达工作目录、审计目录与运行时目录添加的 `Traverse` ACE，以及 Low IL 标签，退出后不回收。它们只允许穿过目录，不授予读取、写入或列目录；回收会与并发启动的其他任务冲突。
+
+## 升级路径与 profile 来源（Issue #2）
+
+台账放在 `%LOCALAPPDATA%\StarHelm\grants\<profileSid>\`，`profile.marker` 是“该 profile 由本版本创建”的唯一凭据。
+
+- **支持**：用新的 `-Version` 重新安装。脚本的 profileName 是 `StarHelmLauncher-<Version>`，新版本即新 profile、新 SID；旧版本授予的 ACE 属于旧 SID，新任务既不会被放行到旧目录，也无法读写旧任务保留的 worktree。
+- **不支持**：沿用旧 profileName。profile 已存在但没有 `profile.marker` 时一律拒绝。旧版可能在任意目录授予过该 SID，本版本无法枚举，扫描当前审计目录也不足以证明已清理，因此本轮不提供自动收养（adopt）。
+- **安装阶段**：目标 `AuditDir` 下存在 `grants/*.json` 时，安装脚本在发布之前失败，列出记录并提示先核实、移除对应 ACE、再删除记录；脚本不会自动删除记录，也不会批量修改 ACL。
+- **人工清理旧记录**：按记录里的 `workDirectory` 找到目录，用 `icacls <dir> /remove:<profileSid>` 去掉该 SID 的授权，确认后删除记录文件。只删记录会留下授权，属于错误操作。
+- **仍未覆盖**：如果旧版授予过某个目录、记录又已被删除，本版本没有任何线索能发现那个目录；它既没有记录也没有标记。这类目录只能靠人工核对或整机重建，不能视为已隔离。
+
+## 审计与未验证边界
+
+每次 `run` 的审计 JSON 位于 `auditDir`。退出码 `2` 表示信任校验拒绝（载荷尚未启动），`123` 表示超时，其余为子进程退出码。
+
+本启动路径尚不等于：正式检查执行器、Codex 只读/写入执行器、任意工具链兼容、跨重启进程树证明（Issue #3）、或全面网络隔离。工具有限环境中的 Node 路径解析限制仍需单独处理。

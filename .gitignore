@@ -1,6 +1,8 @@
 # Build output
 dist/
 node_modules/
+src/windows-launcher/bin/
+src/windows-launcher/obj/
 
 # StarHelm local test instances
 .starhelm/

@@ -12,6 +12,7 @@ import {
   type CheckConfig,
   type ExecutionAgent,
   type HelmAgent,
+  type IsolationEnforcement,
   type StarHelmConfig,
   type StarHelmError,
   type TaskSnapshot,
@@ -117,6 +118,8 @@ export async function openInstance(
     isPidAlive?: (pid: number) => boolean;
     instanceId?: string;
     onEvent?: (event: unknown) => void;
+    launchReceiptDirs?: string[];
+    isolationEnforcement?: IsolationEnforcement;
   } = {},
 ): Promise<StarHelm> {
   return StarHelm.open({
@@ -127,6 +130,8 @@ export async function openInstance(
     ...(options.isPidAlive ? { isPidAlive: options.isPidAlive } : {}),
     ...(options.instanceId ? { instanceId: options.instanceId } : {}),
     ...(options.onEvent ? { onEvent: options.onEvent } : {}),
+    ...(options.launchReceiptDirs ? { launchReceiptDirs: options.launchReceiptDirs } : {}),
+    ...(options.isolationEnforcement ? { isolationEnforcement: options.isolationEnforcement } : {}),
   });
 }
 

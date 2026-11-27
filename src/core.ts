@@ -18,6 +18,7 @@ import {
   type HelmScope,
 } from './agents.js';
 import { LocalCheckExecutor } from './checks.js';
+import { readLaunchEvidence, type LaunchEvidence } from './windows-launcher.js';
 import {
   checkSnapshot,
   commandLineOf,
@@ -79,6 +80,8 @@ export interface StarHelmOptions {
   instanceId?: string;
   isPidAlive?: (pid: number) => boolean;
   onEvent?: (event: StarHelmEvent) => void;
+  /** Trusted launcher audit directories whose durable exit receipts are checked on recovery. */
+  launchReceiptDirs?: string[];
 }
 
 export interface StarHelmEvent {
@@ -262,6 +265,7 @@ export class StarHelm {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly instanceId: string;
   private readonly onEvent: ((event: StarHelmEvent) => void) | undefined;
+  private readonly launchReceiptDirs: string[];
   private lockDepth = 0;
   private closed = false;
 
@@ -277,6 +281,7 @@ export class StarHelm {
     now: () => Date;
     instanceId: string;
     onEvent?: (event: StarHelmEvent) => void;
+    launchReceiptDirs: string[];
   }) {
     this.config = options.config;
     this.helm = options.helm;
@@ -289,6 +294,7 @@ export class StarHelm {
     this.instanceId = options.instanceId;
     this.onEvent = options.onEvent;
     this.gate = options.gate;
+    this.launchReceiptDirs = options.launchReceiptDirs;
     this.processes = new ProcessRegistry(options.store, options.control, options.now);
   }
 
@@ -348,6 +354,13 @@ export class StarHelm {
       gate,
       now,
       instanceId,
+      launchReceiptDirs: [...new Set([
+        ...(options.launchReceiptDirs ?? []),
+        // A real launcher knows where it writes its host records and receipts;
+        // wire that directory automatically so evidence checks cannot silently
+        // no-op when the caller forgets the separate option.
+        ...(options.isolationEnforcement?.auditDir ? [options.isolationEnforcement.auditDir] : []),
+      ])],
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });
     await instance.recoverOnOpen();
@@ -421,6 +434,39 @@ export class StarHelm {
     }
   }
 
+  private unconfirmedLaunches(taskId?: string): LaunchEvidence[] {
+    return readLaunchEvidence(this.launchReceiptDirs).filter((item) => {
+      if (item.status !== 'unconfirmed') return false;
+      if (!taskId) return true;
+      // Evidence without a task binding could belong to the task being cleaned
+      // up or resolved. Dropping it would let scoped cleanup delete a worktree
+      // while a process may still be running, so treat it as blocking.
+      if (item.host === null || typeof item.host.taskId !== 'string') return true;
+      return item.host.taskId === taskId;
+    });
+  }
+
+  /**
+   * Reads the durable launch evidence directly. The persisted barrier is only a
+   * cached projection: a missing or stale barrier must never admit a launch whose
+   * process tree exit is unconfirmed.
+   */
+  private assertNoUnconfirmedLaunches(taskId?: string): void {
+    const pending = this.unconfirmedLaunches(taskId);
+    if (pending.length === 0) return;
+    const launchId = pending[0].host?.launchId ?? 'receipt-only';
+    const unattributed = taskId !== undefined && pending[0].host?.taskId !== taskId;
+    fail(
+      ErrorCode.ProcessUnconfirmed,
+      taskId
+        ? unattributed
+          ? `task ${taskId} is blocked by a launch that cannot be attributed to a task: ${pending[0].reason}`
+          : `task ${taskId} has a launch without a bound exit proof: ${pending[0].reason}`
+        : `new tasks are blocked: launch ${launchId} has no bound exit proof (${pending[0].reason})`,
+      { taskId: taskId ?? null, launchId, reason: pending[0].reason },
+    );
+  }
+
   private assertNoBarrier(): void {
     this.refreshProcessBarrier();
     const barrier = this.readBarrier();
@@ -432,11 +478,12 @@ export class StarHelm {
     );
   }
 
-  private persistProcessBarrier(taskId: string, pids: number[]): void {
-    if (pids.length === 0 || this.readBarrier()) return;
+  private persistProcessBarrier(taskId: string, pids: number[], reason?: string): void {
+    if (pids.length === 0 && !reason) return;
+    if (this.readBarrier()) return;
     const barrier: ProcessBarrier = {
       taskId,
-      reason: '无法确认进程树已退出；已阻止新的任务',
+      reason: reason ?? '无法确认进程树已退出；已阻止新的任务',
       pids,
       at: this.now().toISOString(),
     };
@@ -484,6 +531,7 @@ export class StarHelm {
 
     return this.withLock('create', async () => {
       this.assertNoBarrier();
+      this.assertNoUnconfirmedLaunches();
       this.assertNoActiveTask();
 
       const facts = await assertRepository(this.config.repoPath);
@@ -747,6 +795,7 @@ export class StarHelm {
         });
       }
       this.assertNoBarrier();
+      this.assertNoUnconfirmedLaunches();
       const active = this.store.getMeta(ACTIVE_TASK_KEY);
       if (active && active !== taskId) {
         fail(ErrorCode.TaskBusy, `StarHelm is busy with task ${active}`, { activeTaskId: active });
@@ -1520,6 +1569,14 @@ export class StarHelm {
         recovered.push({ taskId: row.id, previousStatus: row.status, uncertainPids });
       }
 
+      for (const launch of this.unconfirmedLaunches()) {
+        const taskId = launch.host?.taskId ?? 'unknown';
+        const launchId = launch.host?.launchId ?? 'receipt-only';
+        this.persistProcessBarrier(taskId, [],
+          `launch ${launchId} has no bound exit receipt (${launch.reason}); new tasks and cleanup are blocked`);
+        this.emit(taskId, 'instance.blocked', { launchId, reason: launch.reason });
+      }
+
       const activeId = this.store.getMeta(ACTIVE_TASK_KEY);
       if (activeId) {
         const row = this.store.getTask(activeId);
@@ -1560,6 +1617,7 @@ export class StarHelm {
           { taskId, pids: unconfirmed.map((process) => process.pid) },
         );
       }
+      this.assertNoUnconfirmedLaunches(taskId);
       if (barrier?.taskId === taskId) this.store.deleteMeta(BARRIER_KEY);
       this.emit(taskId, 'task.interruption_resolved', { taskId });
       return this.snapshot(taskId);
@@ -1592,6 +1650,7 @@ export class StarHelm {
       if (barrier?.taskId === taskId || unconfirmed.length > 0) {
         fail(ErrorCode.ProcessUnconfirmed, 'confirm process exit before cleaning up this worktree', { taskId, pids: unconfirmed, barrier: this.readBarrier() });
       }
+      this.assertNoUnconfirmedLaunches(taskId);
       const worktreePath = row.worktree_path;
       let worktreeRemoved = false;
       if (existsSync(worktreePath)) {
