@@ -62,6 +62,13 @@ export interface WindowsLauncherOptions {
   configPath: string;
   /** The single purpose this enforcement may be used for. */
   purpose: SpawnPurpose;
+  /**
+   * The mechanism the caller's configuration declared for this launch path.
+   * When it is supplied it must equal the mechanism inside the verified launcher
+   * config: a read-only path must not silently bind to a different mechanism
+   * than the one it claims.
+   */
+  declaredMechanism?: string;
   /** Maximum lifetime of one launched process, in milliseconds. */
   timeoutMs?: number;
   verifyTimeoutMs?: number;
@@ -433,6 +440,12 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
   if (config.purpose !== options.purpose) {
     fail(ErrorCode.PermissionUnverified, 'launcher config purpose does not match the requested purpose');
   }
+  if (options.declaredMechanism !== undefined && options.declaredMechanism !== config.mechanism) {
+    fail(
+      ErrorCode.PermissionUnverified,
+      `declared launch-path mechanism ${options.declaredMechanism} does not match the verified launcher mechanism ${config.mechanism}`,
+    );
+  }
   let actualHash: string;
   try {
     actualHash = preflightWindowsLauncher({ launcherPath, configPath, config, manifestPath: options.manifestPath }).launcherSha256;
@@ -559,8 +572,15 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
     return child;
   };
 
+  // The enforcement id keeps the historic AppContainer spelling
+  // (`windows-appcontainer-<purpose>-<digest>`) so operator attestations that
+  // were recorded against the already-accepted launch path keep matching. Only
+  // a different mechanism takes a different prefix, because it authorizes a
+  // different boundary and must not inherit that attestation.
+  const idPrefix = config.mechanism === WINDOWS_LAUNCHER_MECHANISM ? 'windows-appcontainer' : config.mechanism;
+
   return createIsolationEnforcement({
-    id: `${config.mechanism}-${options.purpose}-${createHash('sha256').update(`${launcherPath}\0${configPath}`).digest('hex').slice(0, 12)}`,
+    id: `${idPrefix}-${options.purpose}-${createHash('sha256').update(`${launcherPath}\0${configPath}`).digest('hex').slice(0, 12)}`,
     purpose: options.purpose,
     mechanism: config.mechanism,
     measuredAt: config.measuredAt,

@@ -103,6 +103,10 @@ internal static class ConfigLoader
     if (tokenMode != "appcontainer" && tokenMode != "job-only") reasons.Add("config:tokenMode");
     if (tokenMode == "job-only")
     {
+      // A formal check must be confined by StarHelm itself. Job-only confines
+      // the process tree but delegates the write boundary to the payload, so it
+      // can never stand in for the check sandbox.
+      if (config.Purpose == "checks") reasons.Add("config:token-mode-for-checks-purpose");
       if (config.Capabilities is { Count: > 0 }) reasons.Add("config:capabilities-for-job-only");
       if (config.Mechanism != DelegatedMechanism) reasons.Add("config:mechanism-for-token-mode");
     }

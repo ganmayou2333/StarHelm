@@ -67,6 +67,22 @@ if ($AllowedRoot.Count -eq 0 -or $Executable.Count -eq 0) {
 
 }
 
+# The check sandbox must be enforced by StarHelm itself. Job-only confines the
+# process tree but delegates the write boundary to the payload, so it can never
+# stand in for the checks mechanism. Refuse before publishing anything, so a
+# rejected install never overwrites an existing valid install.
+if ($TokenMode -eq 'job-only' -and $Purpose -eq 'checks') {
+
+  throw 'job-only token mode is not allowed for the checks purpose; a formal check must be confined by StarHelm'
+
+}
+
+if ($TokenMode -eq 'job-only' -and $Capability.Count -gt 0) {
+
+  throw 'job-only token mode cannot request AppContainer capabilities'
+
+}
+
 $current = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
 $icacls = Join-Path $env:WINDIR 'System32\icacls.exe'

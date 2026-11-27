@@ -348,6 +348,7 @@ export class StarHelm {
         launcherPath: config.checksLaunchPath.launcherPath,
         configPath: config.checksLaunchPath.configPath,
         purpose: 'checks',
+        declaredMechanism: config.checksLaunchPath.mechanism,
         ...(config.checksLaunchPath.manifestPath ? { manifestPath: config.checksLaunchPath.manifestPath } : {}),
         ...(config.checksLaunchPath.timeoutMs !== undefined ? { timeoutMs: config.checksLaunchPath.timeoutMs } : {}),
         ...(config.checksLaunchPath.verifyTimeoutMs !== undefined
@@ -365,6 +366,7 @@ export class StarHelm {
         launcherPath: config.codexReadonlyLaunchPath.launcherPath,
         configPath: config.codexReadonlyLaunchPath.configPath,
         purpose: 'codex-readonly',
+        declaredMechanism: config.codexReadonlyLaunchPath.mechanism,
         ...(config.codexReadonlyLaunchPath.manifestPath ? { manifestPath: config.codexReadonlyLaunchPath.manifestPath } : {}),
         ...(config.codexReadonlyLaunchPath.timeoutMs !== undefined ? { timeoutMs: config.codexReadonlyLaunchPath.timeoutMs } : {}),
         ...(config.codexReadonlyLaunchPath.verifyTimeoutMs !== undefined

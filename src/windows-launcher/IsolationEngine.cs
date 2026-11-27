@@ -456,25 +456,51 @@ internal static unsafe class IsolationEngine
       if (isAppContainer != 1)
         throw new InvalidOperationException("payload token is not an AppContainer token");
       // The AppContainer SID itself (a single PSID).
-      if (!QueryToken(token, 31, p => new SecurityIdentifier(Marshal.ReadIntPtr(p)).Equals(expected)))
+      if (!QueryToken(token, 31, (p, _) => new SecurityIdentifier(Marshal.ReadIntPtr(p)).Equals(expected)))
         throw new InvalidOperationException("payload token is not the expected AppContainer token");
-      // The token's capability list is exposed as a pointer to the granted
-      // capability SIDs. Its layout is not documented, so the launcher only
-      // checks that the list is present exactly when this purpose asked for
-      // capabilities; the functional proof that the capability took effect is
-      // the real call itself (the model service must answer from inside the
-      // AppContainer).
-      int capabilityMarker = 0;
-      QueryToken(token, 30, p => { capabilityMarker = Marshal.ReadInt32(p); return true; });
-      bool carriesCapabilities = capabilityMarker != 0;
-      if (expectedCapabilitySids.Count == 0 && carriesCapabilities)
-        throw new InvalidOperationException("payload token carries capabilities this purpose did not request");
-      if (expectedCapabilitySids.Count > 0 && !carriesCapabilities)
-        throw new InvalidOperationException("payload token is missing the configured capabilities");
+      // Compare the payload's capability set item by item. A token that merely
+      // "has some capabilities" is not the same as one that carries exactly the
+      // capabilities this purpose asked for, so presence alone is not accepted.
+      var observed = new HashSet<string>(ReadCapabilitySids(token), StringComparer.OrdinalIgnoreCase);
+      var expectedSet = new HashSet<string>(expectedCapabilitySids, StringComparer.OrdinalIgnoreCase);
+      if (!observed.SetEquals(expectedSet))
+        throw new InvalidOperationException(
+          $"payload token capabilities do not match this purpose: expected [{string.Join(", ", expectedSet)}], observed [{string.Join(", ", observed)}]");
     }
   }
 
-  private static bool QueryToken(SafeFileHandle token, int kind, Func<nint, bool> predicate)
+  /// <summary>
+  /// Reads the capability SIDs a token actually carries. TOKEN_CAPABILITIES is a
+  /// DWORD count followed by an array of SID_AND_ATTRIBUTES; on x64 the array is
+  /// pointer-aligned, so an entry is 16 bytes and starts at offset 8. A buffer
+  /// that does not fit that layout is refused rather than treated as a match.
+  /// </summary>
+  private static List<string> ReadCapabilitySids(SafeFileHandle token)
+  {
+    var sids = new List<string>();
+    QueryToken(token, 30, (buffer, length) =>
+    {
+      int count = Marshal.ReadInt32(buffer);
+      if (count < 0 || count > 128)
+        throw new InvalidOperationException("payload capability list is unreadable");
+      int entrySize = Marshal.SizeOf<SidAndAttributes>();
+      long required = 8L + (long)count * entrySize;
+      if (length < required)
+        throw new InvalidOperationException("payload capability list is truncated");
+      nint arrayStart = buffer + 8;
+      for (int i = 0; i < count; i++)
+      {
+        IntPtr sidPointer = Marshal.ReadIntPtr(arrayStart, i * entrySize);
+        if (sidPointer == IntPtr.Zero)
+          throw new InvalidOperationException("payload capability entry has no SID");
+        sids.Add(new SecurityIdentifier(sidPointer).Value);
+      }
+      return true;
+    });
+    return sids;
+  }
+
+  private static bool QueryToken(SafeFileHandle token, int kind, Func<nint, uint, bool> predicate)
   {
     if (GetTokenInformation(token, kind, 0, 0, out uint length) || Marshal.GetLastWin32Error() != 122 || length == 0)
       throw new InvalidOperationException($"Could not size token information class {kind}");
@@ -482,7 +508,7 @@ internal static unsafe class IsolationEngine
     try
     {
       Require(GetTokenInformation(token, kind, buffer, length, out _), $"GetTokenInformation({kind})");
-      return predicate(buffer);
+      return predicate(buffer, length);
     }
     finally { Marshal.FreeHGlobal(buffer); }
   }
