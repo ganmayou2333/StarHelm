@@ -91,6 +91,18 @@ Codex 用途需要模型客户端在 AppContainer 内访问模型服务，因此
 
 安装脚本对应新增 `-Purpose`、`-Capability`、`-EnvAllowlist` 参数（`Purpose` 默认 `checks`）。
 
+## codex 用途在 AppContainer 内的已知阻塞（Issue #5 实测）
+
+codex-cli 0.172.0 在 AppContainer（lowbox 令牌）内**无法启动**，原因在上游 codex，不在本启动器：
+
+- `find_codex_home()` 对 `CODEX_HOME` 调用 `PathBuf::canonicalize()`；Windows 上它走 `GetFinalPathNameByHandleW(VOLUME_NAME_DOS)`，需要访问 `\GLOBAL??\C:` 这个 DOS 设备符号链接，lowbox 令牌一律被拒（`ERROR_ACCESS_DENIED`）。
+- 不设 `CODEX_HOME` 也不行：`dirs::home_dir()` → `SHGetKnownFolderPath(FOLDERID_Profile)` 在 AppContainer 内同样 `E_ACCESSDENIED`，两个分支都失败。
+- **这不是 ACL 问题**：给包 SID / capability SID / `ALL APPLICATION PACKAGES` 授权都无效（上游 issue openai/codex#45871 附独立复现；Microsoft 侧同类问题 microsoft/mxc#1464、#694）。上游建议的修法（`canonicalize().or_else(|_| std::path::absolute(&p))`）尚未进入 main。
+
+实测（本机，AppContainer 内）：DNS 解析、TCP 连接、HTTPS 握手（到中转站）、`BCryptGenRandom` 全部正常——唯一被拒的就是 codex 的 home 路径规范化。因此这不是能力或网络配置问题。
+
+可行的替代机制是**受限令牌**（`ALLOWED_ISOLATION_MECHANISMS` 里的 `windows-job-object-restricted-token`）：受限令牌不是 lowbox，`GetFinalPathNameByHandleW` 与 `SHGetKnownFolderPath` 都可用，codex 能正常读 `~/.codex`；写权限由限制 SID 与目录授权共同限定。已在本机验证 `CreateRestrictedToken` 可用（限制 SID 用 `BUILTIN\Users` `S-1-5-32-545`，且 `SID_AND_ATTRIBUTES.Attributes` 必须为 0，否则 `ERROR_INVALID_PARAMETER`；普通用户令牌没有启用的 `S-1-5-12`，无法用 `AdjustTokenGroups` 补上）。
+
 ## 正式检查的生产接线（Issue #4）
 
 `checks` 用途的生产接线由仓库外配置快照驱动。在 StarHelm 配置（同样必须在仓库外）里同时提供两段：
