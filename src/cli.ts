@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs, stripVTControlCharacters } from 'node:util';
@@ -16,6 +16,7 @@ const help = `StarHelm — Windows 本地任务编排（当前仅支持模拟运
   starhelm show <任务 ID> --config <文件>
   starhelm review <任务 ID> --config <文件>
   starhelm graph <任务 ID> --config <文件>
+  starhelm org [--file <组织 JSON>]
   starhelm clean <任务 ID> --config <文件>
 
 --demo 使用模拟 Helm、执行代理和检查器；不会运行 Codex 或配置中的检查命令。
@@ -219,6 +220,25 @@ function renderRunGraph(graph: import('./rungraph.js').RunGraph): void {
   }
 }
 
+/** 组织视图（Issue #12）：呈现层角色；绑定不授予底层执行权限。 */
+function renderOrganization(org: import('./org.js').Organization, isExample: boolean): void {
+  output(`组织（${isExample ? '内置示例' : '当前定义'}）：${org.name}`);
+  output(`本地单用户：${org.singleUser}`);
+  output('');
+  for (const role of org.roles) {
+    output(`角色 ${role.id}（${role.title}，${role.kind}）`);
+    output(`  绑定代理：${role.agent ? quoted(role.agent) : '未绑定（绑定不授予底层执行权限）'}`);
+    output(`  适用任务类型：${role.taskTypes.map(quoted).join('、')}`);
+    output(`  审批要求：${quoted(role.approvalRequirement)}`);
+    output(`  交付责任：${role.responsibilities.map(quoted).join('；')}`);
+  }
+  for (const group of org.groups) {
+    output(`小组 ${group.id}（${group.name}）：${group.roles.join('、')}`);
+  }
+  output('');
+  output('说明：组织关系与一次任务实际发生的流程分开呈现；实际执行仍由任务审批和隔离闸门控制。');
+}
+
 async function run(core: StarHelm, goal: string, interrupt: AbortController): Promise<number> {
   output(DEMO_NOTICE);
   if (interrupt.signal.aborted) return 130;
@@ -271,6 +291,7 @@ async function main(args: string[]): Promise<number> {
       config: { type: 'string' },
       demo: { type: 'boolean' },
       goal: { type: 'string' },
+      file: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -282,18 +303,21 @@ async function main(args: string[]): Promise<number> {
   const [command, id, ...rest] = positionals;
   const configPath = values.config;
   if (!configPath?.trim()) throw new Error('请用 --config 指定仓库外的本地配置。');
-  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'review' && command !== 'graph' && command !== 'clean') {
+  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'review' && command !== 'graph' && command !== 'org' && command !== 'clean') {
     throw new Error('未知命令。请查看 --help。');
   }
-  if ((command === 'show' || command === 'clean' || command === 'review' || command === 'graph') ? !id?.trim() || rest.length : id !== undefined) {
+  if (command === 'org') {
+    if (id !== undefined || rest.length > 1) throw new Error('org 的参数不正确。请查看 --help。');
+  } else if ((command === 'show' || command === 'clean' || command === 'review' || command === 'graph') ? !id?.trim() || rest.length : id !== undefined) {
     throw new Error(`${command} 的参数不正确。请查看 --help。`);
   }
   if (command === 'run') {
     if (!values.demo) throw new Error('真实执行尚未启用。只能用 run --demo 验证流程。');
     if (!values.goal?.trim()) throw new Error('run 需要非空的 --goal。');
-  } else if (values.demo !== undefined || values.goal !== undefined) {
+  } else if ((command !== 'org') && (values.demo !== undefined || values.goal !== undefined)) {
     throw new Error('--demo 和 --goal 只能用于 run。');
   }
+  if (command !== 'org' && values.file !== undefined) throw new Error('--file 只能用于 org。');
 
   const interrupt = new AbortController();
   const onSignal = () => interrupt.abort();
@@ -306,6 +330,24 @@ async function main(args: string[]): Promise<number> {
       const tasks = core.listTasks();
       if (!tasks.length) output('暂无任务。');
       for (const task of tasks) output(`${task.id}\t${task.status}\t${quoted(task.goal)}`);
+      return 0;
+    }
+
+    if (command === 'org') {
+      const file = values.file;
+      if (file !== undefined) {
+        const raw = JSON.parse(readFileSync(file, 'utf8') as string);
+        const saved = core.defineOrganization(raw);
+        output('已保存组织定义（dataDir/org.json）。');
+        renderOrganization(saved, false);
+        return 0;
+      }
+      const current = core.getOrganization();
+      if (current) renderOrganization(current, false);
+      else {
+        output('（尚未定义组织，以下为内置示例）');
+        renderOrganization(core.describeOrganizationExample(), true);
+      }
       return 0;
     }
 

@@ -166,3 +166,40 @@ test('graph renders the event trajectory without inventing unexecuted steps', as
   assert.match(rejectedGraph.stdout, /计划中未发生的步骤/u);
   assert.match(rejectedGraph.stdout, /不画为已执行/u);
 });
+
+test('org shows the built-in example, saves a definition and keeps presentation separate', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const config = configure(workspace);
+
+  const example = await invoke(config, ['org']);
+  assert.equal(example.code, 0, example.stderr + example.stdout);
+  assert.match(example.stdout, /内置示例/u);
+  assert.match(example.stdout, /Helm 协调/u);
+  assert.match(example.stdout, /工程执行/u);
+  assert.match(example.stdout, /测试执行/u);
+  assert.match(example.stdout, /人工审阅/u);
+  assert.match(example.stdout, /不授予底层执行权限/u);
+  assert.match(example.stdout, /实际执行仍由任务审批和隔离闸门控制/u);
+
+  const orgFile = path.join(workspace.root, 'org.json');
+  writeJsonFile(orgFile, {
+    schemaVersion: 1,
+    name: '交付线组织',
+    singleUser: 'local-user',
+    roles: [
+      { id: 'helm', title: 'Helm 协调', kind: 'coordination', taskTypes: ['拟单'], approvalRequirement: '执行前需人工确认任务单', responsibilities: ['拟定任务单'] },
+      { id: 'engineering', title: '工程执行', kind: 'execution', agent: 'codex-write', taskTypes: ['代码改动'], approvalRequirement: '绑定人工批准的任务单', responsibilities: ['完成改动'] },
+    ],
+    groups: [{ id: 'delivery', name: '交付线', roles: ['helm', 'engineering'] }],
+  });
+  const defined = await invoke(config, ['org', '--file', orgFile]);
+  assert.equal(defined.code, 0, defined.stderr + defined.stdout);
+  assert.match(defined.stdout, /当前定义/u);
+  assert.match(defined.stdout, /交付线组织/u);
+  assert.match(defined.stdout, /"codex-write"/u);
+
+  const again = await invoke(config, ['org']);
+  assert.match(again.stdout, /当前定义/u, 'the saved definition replaces the example');
+  assert.doesNotMatch(again.stdout, /内置示例/u);
+});

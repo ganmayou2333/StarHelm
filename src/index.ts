@@ -19,6 +19,8 @@ export type {
 } from './core.js';
 export type { TaskReviewView, ReviewCheckView } from './review.js';
 export type { RunGraph, RunGraphNode, RunGraphNodeKind, RunGraphEvidence } from './rungraph.js';
+export { exampleOrganization, normalizeOrganization, ORG_ROLE_KINDS } from './org.js';
+export type { Organization, OrgGroup, OrgRole, OrgRoleKind } from './org.js';
 export type {
   AcceptanceCriterion,
   CheckEvidenceView,

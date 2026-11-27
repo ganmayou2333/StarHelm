@@ -56,6 +56,7 @@ import { NodeProcessControl, ProcessRegistry, type ProcessControl, type Supervis
 import { renderReportMarkdown, type ReportModel, type ReportPlan } from './report.js';
 import { buildReviewView, type TaskReviewView } from './review.js';
 import { readRunGraph, type RunGraph } from './rungraph.js';
+import { OrgStore, exampleOrganization, normalizeOrganization, type Organization } from './org.js';
 import {
   ACTIVE_STATUSES,
   RUNNING_STATUSES,
@@ -264,6 +265,7 @@ export class StarHelm {
   private readonly instanceId: string;
   private readonly onEvent: ((event: StarHelmEvent) => void) | undefined;
   private readonly launchReceiptDirs: string[];
+  private readonly orgStore: OrgStore;
   private lockDepth = 0;
   private closed = false;
 
@@ -293,6 +295,7 @@ export class StarHelm {
     this.onEvent = options.onEvent;
     this.gate = options.gate;
     this.launchReceiptDirs = options.launchReceiptDirs;
+    this.orgStore = new OrgStore(options.config.dataDir);
     this.processes = new ProcessRegistry(options.store, options.control, options.now);
   }
 
@@ -1779,6 +1782,26 @@ export class StarHelm {
   getTaskRunGraph(taskId: string): RunGraph {
     const row = this.mustGet(taskId);
     return readRunGraph(this.store, row, this.now);
+  }
+
+  /**
+   * 虚拟组织（Issue #12）：呈现层的角色定义与绑定。组织关系与一次任务实际
+   * 发生的流程分开；调整绑定不授予任何底层执行权限——真实执行仍由任务审批
+   * 与隔离闸门控制。
+   */
+  getOrganization(): Organization | null {
+    return this.orgStore.load();
+  }
+
+  /** 没有用户定义时返回内置示例（Helm 协调 + 工程/测试/审阅分工）。 */
+  describeOrganizationExample(): Organization {
+    return exampleOrganization();
+  }
+
+  defineOrganization(input: unknown): Organization {
+    const organization = normalizeOrganization(input);
+    this.orgStore.save(organization);
+    return organization;
   }
 
   async readReport(taskId: string): Promise<{
