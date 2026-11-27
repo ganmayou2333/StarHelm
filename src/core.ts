@@ -18,7 +18,7 @@ import {
   type HelmScope,
 } from './agents.js';
 import { LocalCheckExecutor } from './checks.js';
-import { readLaunchEvidence, type LaunchEvidence } from './windows-launcher.js';
+import { readLaunchEvidence, loadWindowsLauncherEnforcement, type LaunchEvidence } from './windows-launcher.js';
 import {
   checkSnapshot,
   commandLineOf,
@@ -330,9 +330,30 @@ export class StarHelm {
       now,
       ...(options.isPidAlive ? { isAlive: options.isPidAlive } : {}),
     });
+    // A repo-external checksLaunchPath binds the real verified Windows launch
+    // path for the `checks` purpose only; Codex purposes stay refused until
+    // their own issues wire them separately.
+    let configuredEnforcement: import('./isolation.js').IsolationEnforcement | undefined = options.isolationEnforcement;
+    if (config.checksLaunchPath) {
+      if (options.isolationEnforcement) {
+        fail(ErrorCode.ConfigInvalid, 'provide either config.checksLaunchPath or an explicit isolationEnforcement, not both');
+      }
+      if (process.platform !== 'win32') {
+        fail(ErrorCode.ConfigInvalid, 'config.checksLaunchPath requires Windows');
+      }
+      configuredEnforcement = await loadWindowsLauncherEnforcement({
+        launcherPath: config.checksLaunchPath.launcherPath,
+        configPath: config.checksLaunchPath.configPath,
+        purpose: 'checks',
+        ...(config.checksLaunchPath.manifestPath ? { manifestPath: config.checksLaunchPath.manifestPath } : {}),
+        ...(config.checksLaunchPath.timeoutMs !== undefined ? { timeoutMs: config.checksLaunchPath.timeoutMs } : {}),
+        ...(config.checksLaunchPath.verifyTimeoutMs !== undefined
+          ? { verifyTimeoutMs: config.checksLaunchPath.verifyTimeoutMs } : {}),
+      });
+    }
     const gate = new PermissionGate(config.isolation, {
       now,
-      ...(options.isolationEnforcement ? { enforcement: options.isolationEnforcement } : {}),
+      ...(configuredEnforcement ? { enforcement: configuredEnforcement } : {}),
     });
     const checkExecutor =
       options.checkExecutor ??
@@ -359,7 +380,7 @@ export class StarHelm {
         // A real launcher knows where it writes its host records and receipts;
         // wire that directory automatically so evidence checks cannot silently
         // no-op when the caller forgets the separate option.
-        ...(options.isolationEnforcement?.auditDir ? [options.isolationEnforcement.auditDir] : []),
+        ...(configuredEnforcement?.auditDir ? [configuredEnforcement.auditDir] : []),
       ])],
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
     });

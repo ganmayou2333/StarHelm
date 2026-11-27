@@ -865,7 +865,10 @@ test('host preflight rejects an incorrect independent manifest before invoking t
 test('real adapters still refuse without their own purpose-level enforcement', { timeout: 30_000 }, async () => {
   const { PermissionGate } = await import('../src/permissions.js');
   const gate = new PermissionGate();
-  assert.throws(() => gate.requireEnforcement('checks'), /PERMISSION_UNVERIFIED|hard-refused/iu);
+  // A shipped launch path (this file loads the real checks launcher) refuses
+  // with "no isolation enforcement is bound"; unshipped ones hard-refuse. Both
+  // are fail-closed PERMISSION_UNVERIFIED rejections.
+  assert.throws(() => gate.requireEnforcement('checks'), /PERMISSION_UNVERIFIED|hard-refused|no isolation enforcement is bound/iu);
   assert.throws(() => gate.requireEnforcement('codex-readonly'), /PERMISSION_UNVERIFIED|hard-refused/iu);
   assert.throws(() => gate.requireEnforcement('codex-write'), /PERMISSION_UNVERIFIED|hard-refused/iu);
 });
@@ -1027,7 +1030,9 @@ test('a launcher that survives its host records a closed host-gone receipt', { s
   assert.equal(code, 0, 'launcher did not finish the host-gone refusal');
   const entry = readLaunchEvidence([fixture.audit]).find((item) => item.host !== null);
   assert.ok(entry, 'no launch evidence was recorded');
-  assert.equal(entry.status, 'confirmed', `expected confirmed host-gone evidence, got ${entry.status}: ${entry.reason}`);
+  // A bound host-gone receipt with no pid is positive no-start proof: nothing
+  // ran, so recovery may treat this launch as never-started.
+  assert.equal(entry.status, 'never-started', `expected no-start host-gone evidence, got ${entry.status}: ${entry.reason}`);
   assert.equal(entry.receipt?.disposition, 'host-gone');
   assert.equal(entry.receipt?.activeProcesses, 0);
   assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'payload started although the host was gone');

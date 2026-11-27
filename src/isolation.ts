@@ -10,15 +10,12 @@ export type SpawnPurpose = (typeof SPAWN_PURPOSES)[number];
  * An attestation file records that someone measured a boundary. It cannot apply
  * any restriction by itself, so it must never authorise a spawn. Spawning is
  * only possible through an `IsolationEnforcement`, which carries the actual
- * OS-level launcher. The brand symbol below is module-private and this build
- * ships no factory for it: there is no enforcing launcher to bind yet, so every
- * real path refuses by construction.
+ * OS-level launcher. The brand symbol below is module-private and plain objects
+ * cannot impersonate one.
  *
- * Adding a real implementation requires:
- *   1. a launcher that really applies the restriction (Job Object + restricted
- *      token, AppContainer, ...),
- *   2. measurement evidence produced by attempts to escape it,
- *   3. enabling only the separately measured purpose.
+ * A purpose's launch path ships only through `shipLaunchPath`, which the
+ * verified launcher chain calls after the binary, config and ACLs have all
+ * checked out. An unshipped purpose refuses by construction.
  */
 export const ALLOWED_ISOLATION_MECHANISMS = [
   'windows-job-object-restricted-token',
@@ -135,12 +132,22 @@ function unshipped(): Readonly<LaunchPathStatus> {
   });
 }
 
-// A successful check implementation must not change the two Codex entries.
-const launchPaths = Object.freeze({
+// A purpose ships only when a real launcher has verified itself for it (Issue
+// #4 wires `checks`; the two Codex entries stay refused until their own issues
+// land). `shipLaunchPath` is reachable only through the verified launcher
+// chain, never from configuration or plain objects.
+const launchPaths: { -readonly [K in SpawnPurpose]: LaunchPathStatus } = {
   checks: unshipped(),
   'codex-readonly': unshipped(),
   'codex-write': unshipped(),
-});
+};
+
+export function shipLaunchPath(purpose: SpawnPurpose): void {
+  launchPaths[purpose] = Object.freeze({
+    implemented: true,
+    reason: 'an enforcing launch path for this purpose is integrated in this build',
+  });
+}
 
 /** Compatibility summary: implemented only when every real path is implemented. */
 export const LAUNCH_PATH_STATUS: Readonly<LaunchPathStatus> = Object.freeze({

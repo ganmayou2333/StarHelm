@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { ErrorCode, fail } from './errors.js';
 import {
   createIsolationEnforcement,
+  shipLaunchPath,
   SPAWN_PURPOSES,
   type EnforcedSpawn,
   type IsolationEnforcement,
@@ -437,6 +438,10 @@ export async function loadWindowsLauncherEnforcement(options: WindowsLauncherOpt
 
   const timeoutMs = options.timeoutMs ?? 300_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) fail(ErrorCode.PermissionUnverified, 'invalid launcher timeout');
+
+  // The purpose's launch path ships here and only here: the binary, the config
+  // and the ACLs have all verified, so this build really integrates the path.
+  shipLaunchPath(options.purpose);
 
   const spawn: EnforcedSpawn = (command, args, spawnOptions) => {
     try {

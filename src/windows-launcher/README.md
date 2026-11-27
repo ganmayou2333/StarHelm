@@ -80,6 +80,35 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 生产接线：`loadWindowsLauncherEnforcement()` 会把配置里的 `auditDir` 带在 `IsolationEnforcement` 上，`StarHelm.open()` 自动把它并入 `launchReceiptDirs`；显式传入的 `launchReceiptDirs` 仍会合并。这样适配器不必再记一份审计目录，否则证据检查会静默空转。
 
+## 正式检查的生产接线（Issue #4）
+
+`checks` 用途的生产接线由仓库外配置快照驱动。在 StarHelm 配置（同样必须在仓库外）里同时提供两段：
+
+```jsonc
+{
+  "checksLaunchPath": {
+    "mechanism": "windows-appcontainer-token",
+    "launcherPath": "C:\\...\\StarHelmLauncher.exe",
+    "configPath": "C:\\starhelm-instance\\launcher.json",
+    "manifestPath": "C:\\...\\install-manifest.json",
+    "timeoutMs": 300000
+  },
+  "isolation": {
+    "mechanism": "windows-appcontainer-token",
+    "verifiedAt": "<launcher 配置里的 measuredAt>",
+    "verifiedBy": "<安装/测量者>",
+    "evidencePath": "<launcher 配置里的 evidencePath>",
+    "enforcementId": "windows-appcontainer-checks-<sha256(launcherPath + NUL + configPath) 前 12 位>"
+  }
+}
+```
+
+- `checksLaunchPath` 三个路径必须是绝对路径且都在目标仓库之外；`mechanism` 只接受 `windows-appcontainer-token`。
+- `isolation` 声明必须与启动器配置快照逐字段一致（mechanism、measuredAt、evidencePath、enforcementId）；它只是测量记录，真正授权仍来自每次 verify 与每次 run 前的宿主预检和启动器自检。
+- 打开实例时 `StarHelm.open()` 加载该启动路径：宿主预检 + 启动器 `verify` 全部通过才铸造 `checks` 用途的 enforcement；任何一个用途的启动路径只有在真实启动器验证通过后才算"已集成"（`shipLaunchPath`），`codex-readonly` 与 `codex-write` 仍保持拒绝。
+- 配置检查定义（`checks`）与快照一样来自仓库外；受支持的工具链由启动器配置的 `executables` 白名单限定（绝对路径 + SHA-256，无 shell）。命令不在白名单内时，宿主在任何进程创建之前拒绝，任务记为 `unverified`。
+- 检查证据链沿用核心实现：退出码、耗时、可读日志与日志 SHA-256 持久化；检查前后 diff 与受检版本不一致即 `unverified`（证据漂移）；必需检查真实失败记 `failed` / `CHECK_FAILED`，两类都保留报告与现场。
+
 ## 工作目录授权生命周期（Issue #2）
 
 同一用途的多个任务共用一个 AppContainer profile，也就是共用同一个 SID。因此工作目录的 Modify 授权必须与单次启动同生共死，否则后续任务能读写前一任务保留的 worktree。

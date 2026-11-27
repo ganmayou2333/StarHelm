@@ -38,6 +38,25 @@ export interface RawIsolationAttestation {
   notes?: string;
 }
 
+/**
+ * A repo-external, verified Windows launch path for formal checks (Issue #4).
+ * The launcher config carries the executable allowlist, the allowed roots and
+ * the audit directory; the host independently verifies launcher identity and
+ * ACLs before every verify and every spawn. An attestation record alone can
+ * never authorize this section.
+ */
+export interface ChecksLaunchPathConfig {
+  mechanism: 'windows-appcontainer-token';
+  /** Absolute path to the installed StarHelmLauncher.exe. */
+  launcherPath: string;
+  /** Absolute path to the repo-external launcher config JSON. */
+  configPath: string;
+  /** Optional independent install manifest; defaults to one beside the launcher. */
+  manifestPath?: string;
+  timeoutMs?: number;
+  verifyTimeoutMs?: number;
+}
+
 export interface StarHelmConfig {
   repoPath: string;
   dataDir: string;
@@ -45,6 +64,7 @@ export interface StarHelmConfig {
   checks: CheckConfig[];
   limits: LimitsConfig;
   isolation?: RawIsolationAttestation;
+  checksLaunchPath?: ChecksLaunchPathConfig;
   configPath?: string;
 }
 
@@ -195,6 +215,67 @@ function parseIsolation(raw: unknown): RawIsolationAttestation | undefined {
   };
 }
 
+/** Resolves an existing, absolute file path for a config field. */
+function resolveFile(value: unknown, field: string): string {
+  const raw = requireString(value, field, 4096);
+  if (!path.isAbsolute(raw)) {
+    configError(`config field "${field}" must be an absolute path`, { field, path: raw });
+  }
+  const resolved = path.resolve(raw);
+  if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+    configError(`config field "${field}" is not an existing file: ${resolved}`, { field });
+  }
+  return resolved;
+}
+
+function optionalInt(value: unknown, field: string, min: number): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(value) || (value as number) < min) {
+    configError(`config field "${field}" must be an integer of at least ${min}`, { field, value });
+  }
+  return value as number;
+}
+
+function parseChecksLaunchPath(raw: unknown, repoPath: string): ChecksLaunchPathConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    configError('config field "checksLaunchPath" must be an object');
+  }
+  const input = raw as Record<string, unknown>;
+  const mechanism = requireString(input.mechanism, 'checksLaunchPath.mechanism', 100);
+  if (mechanism !== 'windows-appcontainer-token') {
+    configError('checksLaunchPath.mechanism must be "windows-appcontainer-token"', { mechanism });
+  }
+  const launcherPath = resolveFile(input.launcherPath, 'checksLaunchPath.launcherPath');
+  const configPath = resolveFile(input.configPath, 'checksLaunchPath.configPath');
+  const manifestPathRaw = optionalString(input.manifestPath, 'checksLaunchPath.manifestPath', 4096);
+  const manifestPath = manifestPathRaw === undefined ? undefined : path.resolve(manifestPathRaw);
+  if (manifestPath !== undefined && !path.isAbsolute(manifestPath)) {
+    configError('checksLaunchPath.manifestPath must be absolute', { manifestPath });
+  }
+  // The trusted snapshot must live outside the target repository; a launcher or
+  // config inside the repo could be rewritten by the very tasks it confines.
+  for (const [label, target] of [
+    ['launcherPath', launcherPath],
+    ['configPath', configPath],
+    ['manifestPath', manifestPath],
+  ] as const) {
+    if (target !== undefined && isPathInside(repoPath, target)) {
+      configError(`checksLaunchPath.${label} must live outside the target repository`, { path: target });
+    }
+  }
+  const timeoutMs = optionalInt(input.timeoutMs, 'checksLaunchPath.timeoutMs', 1000);
+  const verifyTimeoutMs = optionalInt(input.verifyTimeoutMs, 'checksLaunchPath.verifyTimeoutMs', 1000);
+  return {
+    mechanism: 'windows-appcontainer-token',
+    launcherPath,
+    configPath,
+    ...(manifestPath === undefined ? {} : { manifestPath }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(verifyTimeoutMs === undefined ? {} : { verifyTimeoutMs }),
+  };
+}
+
 /**
  * Validates a parsed JSON config object. `configPath` is used for relative path
  * resolution and for the "config must not live inside the target repo" rule.
@@ -244,6 +325,7 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
 
   const limits = parseLimits(input.limits);
   const isolation = parseIsolation(input.isolation);
+  const checksLaunchPath = parseChecksLaunchPath(input.checksLaunchPath, repoPath);
 
   return {
     repoPath,
@@ -252,6 +334,7 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
     checks,
     limits,
     ...(isolation === undefined ? {} : { isolation }),
+    ...(checksLaunchPath === undefined ? {} : { checksLaunchPath }),
     ...(options.configPath ? { configPath: path.resolve(options.configPath) } : {}),
   };
 }
