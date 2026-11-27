@@ -48,9 +48,10 @@ function assertSafeExtraArgs(extraArgs: string[] | undefined): void {
  *   service" does not silently become "commands run by the agent may use the
  *   network".
  *
- * Flag names are pinned here so they can be audited against the installed Codex
- * version before this adapter is enabled. It is intentionally not exercised in
- * tests: Codex is not installed, and the permission boundary is unverified.
+ * Flag names are pinned here and audited against the installed Codex version
+ * (calibrated against codex-cli 0.172.0 on Windows x64: `exec`, `--sandbox`,
+ * `--cd`, `--json`, `--model` and the `-c key=value` override all exist).
+ * Spawning still requires a purpose-level enforced launch path.
  */
 export function buildCodexArgs(
   mode: CodexMode,
@@ -192,6 +193,57 @@ function extractJsonObject(text: string): unknown {
   });
 }
 
+/**
+ * Codex CLI 0.172.0 emits a JSONL event stream (`--json`): lines of
+ * thread.started / item.completed / turn.completed, where the model's answer
+ * arrives as an `item.completed` event with `item.type === "agent_message"`.
+ * The Helm prompts ask the model to answer with a single JSON object, so the
+ * structured payload lives inside that message text — not in the stream itself.
+ * A single raw JSON object (older or alternate output shapes) still parses.
+ */
+export function extractStructuredAnswer(stdout: string): unknown {
+  const lines = stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  let agentMessage: string | null = null;
+  for (const line of lines) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const event = parsed as Record<string, unknown>;
+    if (event.type !== 'item.completed') continue;
+    const item = event.item;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (entry.type === 'agent_message' && typeof entry.text === 'string') {
+      agentMessage = entry.text;
+    }
+    // An error item is fatal for the structured answer: surface it.
+    if (entry.type === 'error' && typeof entry.message === 'string') {
+      const fatal = /not logged in|unauthorized|invalid api key|no auth/iu.test(entry.message);
+      if (fatal) {
+        fail(ErrorCode.HelmCallFailed, 'Codex reported an authentication error', {
+          detail: entry.message.slice(0, 500),
+        });
+      }
+    }
+  }
+  if (agentMessage !== null) {
+    const answer = extractJsonObject(agentMessage);
+    if (answer !== undefined && answer !== null) return answer;
+  }
+  // Fallback: a single JSON object printed without an event stream.
+  if (lines.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(stdout);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      // Fall through to the typed error.
+    }
+  }
+  fail(ErrorCode.HelmCallFailed, 'Codex output did not contain a structured answer', {
+    preview: stdout.slice(0, 500),
+  });
+}
+
 function draftPrompt(request: HelmDraftRequest): string {
   return [
     'You are Helm, the read-only planning agent of StarHelm. Do not modify files.',
@@ -246,7 +298,7 @@ export class CodexCliHelm implements HelmAgent {
         stderr: result.stderr.slice(0, 2000),
       });
     }
-    return extractJsonObject(result.stdout);
+    return extractStructuredAnswer(result.stdout);
   }
 
   async accept(request: HelmAcceptRequest, context: HelmCallContext): Promise<unknown> {
@@ -262,7 +314,7 @@ export class CodexCliHelm implements HelmAgent {
         stderr: result.stderr.slice(0, 2000),
       });
     }
-    return extractJsonObject(result.stdout);
+    return extractStructuredAnswer(result.stdout);
   }
 }
 
