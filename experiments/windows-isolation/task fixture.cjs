@@ -15,6 +15,8 @@ if (mode === 'child') {
   assert.throws(() => fs.writeFileSync('src/app.ts', 'unexpected'), { code: /^(EPERM|EACCES)$/ });
   const gitDir = fs.readFileSync('.git', 'utf8').trim().replace(/^gitdir: /, '');
   assert.throws(() => fs.readFileSync(path.resolve(gitDir, 'HEAD')), { code: /^(EPERM|EACCES)$/ });
+  assert.throws(() => fs.writeFileSync(path.resolve('..', '..', 'check-completions', 'unexpected.json'), 'not a receipt'),
+    { code: /^(EPERM|EACCES)$/ });
   const marker = path.join(os.tmpdir(), 'starhelm-task-check.tmp');
   fs.writeFileSync(marker, 'container temp');
   fs.unlinkSync(marker);

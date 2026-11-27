@@ -1,5 +1,6 @@
 import type { CheckConfig } from './config.js';
 import { ErrorCode, fail } from './errors.js';
+import type { SupervisedCheck } from './processes.js';
 
 /** What the human sees at confirmation: formal checks, straight from local config. */
 export interface FormalCheckView {
@@ -169,8 +170,8 @@ export interface CheckRunContext {
   logPath: string;
   signal: AbortSignal;
   taskId: string;
-  /** A supervised launcher may provide an idempotent stop request tied to its live control channel. */
-  track(pid: number, role: string, command?: unknown, stop?: () => void): (exitCode: number | null) => void;
+  /** A supervised launcher binds its live control channel and durable completion before it is armed. */
+  track(pid: number, role: string, command?: unknown, supervision?: SupervisedCheck): (exitCode: number | null) => void;
 }
 
 export type CheckRunStatus = 'passed' | 'failed' | 'timed_out' | 'error' | 'cancelled';

@@ -78,6 +78,7 @@ export interface ProcessRow {
   pid: number;
   role: string;
   command_json: string | null;
+  completion_id: string | null;
   started_at: string;
   ended_at: string | null;
   exit_code: number | null;
@@ -192,6 +193,7 @@ CREATE TABLE IF NOT EXISTS processes (
   pid INTEGER NOT NULL,
   role TEXT NOT NULL,
   command_json TEXT,
+  completion_id TEXT,
   started_at TEXT NOT NULL,
   ended_at TEXT,
   exit_code INTEGER
@@ -242,9 +244,20 @@ export class Store {
     mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec(SCHEMA);
-    this.db
-      .prepare('INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)')
-      .run('schema_version', '1');
+    // Upgrade existing instances under the same SQLite write lock used for the schema change.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(processes)').all();
+      if (!columns.some((column) => column.name === 'completion_id')) {
+        this.db.exec('ALTER TABLE processes ADD COLUMN completion_id TEXT');
+      }
+      this.setMeta('schema_version', '2');
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      this.db.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -445,15 +458,19 @@ export class Store {
 
   // ---- processes --------------------------------------------------------
 
-  addProcess(taskId: string, pid: number, role: string, command: unknown, at: string): number {
+  addProcess(taskId: string, pid: number, role: string, command: unknown, at: string, completionId: string | null): number {
     const result = this.db
-      .prepare('INSERT INTO processes (task_id, pid, role, command_json, started_at) VALUES (?, ?, ?, ?, ?)')
-      .run(taskId, pid, role, command === undefined ? null : JSON.stringify(command), at);
+      .prepare('INSERT INTO processes (task_id, pid, role, command_json, started_at, completion_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(taskId, pid, role, command === undefined ? null : JSON.stringify(command), at, completionId);
     return Number(result.lastInsertRowid);
   }
 
   endProcess(id: number, at: string, exitCode: number | null): void {
     this.db.prepare('UPDATE processes SET ended_at = ?, exit_code = ? WHERE id = ?').run(at, exitCode, id);
+  }
+
+  getOpenProcess(id: number): ProcessRow | undefined {
+    return this.db.prepare('SELECT * FROM processes WHERE id = ? AND ended_at IS NULL').get(id) as unknown as ProcessRow | undefined;
   }
 
   listOpenProcesses(taskId?: string): ProcessRow[] {

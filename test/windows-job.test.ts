@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { FakeHelm, StarHelm } from '../src/index.js';
-import { baseConfig, createApprovedTask, createWorkspace, executorWriting, openInstance, waitUntil } from './helpers.js';
+import { baseConfig, createApprovedTask, createWorkspace, executorWriting, openInstance, rejectsWith, waitUntil } from './helpers.js';
 import { WindowsTaskFixture } from './support/windows-task-fixture.js';
 import { NodeProcessControl } from '../src/processes.js';
 
@@ -18,7 +19,7 @@ for (const scenario of ['pass', 'fail', 'timeout', 'cancel', 'refuse'] as const)
     assert.ok(path.isAbsolute(published!));
     const workspace = createWorkspace();
     t.after(() => workspace.cleanup());
-    const bin = stage(workspace.root);
+    stage(workspace.root);
     const mode = scenario === 'timeout' || scenario === 'cancel' ? 'hold' : scenario;
     workspace.checks[0] = { ...workspace.checks[0], command: 'starhelm-windows-fixture', args: [mode],
       timeoutMs: scenario === 'timeout' ? 4000 : 15_000 };
@@ -71,7 +72,7 @@ for (const scenario of ['pass', 'fail', 'timeout', 'cancel', 'refuse'] as const)
     const report = await instance.readReport(result.id);
     assert.equal(report.json?.checks[0]?.logSha256, run.log_sha256);
     assert.equal(helm.acceptCalls.length, scenario === 'pass' ? 1 : 0);
-    assert.ok(!readdirSync(bin).some((name) => name.endsWith('.receipt.json')));
+    assert.equal(readdirSync(path.join(workspace.dataDir, 'check-completions')).length, 1);
     if (scenario === 'cancel' || scenario === 'timeout') {
       const match = /child ready (\d+)/.exec(output);
       assert.ok(match, 'descendant started before the stop');
@@ -85,7 +86,7 @@ test('the Windows check launcher is not armed if durable registration throws',
   { skip: !published, timeout: 20_000 }, async (t) => {
     const workspace = createWorkspace();
     t.after(() => workspace.cleanup());
-    const bin = stage(workspace.root);
+    stage(workspace.root);
     const check = { ...workspace.checks[0], command: 'starhelm-windows-fixture', args: ['pass'] };
     const instance = await openInstance(workspace);
     t.after(() => instance.close());
@@ -101,7 +102,13 @@ test('the Windows check launcher is not armed if durable registration throws',
     assert.match(result.error ?? '', /fixture registration refused/);
     assert.equal(result.logPath, undefined);
     assert.doesNotMatch(readFileSync(logPath, 'utf8'), /fixture stdout/);
-    assert.ok(!readdirSync(bin).some((name) => name.endsWith('.receipt.json')));
+    // Pre-arm EOF may leave a no-start diagnostic receipt, but cannot report a check exit.
+    const receipts = path.join(workspace.dataDir, 'check-completions');
+    for (const name of readdirSync(receipts)) {
+      const receipt = JSON.parse(readFileSync(path.join(receipts, name), 'utf8'));
+      assert.equal(receipt.disposition, 'Cancelled');
+      assert.equal(receipt.exitCode, null);
+    }
   });
 
 function stage(root: string): string {
@@ -111,50 +118,81 @@ function stage(root: string): string {
   return bin;
 }
 
-test('a StarHelm host crash closes the Job control channel and recovery never adopts the log',
-  { skip: !published, timeout: 40_000 }, async (t) => {
-    const workspace = createWorkspace();
-    t.after(() => workspace.cleanup());
-    stage(workspace.root);
-    const script = fileURLToPath(new URL('./support/windows-job-crash-child.js', import.meta.url));
-    const host = spawn(process.execPath, [script, workspace.root], {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const closed = once(host, 'close');
-    let output = '';
-    host.stdout.on('data', (chunk) => { output += chunk.toString(); });
-    host.stderr.on('data', (chunk) => { output += chunk.toString(); });
-    t.after(async () => {
-      if (host.exitCode === null && host.signalCode === null) host.kill();
+for (const crash of ['host', 'launcher'] as const) {
+  test(`Windows Job recovery after ${crash} termination never adopts an unfinished log`,
+    { skip: !published, timeout: 40_000 }, async (t) => {
+      const workspace = createWorkspace();
+      t.after(() => workspace.cleanup());
+      const bin = stage(workspace.root);
+      const script = fileURLToPath(new URL('./support/windows-job-crash-child.js', import.meta.url));
+      const host = spawn(process.execPath, [script, workspace.root], {
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const closed = once(host, 'close');
+      let output = '';
+      host.stdout.on('data', (chunk) => { output += chunk.toString(); });
+      host.stderr.on('data', (chunk) => { output += chunk.toString(); });
+      t.after(async () => {
+        if (host.exitCode === null && host.signalCode === null) host.kill();
+        await closed;
+      });
+      try { await waitUntil(() => /child ready \d+/.test(output), 12_000); }
+      catch (error) { throw new Error(`Job crash fixture did not arm: ${output}`, { cause: error }); }
+      const task = /task (sh-[\w-]+)/.exec(output)?.[1];
+      const registration = /fixture launcher (\d+) ([a-f0-9]{32})/.exec(output);
+      assert.ok(registration);
+      const launcher = Number(registration[1]);
+      const completionId = registration[2];
+      const descendant = Number(/child ready (\d+)/.exec(output)?.[1]);
+      const control = new NodeProcessControl();
+      assert.ok(task && control.isAlive(launcher) && control.isAlive(descendant));
+      if (crash === 'host') assert.ok(host.kill(), 'terminate only the StarHelm host');
+      else process.kill(launcher, 'SIGKILL');
       await closed;
-    });
-    try { await waitUntil(() => /child ready \d+/.test(output), 12_000); }
-    catch (error) { throw new Error(`Job crash fixture did not arm: ${output}`, { cause: error }); }
-    const task = /task (sh-[\w-]+)/.exec(output)?.[1];
-    const launcher = Number(/fixture launcher (\d+)/.exec(output)?.[1]);
-    const descendant = Number(/child ready (\d+)/.exec(output)?.[1]);
-    const control = new NodeProcessControl();
-    assert.ok(task && control.isAlive(launcher) && control.isAlive(descendant));
-    assert.ok(host.kill(), 'kill only the owning StarHelm process');
-    await closed;
-    await waitUntil(() => !control.isAlive(launcher) && !control.isAlive(descendant), 7000);
+      await waitUntil(() => !control.isAlive(launcher) && !control.isAlive(descendant), 7000);
 
-    const executor = executorWriting();
-    const revived = await openInstance(workspace, { executor });
-    try {
-      const recovered = revived.getTask(task);
-      assert.equal(recovered?.status, 'interrupted');
-      const check = recovered.checks[0].latestRun;
-      assert.equal(check?.status, 'error', 'an interrupted check is no longer running');
-      assert.equal(check?.log_sha256, null);
-      assert.ok(check?.finished_at);
-      assert.ok(check.log_path);
-      assert.match(readFileSync(check.log_path, 'utf8'), /child ready \d+/);
-      assert.match(readFileSync(path.join(recovered.worktreePath, 'src', 'app.ts'), 'utf8'), /value = 2/);
-      assert.equal((await revived.readReport(task)).json?.checks[0].evidenceOk, false);
-      assert.equal(executor.starts, 0);
-      assert.equal((await revived.createTask({ goal: 'after interrupted Job was drained' })).status, 'awaiting_approval');
-    } finally {
-      revived.close();
-    }
-  });
+      const receiptPath = path.join(workspace.dataDir, 'check-completions', `${completionId}.json`);
+      let actual: string | undefined;
+      if (crash === 'host') {
+        await waitUntil(() => existsSync(receiptPath), 7000);
+        actual = readFileSync(receiptPath, 'utf8');
+        // Simulate a stale/misbound completion at the right path. PID absence must not override it.
+        writeFileSync(receiptPath, JSON.stringify({ ...JSON.parse(actual), launcherPid: 0 }));
+      } else {
+        assert.equal(existsSync(receiptPath), false);
+        execFileSync(path.join(bin, 'IsolationProbe.exe'), ['cleanup-task-fixture-profile', completionId], { windowsHide: true });
+        // Fault injection: terminal task and open registration survived, but its derived barrier did not.
+        const db = new DatabaseSync(path.join(workspace.dataDir, 'starhelm.db'));
+        try { db.prepare('DELETE FROM meta WHERE key = ?').run('process_barrier'); }
+        finally { db.close(); }
+      }
+      const executor = executorWriting();
+      const revived = await openInstance(workspace, { executor });
+      try {
+        const recovered = revived.getTask(task);
+        assert.equal(recovered?.status, crash === 'host' ? 'interrupted' : 'unverified');
+        if (crash === 'launcher') assert.equal(recovered.failure?.code, 'PROCESS_UNCONFIRMED');
+        const check = recovered.checks[0].latestRun;
+        assert.equal(check?.status, 'error', 'an interrupted check is no longer running');
+        assert.equal(check?.log_sha256, null);
+        assert.ok(check?.finished_at);
+        assert.ok(check.log_path);
+        assert.match(readFileSync(check.log_path, 'utf8'), /child ready \d+/);
+        assert.match(readFileSync(path.join(recovered.worktreePath, 'src', 'app.ts'), 'utf8'), /value = 2/);
+        assert.equal((await revived.readReport(task)).json?.checks[0].evidenceOk, false);
+        assert.equal(executor.starts, 0);
+        await rejectsWith(revived.resolveInterruption(task, { confirmProcessesStopped: true }), 'PROCESS_UNCONFIRMED');
+        await rejectsWith(revived.cleanupTask(task, { confirm: true }), 'PROCESS_UNCONFIRMED');
+        await rejectsWith(revived.createTask({ goal: 'after unconfirmed Job' }), 'PROCESS_UNCONFIRMED');
+        if (actual !== undefined) {
+          writeFileSync(receiptPath, actual);
+          const resolved = await revived.resolveInterruption(task, { confirmProcessesStopped: true });
+          assert.equal(resolved.status, 'interrupted', 'exit confirmation does not rewrite the task outcome');
+          assert.equal(resolved.checks[0].latestRun?.log_sha256, null);
+          assert.equal((await revived.createTask({ goal: 'after interrupted Job was drained' })).status, 'awaiting_approval');
+        }
+      } finally {
+        revived.close();
+      }
+    });
+}

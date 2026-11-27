@@ -1,9 +1,17 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ProcessRow, Store } from './db.js';
 import { defaultIsAlive } from './lock.js';
+import { isCompletionId, readCheckCompletion } from './check-completion.js';
 
 const execFileAsync = promisify(execFile);
+
+export interface SupervisedCheck {
+  completionId: string;
+  /** Idempotent stop request via the live launcher channel, never a PID kill. */
+  requestStop(): void;
+}
 
 export interface ProcessControl {
   isAlive(pid: number): boolean;
@@ -62,13 +70,20 @@ export class ProcessRegistry {
     this.now = now;
   }
 
-  track(taskId: string, pid: number, role: string, command: unknown, stop?: () => void): number {
-    const id = this.store.addProcess(taskId, pid, role, command, this.now().toISOString());
-    if (stop) this.ownedStops.set(id, stop);
+  track(taskId: string, pid: number, role: string, command: unknown, supervision?: SupervisedCheck): number {
+    if (supervision && !isCompletionId(supervision.completionId)) throw new Error('invalid supervised check completion ID');
+    const id = this.store.addProcess(taskId, pid, role, command, this.now().toISOString(), supervision?.completionId ?? null);
+    if (supervision) this.ownedStops.set(id, () => supervision.requestStop());
     return id;
   }
 
   end(handle: number, exitCode: number | null): void {
+    const row = this.store.getOpenProcess(handle);
+    if (!row || (row.completion_id !== null && !this.hasCompletion(row))) return;
+    this.close(row.id, exitCode);
+  }
+
+  private close(handle: number, exitCode: number | null): void {
     this.store.endProcess(handle, this.now().toISOString(), exitCode);
     this.ownedStops.delete(handle);
   }
@@ -77,29 +92,32 @@ export class ProcessRegistry {
     return this.store.listOpenProcesses(taskId);
   }
 
-  /** Live processes among the still-open registrations for a task. */
-  alive(taskId?: string): ProcessRow[] {
-    return this.open(taskId).filter((row) => this.control.isAlive(row.pid));
+  private hasCompletion(row: ProcessRow): boolean {
+    if (row.completion_id === null) return false;
+    return readCheckCompletion(path.dirname(this.store.dbPath), row.completion_id, row.task_id, row.pid) !== null;
   }
 
-  /** Close only rows whose registered PID is no longer alive; keep survivors for recovery. */
+  /** A supervised process stays open until its launcher proves the Job was drained. */
   reapExited(taskId?: string): ProcessRow[] {
     const survivors: ProcessRow[] = [];
     for (const row of this.open(taskId)) {
-      if (this.control.isAlive(row.pid)) survivors.push(row);
-      else this.end(row.id, null);
+      const confirmed = row.completion_id !== null ? this.hasCompletion(row) : !this.control.isAlive(row.pid);
+      if (confirmed) this.close(row.id, null);
+      else survivors.push(row);
     }
     return survivors;
   }
 
-  async killOpen(taskId?: string): Promise<{ attempted: number; stillAlive: number[] }> {
+  async killOpen(taskId?: string): Promise<{ attempted: number; unconfirmed: number[] }> {
     const open = this.open(taskId);
     for (const row of open) {
-      if (!this.control.isAlive(row.pid)) continue;
-      const stop = this.ownedStops.get(row.id);
-      if (stop) stop();
-      else await this.control.killTree(row.pid);
+      if (row.completion_id !== null) {
+        // After restart we have no live control channel. A recycled PID must never be signalled.
+        this.ownedStops.get(row.id)?.();
+      } else if (this.control.isAlive(row.pid)) {
+        await this.control.killTree(row.pid);
+      }
     }
-    return { attempted: open.length, stillAlive: this.reapExited(taskId).map(({ pid }) => pid) };
+    return { attempted: open.length, unconfirmed: this.reapExited(taskId).map(({ pid }) => pid) };
   }
 }

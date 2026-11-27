@@ -15,12 +15,13 @@ internal static unsafe class WindowsIsolation
 
     internal sealed class Profile : IDisposable
     {
-        internal string Name { get; } = "StarHelmProbe-" + Guid.NewGuid().ToString("N");
+        internal string Name { get; }
         internal SecurityIdentifier Sid { get; }
         private bool disposed;
 
-        internal Profile()
+        internal Profile(string? id = null)
         {
+            Name = "StarHelmProbe-" + (id ?? Guid.NewGuid().ToString("N"));
             Marshal.ThrowExceptionForHR(CreateAppContainerProfile(Name, Name, "StarHelm smoke test", 0, 0, out nint sid));
             try { Sid = new SecurityIdentifier(sid); }
             finally { FreeSid(sid); }
@@ -36,9 +37,11 @@ internal static unsafe class WindowsIsolation
         public void Dispose()
         {
             if (disposed) return;
-            Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(Name));
+            Delete(Name);
             disposed = true;
         }
+
+        internal static void Delete(string name) => Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(name));
     }
 
     internal static uint RunProbe(SecurityIdentifier sid, string mode, int port, System.Net.IPEndPoint address)

@@ -50,7 +50,7 @@ import { hashJson, newInstanceId, newTaskId, sha256FileOrNull, sha256Hex } from 
 import type { IsolationEnforcement } from './isolation.js';
 import { InstanceLock, type LockHolder } from './lock.js';
 import { PermissionGate, type IsolationStatus } from './permissions.js';
-import { NodeProcessControl, ProcessRegistry, type ProcessControl } from './processes.js';
+import { NodeProcessControl, ProcessRegistry, type ProcessControl, type SupervisedCheck } from './processes.js';
 import { renderReportMarkdown, type ReportModel, type ReportPlan } from './report.js';
 import {
   ACTIVE_STATUSES,
@@ -411,12 +411,23 @@ export class StarHelm {
     return parsed && typeof parsed.taskId === 'string' ? parsed : null;
   }
 
+  /** Rebuild a missing derived barrier from durable registrations, even for terminal tasks. */
+  private refreshProcessBarrier(): void {
+    if (this.readBarrier()) return;
+    const pending = this.processes.reapExited();
+    if (pending.length > 0) {
+      const taskId = pending[0].task_id;
+      this.persistProcessBarrier(taskId, pending.filter((row) => row.task_id === taskId).map(({ pid }) => pid));
+    }
+  }
+
   private assertNoBarrier(): void {
+    this.refreshProcessBarrier();
     const barrier = this.readBarrier();
     if (!barrier) return;
     fail(
       ErrorCode.ProcessUnconfirmed,
-      `new tasks are blocked: processes from task ${barrier.taskId} may still be running`,
+      `new tasks are blocked: processes from task ${barrier.taskId} have no confirmed exit`,
       { barrier },
     );
   }
@@ -425,7 +436,7 @@ export class StarHelm {
     if (pids.length === 0 || this.readBarrier()) return;
     const barrier: ProcessBarrier = {
       taskId,
-      reason: '子进程仍在运行，无法确认已退出；已阻止新的任务',
+      reason: '无法确认进程树已退出；已阻止新的任务',
       pids,
       at: this.now().toISOString(),
     };
@@ -1000,7 +1011,7 @@ export class StarHelm {
               logPath,
               signal: checkSignal,
               taskId,
-              track: (pid, role, command, stop) => this.trackProcess(taskId, pid, role, command, stop),
+              track: (pid, role, command, supervision) => this.trackProcess(taskId, pid, role, command, supervision),
             }),
             checkGuard.promise,
           ]);
@@ -1345,13 +1356,13 @@ export class StarHelm {
     pid: number,
     role: string,
     command?: unknown,
-    stop?: () => void,
+    supervision?: SupervisedCheck,
   ): (exitCode: number | null) => void {
     let handle: number | null = null;
     try {
-      handle = this.processes.track(taskId, pid, role, command, stop);
+      handle = this.processes.track(taskId, pid, role, command, supervision);
     } catch (error) {
-      if (stop) throw error; // A supervised launcher must not arm before durable registration.
+      if (supervision) throw error; // A supervised launcher must not arm before durable registration.
     }
     return (exitCode: number | null) => {
       if (handle === null) return;
@@ -1514,14 +1525,15 @@ export class StarHelm {
         const row = this.store.getTask(activeId);
         if (!row || isTerminal(row.status)) this.store.deleteMeta(ACTIVE_TASK_KEY);
       }
+      this.refreshProcessBarrier();
       return { status: 'ok', recovered, barrier: this.readBarrier() };
     });
   }
 
   /**
    * Clears the "unconfirmed processes" barrier only after every registered
-   * process for the interrupted task is confirmed dead. Passing
-   * `confirmProcessesStopped` while something is still alive is refused.
+   * process tree for the interrupted task has a confirmed exit. Operator
+   * confirmation does not replace a missing launcher completion record.
    */
   async resolveInterruption(
     taskId: string,
@@ -1533,22 +1545,20 @@ export class StarHelm {
     return this.withLock(taskId, async () => {
       const row = this.mustGet(taskId);
       const barrier = this.readBarrier();
-      if (row.status !== 'interrupted' && (!isTerminal(row.status) || barrier?.taskId !== taskId)) {
+      if (row.status !== 'interrupted' && (!isTerminal(row.status) ||
+          (barrier?.taskId !== taskId && this.processes.open(taskId).length === 0))) {
         fail(ErrorCode.TaskWrongState, `task has no process interruption to resolve (status ${row.status})`, {
           taskId,
           status: row.status,
         });
       }
-      const alive = this.processes.alive(taskId);
-      if (alive.length > 0) {
+      const unconfirmed = this.processes.reapExited(taskId);
+      if (unconfirmed.length > 0) {
         fail(
           ErrorCode.ProcessUnconfirmed,
-          'registered child processes are still alive; stop them before unblocking the instance',
-          { taskId, pids: alive.map((process) => process.pid) },
+          'registered process trees still lack confirmed exit',
+          { taskId, pids: unconfirmed.map((process) => process.pid) },
         );
-      }
-      for (const process of this.processes.open(taskId)) {
-        this.store.endProcess(process.id, this.now().toISOString(), null);
       }
       if (barrier?.taskId === taskId) this.store.deleteMeta(BARRIER_KEY);
       this.emit(taskId, 'task.interruption_resolved', { taskId });
@@ -1578,8 +1588,9 @@ export class StarHelm {
         });
       }
       const barrier = this.readBarrier();
-      if (barrier?.taskId === taskId) {
-        fail(ErrorCode.ProcessUnconfirmed, 'confirm process exit before cleaning up this worktree', { barrier });
+      const unconfirmed = this.confirmTrackedProcessExits(taskId);
+      if (barrier?.taskId === taskId || unconfirmed.length > 0) {
+        fail(ErrorCode.ProcessUnconfirmed, 'confirm process exit before cleaning up this worktree', { taskId, pids: unconfirmed, barrier: this.readBarrier() });
       }
       const worktreePath = row.worktree_path;
       let worktreeRemoved = false;

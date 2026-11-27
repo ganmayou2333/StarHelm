@@ -1,31 +1,21 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
-import { readFile, unlink } from 'node:fs/promises';
+import { createWriteStream, mkdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { CheckExecutor, CheckRunContext, CheckRunResult } from '../../src/agents.js';
 import type { CheckConfig } from '../../src/config.js';
 import { ErrorCode, fail, messageOf } from '../../src/errors.js';
-
-type Receipt = { version: 1; activeProcesses: 0; disposition: 'Exited' | 'TimedOut' | 'Cancelled'; exitCode: number | null };
-
-function parseReceipt(text: string): Receipt {
-  const record = JSON.parse(text) as Partial<Receipt> | null;
-  if (!record || record.version !== 1 || record.activeProcesses !== 0 ||
-      (record.disposition === 'Exited'
-        ? !Number.isInteger(record.exitCode) || record.exitCode! < 0 || record.exitCode! > 0xffffffff
-        : (record.disposition !== 'TimedOut' && record.disposition !== 'Cancelled') || record.exitCode !== null)) {
-    throw new Error('invalid Windows Job completion receipt');
-  }
-  return record as Receipt;
-}
+import { readCheckCompletion, type CheckCompletion } from '../../src/check-completion.js';
 
 /** Explicit test adapter only: a caller cannot select a command line, executable, or checkout. */
 export class WindowsTaskFixture implements CheckExecutor {
   readonly kind = 'windows-appcontainer-task-fixture';
 
-  constructor(private readonly root: string, private readonly onOutput?: (chunk: Buffer) => void) {}
+  constructor(private readonly root: string, private readonly onOutput?: (chunk: Buffer) => void) {
+    mkdirSync(path.join(root, 'instance', 'check-completions'));
+  }
 
   async run(check: CheckConfig, context: CheckRunContext): Promise<CheckRunResult> {
     const { taskId, logPath, signal } = context;
@@ -42,10 +32,13 @@ export class WindowsTaskFixture implements CheckExecutor {
 
     const startedAt = performance.now();
     const bin = path.join(this.root, 'bin');
+    const dataDir = path.join(this.root, 'instance');
+    const completionId = randomBytes(16).toString('hex');
     const log = createWriteStream(logPath, { flags: 'wx' });
     const persisted = finished(log).then(() => null, (error: unknown) => messageOf(error));
-    const child = spawn(path.join(bin, 'IsolationProbe.exe'), ['task-check', taskId, mode, String(check.timeoutMs)], {
-      stdio: ['pipe', 'pipe', 'pipe'], cwd: bin, windowsHide: true, shell: false,
+    const child = spawn(path.join(bin, 'IsolationProbe.exe'), ['task-check', taskId, mode, String(check.timeoutMs), completionId], {
+      // Let the launcher handle host EOF, drain its Job, and publish the receipt after a host crash.
+      detached: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: bin, windowsHide: true, shell: false,
       env: { SystemRoot: process.env.SystemRoot, STARHELM_PROBE_FIXTURE_SECRET: 'host-only-canary' },
     });
     let launcherError: string | undefined;
@@ -74,10 +67,11 @@ export class WindowsTaskFixture implements CheckExecutor {
     signal.addEventListener('abort', stop, { once: true });
     try {
       if (child.pid !== undefined) {
-        finish = context.track(child.pid, `check:${check.id}`, { mode }, stop);
-        this.onOutput?.(Buffer.from(`fixture launcher ${child.pid}\n`));
+        finish = context.track(child.pid, `check:${check.id}`, { mode }, { completionId, requestStop: stop });
+        this.onOutput?.(Buffer.from(`fixture launcher ${child.pid} ${completionId}\n`));
       }
-      if (signal.aborted || log.destroyed) stop();
+      if (!finish) stop();
+      else if (signal.aborted || log.destroyed) child.stdin.end('N');
       else child.stdin.write('S');
     } catch (error) {
       launcherError = messageOf(error);
@@ -100,12 +94,11 @@ export class WindowsTaskFixture implements CheckExecutor {
     stop();
     finish?.(code);
 
-    const receiptPath = path.join(bin, `${taskId}.receipt.json`);
-    let receipt: Receipt | undefined;
+    let receipt: CheckCompletion | null = null;
     try {
       if (code !== 0) throw new Error(`launcher exit ${code}`);
-      receipt = parseReceipt(await readFile(receiptPath, 'utf8'));
-      await unlink(receiptPath);
+      receipt = child.pid === undefined ? null : readCheckCompletion(dataDir, completionId, taskId, child.pid);
+      if (!receipt) throw new Error('missing or invalid Windows Job completion receipt');
     } catch (error) {
       launcherError ??= messageOf(error);
     }

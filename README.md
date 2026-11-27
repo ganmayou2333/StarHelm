@@ -2,7 +2,17 @@
 
 StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库当前实现的是**后端核心**：任务状态机、SQLite 持久化、Git/worktree 管理、执行代理与检查执行器接口、审阅报告、并发互斥与崩溃恢复。
 
-CLI 当前只支持模拟运行；正式 Codex 和检查命令尚未从 CLI 开放。不包含 HTTP 服务或图形界面。
+不包含 HTTP 服务或图形界面。
+
+## 当前实现范围
+
+| 路径 | 已支持 | 未开放 |
+| --- | --- | --- |
+| 模拟 CLI（`run --demo`） | 人工确认后创建真实任务分支和 worktree，生成示例改动与审阅报告 | 不调用 Codex，不运行配置中的检查。 |
+| [Windows 固定检查夹具](experiments/windows-isolation/README.md#starhelm-完整任务集成测试) | 在临时 Git worktree 中，通过测试适配器运行固定 Node 脚本；覆盖真实审批、检查日志哈希、超时、取消与崩溃恢复 | Helm 和写入代理仍是 fake；不支持用户仓库、任意检查命令或 Codex。 |
+| 生产执行 | 已有按用途独立校验的权限闸门 | 正式检查、Codex 只读、Codex 受限写入均未绑定生产隔离启动器，启动会被拒绝（`PERMISSION_UNVERIFIED`）。 |
+
+固定夹具的实测不等于生产隔离验证。任务的状态和术语见 [StarHelm 术语表](GLOSSARY.md)。
 
 技术栈：TypeScript + Node.js 24 + npm + 本地 SQLite（Node 内置 `node:sqlite`）。除 TypeScript 类型外无运行时依赖。
 
@@ -113,7 +123,7 @@ await instance.readReport(task.id);                 // report.md + report.json
 - `dataDir`、`worktreesDir`、配置文件本身都不能位于目标仓库内（会报 `PATH_INSIDE_REPO`）。
 - 正式检查只来自这份配置。Helm 返回的任务单里若带 `checks` 字段整份任务单判为非法，模型无法增删或放宽正式检查。
 - 检查在任务创建、Helm 拟单通过时被**快照**进 SQLite；人工确认后即使配置文件再改，也不会改变本次任务实际执行的检查。
-- `isolation` **只是验证记录**，不是授权：真实 Codex 与正式检查还必须绑定到实际实施权限限制的启动路径。本构建没有该路径（`LAUNCH_PATH_STATUS.implemented = false`），因此即使证明文件完整有效，真实执行仍会以 `PERMISSION_UNVERIFIED` 硬拒绝。
+- `isolation` **只是验证记录**，不是授权：真实 Codex 与正式检查还必须绑定到实际实施权限限制的启动路径。本构建的三个生产用途均未绑定该路径（`describeLaunchPath(purpose)` 对三个用途均返回 `implemented: false`），因此即使证明文件完整有效，真实执行仍会以 `PERMISSION_UNVERIFIED` 硬拒绝。
 
 ## 流程与状态机
 
@@ -131,7 +141,7 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 | `running` | 执行代理正在任务 worktree 内修改代码 |
 | `checking` | StarHelm 独立运行正式检查 |
 | `verifying` | 把最终 diff 与检查证据交给 Helm 验收 |
-| `ready_for_review` | 可供人工审阅（成功终态） |
+| `ready_for_review` | 编排流程的成功终态：可供人工审阅，不表示人工已批准交付、提交或合并 |
 | `failed` | 失败终态（必需检查失败、执行失败、修改越界、Helm 明确判定未达标、HEAD 被改动等） |
 | `unverified` | 未验证终态（无必需检查、检查/验收证据缺失、检查后改动漂移、Helm 验收输出无效或审阅的 diff 不匹配、权限边界未验证等） |
 | `cancelled` / `interrupted` / `rejected` | 取消、崩溃中断、人工拒绝 |
@@ -163,8 +173,8 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 - 同一 `dataDir` 通过锁文件（`starhelm.lock`，含 pid/instanceId/taskId）跨进程互斥，且 SQLite 中记录唯一活动任务。第二个任务直接报 `TASK_BUSY`，**不排队**；历史读取不加锁，仍可用。
 - 锁文件为空/损坏时不是猜测“已退出”，而是报 `LOCK_UNCERTAIN` 并阻止新任务。只有确认持有者进程已退出才会清理陈旧锁。
-- `cancelTask` 会中止当前阶段、尝试杀掉已登记的子进程（Windows 用 `taskkill /T /F`），保留现场；仅确认已登记进程退出后，才能继续启动新任务或清理现场。取消后若有进程存活，实例级屏障跨重启保留；停止它们后用 `resolveInterruption` 确认，不改变任务的 `cancelled` 结论。运行中的任务需由持有它的进程取消（跨进程取消会得到 `TASK_BUSY`）。
-- 崩溃后重新打开实例会自动把停在 `preparing/approved/running/checking/verifying` 的任务标为 `interrupted`，写中断报告，**不自动续跑或重派**。若仍有子进程存活，实例级屏障阻止任何新任务，直到 `resolveInterruption(id, { confirmProcessesStopped: true })` 且确认进程已全部退出。
+- `cancelTask` 会中止当前阶段、尝试停止已登记的子进程，保留现场。普通 Windows 进程沿用 `taskkill /T /F`；受监督的测试 Job 只向启动器发停止请求，不按 PID 树杀。退出未确认时，实例级屏障跨重启保留；用 `resolveInterruption` 复查退出证据，不改变任务原有结论。运行中的任务需由持有它的进程取消（跨进程取消会得到 `TASK_BUSY`）。
+- 崩溃后重新打开实例会自动把停在 `preparing/approved/running/checking/verifying` 的任务标为 `interrupted`，写中断报告，**不自动续跑或重派**。若宿主存活但启动器先崩溃，宿主会将该次任务记为 `unverified`，重启不改写此结论。退出未确认时，实例级屏障阻止任何新任务，直到 `resolveInterruption(id, { confirmProcessesStopped: true })` 复查通过。人工确认不能替代受监督 Job 的退出凭据。
 - `awaiting_approval` 的任务在重启后保持可确认，不会自动执行；它仍占用实例，直到被批准执行、拒绝或取消。
 
 ## 权限边界（重要）
@@ -174,15 +184,15 @@ worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件�
 - 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过同用途的 `spawn` 启动进程。检查、Codex 只读、Codex 受限写入分别校验和报告；其中一条启用不会自动授权另外两条。配置文件和普通对象不能注册启动器。
 - `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。本构建三个用途均未接入生产启动器，因此即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。
 - `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
-- 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。测试里能跑通的是明确标注的 fake（`src/testing/fakes.ts`），它们不代表隔离。
+- 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。普通测试中的 fake（`src/testing/fakes.ts`）不提供隔离；Windows 固定夹具在测试适配器中施加隔离，但不经过这三条生产启动路径。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **强制启动路径（enforcing launch path）未实现**：本构建没有可用于绑定的隔离启动器，真实 Codex 与正式检查一律硬拒绝。应分别验证正式检查和 Codex 各自的实际启动路径；单一机制探针或证明文件不构成放行。
+1. **生产隔离启动路径**：正式检查、Codex 只读和 Codex 受限写入需要分别接入并验证。单一机制探针、固定夹具或证明文件都不能替代对实际启动路径的验证。
 2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
-3. **Windows 隔离原型**：独立的 [AppContainer + Job Object 探针](experiments/windows-isolation/README.md) 已在 Windows x64 上完成固定测试，覆盖临时工作区、受控 TCP 对照和进程树退出，并在一次性 Git worktree 中验证了固定 Node 检查的日志、退出码、超时和取消。固定 Node 检查也通过测试适配器走过 StarHelm 的审批、SQLite 日志哈希、取消及崩溃恢复。没有接入生产启动路径，也不能用来为真实任务放行。
-4. **进程树退出边界**：`taskkill /T /F` 后子进程是否必然退出、PID 复用、以及“已杀但 short-lived 孙进程仍存活”的判定需要真实 Windows 压测；当前实现以 pid 存活探测为准，探测不到就保持实例阻塞。
+3. **通用 Windows 检查**：已有 [AppContainer + Job Object 实验记录](experiments/windows-isolation/README.md)，仍需验证真实工具链（如 `npm test`）、真实仓库输入与临时输出策略，以及隔离帮助程序异常退出后的进程树退出确认。
+4. **进程树退出边界**：Windows 测试适配器绑定启动器写入的 Job 完成凭据；启动器崩溃且凭据缺失时，即使 PID 已消失，仍阻止新任务和工作树清理。默认路径仍不能用 `taskkill /T /F` 或 PID 探测证明整棵进程树退出。生产需要独立监督器或等效机制提供可恢复的退出证明。
 5. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
 6. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
 
@@ -202,6 +212,7 @@ src/
   isolation.ts   强制启动路径模型（私有 brand + 硬拒绝状态）
   permissions.ts 权限闸门：验证记录 + enforcement 绑定
   checks.ts      独立正式检查执行器（默认，受闸门保护）
+  check-completion.ts  校验 Windows 实验启动器的 Job 完成凭据
   codex.ts       真实 Codex 适配器（受闸门保护，尚未实测）
   report.ts      报告模型与 Markdown 渲染
   testing/fakes.ts 确定性测试替身
