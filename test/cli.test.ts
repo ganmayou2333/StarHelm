@@ -138,3 +138,31 @@ test('review renders a read-only view and leaves Git state untouched', async (t)
 
   assert.deepEqual(workspace.git(['status', '--porcelain']), before, 'the review view must not touch Git state');
 });
+
+test('graph renders the event trajectory without inventing unexecuted steps', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const config = configure(workspace);
+  const run = await invoke(config, ['run', '--demo', '--goal', '验证运行轨迹'], 'yes');
+  assert.equal(run.code, 0, run.stderr + run.stdout);
+  const id = taskId(run.stdout);
+
+  const graph = await invoke(config, ['graph', id]);
+  assert.equal(graph.code, 0, graph.stderr + graph.stdout);
+  assert.match(graph.stdout, /任务运行轨迹 · /u);
+  assert.match(graph.stdout, /拟单（任务单）/u);
+  assert.match(graph.stdout, /人工审批/u);
+  assert.match(graph.stdout, /执行/u);
+  assert.match(graph.stdout, /正式检查/u);
+  assert.match(graph.stdout, /Helm 验收/u);
+  assert.match(graph.stdout, /终态：ready_for_review/u);
+  assert.match(graph.stdout, /证据 .*report\.json/u);
+  assert.doesNotMatch(graph.stdout, /计划中未发生的步骤/u);
+
+  const awaiting = await invoke(config, ['run', '--demo', '--goal', '未被确认的任务'], 'no');
+  assert.equal(awaiting.code, 1, awaiting.stderr);
+  const rejectedId = taskId(awaiting.stdout);
+  const rejectedGraph = await invoke(config, ['graph', rejectedId]);
+  assert.match(rejectedGraph.stdout, /计划中未发生的步骤/u);
+  assert.match(rejectedGraph.stdout, /不画为已执行/u);
+});

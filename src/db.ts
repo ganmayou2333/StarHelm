@@ -515,9 +515,12 @@ export class Store {
   // ---- events -----------------------------------------------------------
 
   appendEvent(taskId: string | null, type: string, payload: unknown, at: string): void {
+    // Column order matters: (task_id, at, type, payload_json). The previous
+    // binding shifted `type` into the timestamp column, so every persisted
+    // event carried a timestamp where its type belonged.
     this.db
       .prepare('INSERT INTO events (task_id, at, type, payload_json) VALUES (?, ?, ?, ?)')
-      .run(taskId, type === '' ? null : taskId, at, payload === undefined ? null : JSON.stringify(payload));
+      .run(taskId, at, type, payload === undefined ? null : JSON.stringify(payload));
   }
 
   listEvents(taskId: string | null, limit = 500): EventRow[] {

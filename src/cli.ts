@@ -15,6 +15,7 @@ const help = `StarHelm — Windows 本地任务编排（当前仅支持模拟运
   starhelm list --config <文件>
   starhelm show <任务 ID> --config <文件>
   starhelm review <任务 ID> --config <文件>
+  starhelm graph <任务 ID> --config <文件>
   starhelm clean <任务 ID> --config <文件>
 
 --demo 使用模拟 Helm、执行代理和检查器；不会运行 Codex 或配置中的检查命令。
@@ -192,6 +193,32 @@ function renderReview(view: import('./review.js').TaskReviewView): void {
   if (view.unverifiedReason) output(`未验证原因：${quoted(view.unverifiedReason)}`);
 }
 
+/** 运行轨迹（Issue #10）：只根据持久化事件入图，未发生的计划步骤单独列出。 */
+function renderRunGraph(graph: import('./rungraph.js').RunGraph): void {
+  output(`任务运行轨迹 · ${graph.taskId}`);
+  output(`状态：${graph.status}（outcome: ${graph.outcome}）`);
+  if (graph.failure) output(`失败：[${graph.failure.code}] ${quoted(graph.failure.reason)}`);
+  if (graph.unverifiedReason) output(`未验证原因：${quoted(graph.unverifiedReason)}`);
+  output('');
+  output('轨迹（按事件顺序）：');
+  if (!graph.nodes.length) output('  （尚无事件）');
+  for (const node of graph.nodes) {
+    output(`  #${node.seq} ${node.label} @ ${node.at}`);
+    for (const [key, value] of Object.entries(node.detail)) output(`      ${key}=${quoted(String(value))}`);
+    for (const item of node.evidence) {
+      const where = item.path ? displayPath(item.path) : '(数据库记录)';
+      output(`      证据 ${item.label}：${item.available ? where : '不可用'}` +
+        (item.sha256 ? `（指纹 ${item.sha256.slice(0, 12)}…）` : '') +
+        (item.shaMatch === undefined || item.shaMatch === null ? '' : item.shaMatch ? ' [哈希一致]' : ' [哈希不一致]'));
+    }
+  }
+  if (graph.plannedButAbsent.length) {
+    output('');
+    output('计划中未发生的步骤（不画为已执行）：');
+    for (const item of graph.plannedButAbsent) output(`  · ${item.label}：${item.reason}`);
+  }
+}
+
 async function run(core: StarHelm, goal: string, interrupt: AbortController): Promise<number> {
   output(DEMO_NOTICE);
   if (interrupt.signal.aborted) return 130;
@@ -255,10 +282,10 @@ async function main(args: string[]): Promise<number> {
   const [command, id, ...rest] = positionals;
   const configPath = values.config;
   if (!configPath?.trim()) throw new Error('请用 --config 指定仓库外的本地配置。');
-  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'review' && command !== 'clean') {
+  if (command !== 'run' && command !== 'list' && command !== 'show' && command !== 'review' && command !== 'graph' && command !== 'clean') {
     throw new Error('未知命令。请查看 --help。');
   }
-  if ((command === 'show' || command === 'clean' || command === 'review') ? !id?.trim() || rest.length : id !== undefined) {
+  if ((command === 'show' || command === 'clean' || command === 'review' || command === 'graph') ? !id?.trim() || rest.length : id !== undefined) {
     throw new Error(`${command} 的参数不正确。请查看 --help。`);
   }
   if (command === 'run') {
@@ -286,6 +313,10 @@ async function main(args: string[]): Promise<number> {
     if (!task) throw new Error('找不到指定任务。');
     if (command === 'review') {
       renderReview(await core.getTaskReview(id));
+      return 0;
+    }
+    if (command === 'graph') {
+      renderRunGraph(core.getTaskRunGraph(id));
       return 0;
     }
     if (command === 'show') {

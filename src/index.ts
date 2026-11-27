@@ -18,6 +18,7 @@ export type {
   TaskSnapshot,
 } from './core.js';
 export type { TaskReviewView, ReviewCheckView } from './review.js';
+export type { RunGraph, RunGraphNode, RunGraphNodeKind, RunGraphEvidence } from './rungraph.js';
 export type {
   AcceptanceCriterion,
   CheckEvidenceView,

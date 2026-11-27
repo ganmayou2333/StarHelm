@@ -55,6 +55,7 @@ import { PermissionGate, type IsolationStatus } from './permissions.js';
 import { NodeProcessControl, ProcessRegistry, type ProcessControl, type SupervisedCheck } from './processes.js';
 import { renderReportMarkdown, type ReportModel, type ReportPlan } from './report.js';
 import { buildReviewView, type TaskReviewView } from './review.js';
+import { readRunGraph, type RunGraph } from './rungraph.js';
 import {
   ACTIVE_STATUSES,
   RUNNING_STATUSES,
@@ -1768,6 +1769,16 @@ export class StarHelm {
     const row = this.mustGet(taskId);
     const model = this.buildReportModel(row);
     return buildReviewView(model, { now: this.now });
+  }
+
+  /**
+   * Run graph (Issue #10): the task's trajectory drawn strictly from persisted
+   * events, with evidence links back to the plan, logs and acceptance. Planned
+   * steps that never happened are listed separately, never drawn as executed.
+   */
+  getTaskRunGraph(taskId: string): RunGraph {
+    const row = this.mustGet(taskId);
+    return readRunGraph(this.store, row, this.now);
   }
 
   async readReport(taskId: string): Promise<{
