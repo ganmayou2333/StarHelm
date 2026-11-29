@@ -390,7 +390,10 @@ internal static unsafe class IsolationEngine
           Require(ResumeThread(thread) == 1, "ResumeThread");
           resumed = true;
           // Waiting in slices keeps the launcher responsive to a host-requested
-          // cancellation, which writes <auditDir>/<launchId>.cancel.
+          // stop, which writes <auditDir>/<launchId>.cancel. The file carries the
+          // host's reason: a check that ran out of time and an operator cancel
+          // both wind the job down, but the receipt must not call a timeout a
+          // cancellation.
           uint waitedMs = 0;
           uint wait;
           while ((wait = WaitForSingleObject(process, 500)) == 258)
@@ -403,12 +406,15 @@ internal static unsafe class IsolationEngine
               disposition = "timeout";
               return TimeoutExitCode;
             }
-            if (File.Exists(Path.Combine(request.Config.AuditDir, $"{request.LaunchId}.cancel")))
+            string sentinel = Path.Combine(request.Config.AuditDir, $"{request.LaunchId}.cancel");
+            if (File.Exists(sentinel))
             {
-              Require(TerminateJobObject(job, CancelExitCode), "TerminateJobObject (cancelled)");
-              Require(WaitForSingleObject(process, 5000) == 0, "wait for cancelled process");
-              disposition = "cancelled";
-              return CancelExitCode;
+              bool timedOutByHost = SentinelRequestsTimeout(sentinel);
+              uint stopExitCode = timedOutByHost ? TimeoutExitCode : CancelExitCode;
+              Require(TerminateJobObject(job, stopExitCode), timedOutByHost ? "TerminateJobObject (timeout)" : "TerminateJobObject (cancelled)");
+              Require(WaitForSingleObject(process, 5000) == 0, timedOutByHost ? "wait for timed-out process" : "wait for cancelled process");
+              disposition = timedOutByHost ? "timeout" : "cancelled";
+              return stopExitCode;
             }
           }
           Require(wait == 0, "WaitForSingleObject");
@@ -420,6 +426,17 @@ internal static unsafe class IsolationEngine
       finally { DeleteProcThreadAttributeList(list); }
     }
     finally { Marshal.FreeHGlobal(list); }
+  }
+
+  /// <summary>
+  /// Reads the host's stop reason from the sentinel file. An unreadable file or
+  /// an unknown reason stays a plain cancellation: fail-safe here means not
+  /// claiming a timeout nobody asked for.
+  /// </summary>
+  private static bool SentinelRequestsTimeout(string sentinel)
+  {
+    try { return File.ReadAllText(sentinel).Trim().Equals("timeout", StringComparison.OrdinalIgnoreCase); }
+    catch { return false; }
   }
 
   private static uint DrainJob(SafeFileHandle job)

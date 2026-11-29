@@ -76,6 +76,8 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 取消由宿主写 `<auditDir>/<launchId>.cancel` 哨兵，启动器在等待循环里轮询到后终止 Job，写 `closed` / `disposition=cancelled` / `exitCode=130` / `activeProcesses=0` 收据；宿主在宽限期后才回退到杀进程树。检查执行器把停止通道注册进进程登记（`ProcessRegistry.killOpen` 优先走哨兵而不是杀树），因此 `cancelTask` 的取消总是让启动器自己写绑定收据，而不是把收据窗口留在未闭合状态。
 
+哨兵文件内容就是宿主写下的停止原因：`cancel` 表示人工取消，`timeout` 表示该次正式检查已超时。启动器按原因写 `disposition=cancelled` / `exitCode=130` 或 `disposition=timeout` / `exitCode=123`，两者都是"已确认退出"。宿主只写一次（`wx`，先到者生效），所以同一次启动不会既有超时又有取消的记录；收据不再把"检查超时"记成"人工取消"。宿主侧 `LocalCheckExecutor` 的超时计时器带 `timeout` 原因，`cancelTask`／中止带 `cancel`，报告里的 `status=timed_out` 与收据 `disposition=timeout` 因此一致。
+
 **边界（宿主死亡）**：如果宿主终止时把启动器一起终止（同一 Job/进程树，例如测试夹具直接杀宿主），启动器没有机会写 `closed` 收据，证据停在 `claim`（无法确认），实例保持阻止。这与“启动器自身被杀”是同一条边界，属于失败关闭；只有启动器幸存到复检时才会写 `host-gone`。没有人工放行开关。
 
 生产接线：`loadWindowsLauncherEnforcement()` 会把配置里的 `auditDir` 带在 `IsolationEnforcement` 上，`StarHelm.open()` 自动把它并入 `launchReceiptDirs`；显式传入的 `launchReceiptDirs` 仍会合并。这样适配器不必再记一份审计目录，否则证据检查会静默空转。

@@ -387,17 +387,20 @@ export function readLaunchEvidence(auditDirs: readonly string[]): LaunchEvidence
 
 /**
  * Asks a running launch to wind down: the launcher terminates its job and
- * writes a closed receipt with a cancelled disposition, which later recovery
- * can treat as a bound exit proof.
+ * writes a closed receipt carrying the reason the host recorded. A check that
+ * ran out of time and a task the operator cancelled are both bound exits, but
+ * they are not the same outcome, so the intent travels with the request and the
+ * receipt says `timeout` or `cancelled` accordingly.
  */
-export function requestCancelLaunch(child: ChildProcess): void {
+export function requestCancelLaunch(child: ChildProcess, reason: 'cancel' | 'timeout' = 'cancel'): void {
   const info = child as unknown as { starhelmAuditPath?: string; starhelmLaunchId?: string };
   if (typeof info.starhelmAuditPath !== 'string' || typeof info.starhelmLaunchId !== 'string') return;
   const sentinel = path.join(path.dirname(info.starhelmAuditPath), `${info.starhelmLaunchId}.cancel`);
   try {
-    writeFileSync(sentinel, 'cancel\n', { flag: 'wx' });
+    writeFileSync(sentinel, `${reason}\n`, { flag: 'wx' });
   } catch {
-    // A timeout and an explicit cancel can race; the sentinel is idempotent.
+    // A timeout and an explicit cancel can race; the sentinel is idempotent and
+    // the first reason written is the one the launcher will honour.
   }
 }
 

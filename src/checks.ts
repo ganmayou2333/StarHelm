@@ -94,10 +94,11 @@ export class LocalCheckExecutor implements CheckExecutor {
       if (typeof pid === 'number') void this.control.killTree(pid);
     };
     // Give the launcher a chance to write its own closed receipt (with the real
-    // disposition) before the tree is killed outright.
-    const requestGracefulStop = (): void => {
+    // disposition) before the tree is killed outright. The reason travels with
+    // the request so a check timeout is not recorded as an operator cancel.
+    const requestGracefulStop = (reason: 'cancel' | 'timeout' = 'cancel'): void => {
       if (killTimer) return;
-      requestCancelLaunch(child);
+      requestCancelLaunch(child, reason);
       killTimer = setTimeout(kill, Math.min(this.killGraceMs, 10_000));
     };
 
@@ -119,7 +120,7 @@ export class LocalCheckExecutor implements CheckExecutor {
     void closed.then(clearStopTimer);
     const abortHandler = (): void => {
       cancelled = true;
-      requestGracefulStop();
+      requestGracefulStop('cancel');
     };
     if (typeof pid === 'number') {
       try {
@@ -143,7 +144,7 @@ export class LocalCheckExecutor implements CheckExecutor {
     const timeoutTimer = setTimeout(() => {
       if (exitObserved) return;
       timedOut = true;
-      requestGracefulStop();
+      requestGracefulStop('timeout');
     }, check.timeoutMs);
 
     const raced = await Promise.race([

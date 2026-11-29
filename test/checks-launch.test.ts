@@ -201,6 +201,39 @@ test('a real required check failure is failed / CHECK_FAILED and preserves the s
   assert.equal(proof.receipt?.exitCode, 1);
 });
 
+test('a check that runs out of time records a timeout, not a cancellation', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  const workspace = createWorkspace({
+    tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
+    checks: [{
+      id: 'unit', title: 'slow real check', command: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 60000)'], cwd: '.', required: true, timeoutMs: 3_000,
+    }],
+  });
+  const fixture = makeLaunchFixture(workspace.root);
+  t.after(() => { workspace.cleanup(); cleanupFixture(fixture); });
+
+  const instance = await openWithLaunchPath(workspace, fixture);
+  t.after(() => instance.close());
+  const approved = await createApprovedTask(instance);
+  const finished = await instance.runTask(approved.id);
+  assert.equal(finished.status, 'failed', `failure=${JSON.stringify(finished.failure)}`);
+  assert.equal(finished.failure?.code, 'CHECK_FAILED');
+
+  const report = workspace.readReportJson(finished) as { checks: Array<Record<string, unknown>> };
+  const [view] = report.checks;
+  assert.equal(view?.status, 'timed_out', 'the formal check ran out of time');
+  assert.equal(view?.timedOut, true);
+
+  // The stop request carried its reason, so the bound receipt says the launcher
+  // was stopped because the check timed out — not because a human cancelled it.
+  const [proof] = readLaunchEvidence([fixture.audit]);
+  assert.equal(proof.status, 'confirmed', proof.reason);
+  assert.equal(proof.receipt?.disposition, 'timeout');
+  assert.equal(proof.receipt?.exitCode, 123);
+  assert.equal(proof.receipt?.activeProcesses, 0);
+  assert.ok(existsSync(approved.worktreePath), 'the timed-out run preserves the scene');
+});
+
 test('a command outside the launcher allowlist is refused before any process starts', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
   const workspace = createWorkspace({
     tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
