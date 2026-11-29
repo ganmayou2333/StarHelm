@@ -44,6 +44,12 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 固定载荷在本机 AppContainer 中需要用 `--preserve-symlinks-main` 运行，否则 Node 对 `C:\` 的 `lstat` 会得到 `EPERM`。这是被测工具链的限制，不是生产放行规则。
 
+工具链的实测口径（v0.1，`checks` 用途）：
+
+- 自包含 CJS 与 ESM（`import` / `import.meta.url`）入口都通过；检查自己派生的子进程会被 Job 一并收束，收据 `activeProcesses=0`，不留下孤儿。
+- `node --test` 这类自带监督子进程的测试运行器在本机边界内跑不完：60 s 与 10 s 两轮都在检查超时处被收止。结果是**失败关闭**——任务 `failed` / `CHECK_FAILED`、检查 `timed_out`、收据 `disposition=timeout`，不会悄悄算作通过。
+- `npm` / `npx` / `.cmd` 包装器不在支持范围：白名单比对的是可执行文件本身，`shell: false` 不允许包装。要支持它们需要专门的启动策略，另开验收。
+
 ## 验证
 
 ```powershell
@@ -104,6 +110,12 @@ codex-cli 0.172.0 在 AppContainer（lowbox 令牌）内**无法启动**，原�
 实测（本机，AppContainer 内）：DNS 解析、TCP 连接、HTTPS 握手（到中转站）、`BCryptGenRandom` 全部正常——唯一被拒的就是 codex 的 home 路径规范化。因此这不是能力或网络配置问题。
 
 可行的替代机制是**受限令牌**（`ALLOWED_ISOLATION_MECHANISMS` 里的 `windows-job-object-restricted-token`）：受限令牌不是 lowbox，`GetFinalPathNameByHandleW` 与 `SHGetKnownFolderPath` 都可用，codex 能正常读 `~/.codex`；写权限由限制 SID 与目录授权共同限定。已在本机验证 `CreateRestrictedToken` 可用（限制 SID 用 `BUILTIN\Users` `S-1-5-32-545`，且 `SID_AND_ATTRIBUTES.Attributes` 必须为 0，否则 `ERROR_INVALID_PARAMETER`；普通用户令牌没有启用的 `S-1-5-12`，无法用 `AdjustTokenGroups` 补上）。
+
+### v0.1 结论：只读接线的可用配置与前提
+
+- **现状**：`codex-readonly` 的启动路径已接线并实测通过（读取探针成功、写探针被拒且工作区干净、拟单与验收两次独立真实调用各一条 `confirmed` 收据），但只在一块**候选配置**下成立：job-only（`tokenMode=job-only`、机制 `windows-job-object-delegated-sandbox`）+ `CODEX_HOME` 环境白名单 + Codex 自身 `[windows] sandbox = "unelevated"`。
+- **边界**：job-only 只收束进程树与工作副本，**文件写边界由 Codex 自己的沙箱承担**。因此报告必须标为 `agent-sandbox`，不能记成 StarHelm 施加的隔离，也不能拿它替代 `checks` 用途的 AppContainer 语义。
+- **前提（需操作者签收）**：采用该候选配置等于把只读边界从"StarHelm 强制"改为"Codex 自证"；或者补齐本机缺失的 `codex-windows-sandbox-setup.exe`，让默认 `elevated` 沙箱可用并回到 AppContainer 路线（上游 #45871 修复后可直接切回 `windows-appcontainer-token`，调用方代码不需要改）。未签收前，`codex-readonly` 保持"可配置、默认不配"。
 
 ## 正式检查的生产接线（Issue #4）
 

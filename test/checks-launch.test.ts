@@ -234,6 +234,88 @@ test('a check that runs out of time records a timeout, not a cancellation', { sk
   assert.ok(existsSync(approved.worktreePath), 'the timed-out run preserves the scene');
 });
 
+test('an ESM check runs through the verified launch path', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  const workspace = createWorkspace({
+    tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
+    files: {
+      'README.md': '# demo repository\n',
+      'src/app.ts': 'export const value = 1;\n',
+      'check.mjs': [
+        "import { readFileSync } from 'node:fs';",
+        "const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');",
+        "process.stdout.write('esm-ok ' + text.trim() + '\\n');",
+      ].join('\n'),
+    },
+    checks: [{
+      id: 'unit', title: 'real ESM check', command: process.execPath,
+      args: ['--preserve-symlinks-main', './check.mjs'], cwd: '.', required: true, timeoutMs: 60_000,
+    }],
+  });
+  const fixture = makeLaunchFixture(workspace.root);
+  t.after(() => { workspace.cleanup(); cleanupFixture(fixture); });
+
+  const instance = await openWithLaunchPath(workspace, fixture);
+  t.after(() => instance.close());
+  const approved = await createApprovedTask(instance);
+  const finished = await instance.runTask(approved.id);
+  assert.equal(finished.status, 'ready_for_review', `failure=${JSON.stringify(finished.failure)}`);
+
+  const report = workspace.readReportJson(finished) as { checks: Array<Record<string, unknown>> };
+  const [view] = report.checks;
+  assert.equal(view?.status, 'passed');
+  assert.equal(view?.exitCode, 0);
+  assert.match(readFileSync(view?.logPath as string, 'utf8'), /esm-ok # demo repository/u);
+
+  const [proof] = readLaunchEvidence([fixture.audit]);
+  assert.equal(proof.status, 'confirmed', proof.reason);
+  assert.equal(proof.receipt?.disposition, 'exited');
+});
+
+test('a nested test runner that cannot finish inside the boundary fails closed', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+  // The supported toolchain scope (Issue #4) is a directly launched, allowlisted
+  // executable. `node --test` starts its own supervised children and, measured
+  // on this host, never finishes inside the AppContainer. The point of this test
+  // is not "it must fail": it is that an unsupported shape can never end as a
+  // silent pass. It hangs, the check times out, and the task ends failed.
+  const workspace = createWorkspace({
+    tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
+    files: {
+      'README.md': '# demo repository\n',
+      'src/app.ts': 'export const value = 1;\n',
+      'unit.cjs': [
+        "const test = require('node:test');",
+        "const assert = require('node:assert/strict');",
+        "test('unit', () => { assert.equal(1, 1); });",
+      ].join('\n'),
+    },
+    checks: [{
+      id: 'unit', title: 'nested node test runner', command: process.execPath,
+      args: ['--preserve-symlinks-main', '--test', './unit.cjs'], cwd: '.', required: true, timeoutMs: 10_000,
+    }],
+  });
+  const fixture = makeLaunchFixture(workspace.root);
+  t.after(() => { workspace.cleanup(); cleanupFixture(fixture); });
+
+  const instance = await openWithLaunchPath(workspace, fixture);
+  t.after(() => instance.close());
+  const approved = await createApprovedTask(instance);
+  const finished = await instance.runTask(approved.id);
+
+  assert.equal(finished.status, 'failed', `failure=${JSON.stringify(finished.failure)}`);
+  assert.equal(finished.failure?.code, 'CHECK_FAILED');
+  const report = workspace.readReportJson(finished) as { checks: Array<Record<string, unknown>> };
+  const [view] = report.checks;
+  assert.equal(view?.status, 'timed_out', 'the nested runner does not complete inside the boundary');
+  assert.equal(view?.timedOut, true);
+
+  // The stop is still a bound exit, recorded with the reason that actually
+  // happened: a timeout, not an operator cancellation.
+  const [proof] = readLaunchEvidence([fixture.audit]);
+  assert.equal(proof.status, 'confirmed', proof.reason);
+  assert.equal(proof.receipt?.disposition, 'timeout');
+  assert.equal(proof.receipt?.activeProcesses, 0);
+});
+
 test('a command outside the launcher allowlist is refused before any process starts', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
   const workspace = createWorkspace({
     tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,

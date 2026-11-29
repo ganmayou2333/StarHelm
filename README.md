@@ -10,7 +10,7 @@ StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库�
 | --- | --- | --- |
 | 模拟 CLI（`run --demo`） | 人工确认后创建真实任务分支和 worktree，生成示例改动与审阅报告 | 不调用 Codex，不运行配置中的检查。 |
 | [Windows 固定检查夹具](experiments/windows-isolation/README.md#starhelm-完整任务集成测试) | 在临时 Git worktree 中，通过测试适配器运行固定 Node 脚本；覆盖真实审批、检查日志哈希、超时、取消与崩溃恢复 | Helm 和写入代理仍是 fake；不支持用户仓库、任意检查命令或 Codex。 |
-| 生产执行 | 已有按用途独立校验的权限闸门 | 正式检查、Codex 只读、Codex 受限写入均未绑定生产隔离启动器，启动会被拒绝（`PERMISSION_UNVERIFIED`）。 |
+| 生产执行 | 按用途独立校验的权限闸门；`checks` 与 `codex-readonly` 可绑定到经安装并验证的 Windows 启动器 | 未给出启动器配置时一律拒绝（`PERMISSION_UNVERIFIED`）；`codex-write` 仍未接入，始终拒绝。 |
 
 固定夹具的实测不等于生产隔离验证。任务的状态和术语见 [StarHelm 术语表](GLOSSARY.md)。
 
@@ -30,6 +30,7 @@ npm test          # 编译 + 运行全部测试（真实临时 Git 仓库 + 真�
 - [行动准则](docs/principles.md)：执行授权、隔离、证据与恢复的底线。
 - [贡献与验收](CONTRIBUTING.md)：工作区集成、测试和 Issue / PR 更新流程。
 - [仓库指引](AGENTS.md)：在本仓库工作的代理入口。
+- [未来路线图](docs/future.md)：v0 之后的方向，不是验收项，也不承诺顺序或时间。
 
 ## CLI（仅模拟）
 
@@ -143,7 +144,16 @@ await instance.readReport(task.id);                 // report.md + report.json
 - `dataDir`、`worktreesDir`、配置文件本身都不能位于目标仓库内（会报 `PATH_INSIDE_REPO`）。
 - 正式检查只来自这份配置。Helm 返回的任务单里若带 `checks` 字段整份任务单判为非法，模型无法增删或放宽正式检查。
 - 检查在任务创建、Helm 拟单通过时被**快照**进 SQLite；人工确认后即使配置文件再改，也不会改变本次任务实际执行的检查。
-- `isolation` **只是验证记录**，不是授权：真实 Codex 与正式检查还必须绑定到实际实施权限限制的启动路径。本构建的三个生产用途均未绑定该路径（`describeLaunchPath(purpose)` 对三个用途均返回 `implemented: false`），因此即使证明文件完整有效，真实执行仍会以 `PERMISSION_UNVERIFIED` 硬拒绝。
+- `isolation` **只是验证记录**，不是授权：真实 Codex 与正式检查还必须绑定到实际实施权限限制的启动路径。没有 `checksLaunchPath` / `codexReadonlyLaunchPath` 时，三个用途都保持未接入（`describeLaunchPath(purpose)` 返回 `implemented: false`），即使证明文件完整有效也以 `PERMISSION_UNVERIFIED` 硬拒绝；给出配置时，宿主仍需通过清单绑定、ACL 与启动器自检才会装运该用途，两条用途互不代授。`codex-write` 目前没有配置入口，始终拒绝。
+
+### 正式检查的工具链范围（v0.1 实测口径）
+
+`checksLaunchPath` 给出后，正式检查经该启动路径执行，支持范围是**实测过**的部分，不是"任意 `npm test`"：
+
+- **命令形态**：必须是白名单里的绝对路径可执行文件，`shell: false`，没有 shell 包装；`npm`、`npx`、`.cmd` 包装器不在支持范围（白名单比对的是可执行文件本身）。
+- **Node 用法**：需要 `--preserve-symlinks-main`（否则 AppContainer 内对卷根的 `lstat` 得到 `EPERM`）。自包含 CJS 与 ESM（`import`）入口都实测通过；检查派生的子进程会被 Job 一并收束，收据 `activeProcesses=0`。
+- **不支持**：`node --test` 这类自带监督子进程的测试运行器在本机边界内跑不完（实测 60 s 与 10 s 两轮均在检查超时处被收止）。结果是**失败关闭**：任务 `failed` / `CHECK_FAILED`，检查记 `timed_out`，收据 `disposition=timeout`，绝不会悄悄算作通过。
+- **未验证**：真实项目的构建链（TS 编译、打包、外部工具链）需按项目各自实测后再纳入；未实测的工具链不要写进正式检查。
 
 ## 流程与状态机
 
@@ -203,16 +213,16 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件不能代替隔离：
 
 - 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过同用途的 `spawn` 启动进程。检查、Codex 只读、Codex 受限写入分别校验和报告；其中一条启用不会自动授权另外两条。配置文件和普通对象不能注册启动器。
-- `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。本构建三个用途均未接入生产启动器，因此即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。
+- `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。没有为某个用途给出启动器配置时，该用途不装运，即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。`codex-write` 没有配置入口，因此始终拒绝。
 - `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
 - 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。普通测试中的 fake（`src/testing/fakes.ts`）不提供隔离；Windows 固定夹具在测试适配器中施加隔离，但不经过这三条生产启动路径。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **生产隔离启动路径**：仓库已提供[可单独安装和验证的 Windows 启动器](src/windows-launcher/README.md)。正式检查、Codex 只读和 Codex 受限写入仍需分别接入并验证；启动器、固定夹具或证明文件都不能让任一生产用途自动放行。
-2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 的调用与 JSON 解析按当前假设实现，尚未对已安装的 Codex 版本实测命令行参数与 `--json` 输出格式；且当前被闸门拒绝，启用前需用真实 Codex 校准。
-3. **通用 Windows 检查**：已有 [AppContainer + Job Object 实验记录](experiments/windows-isolation/README.md)，仍需验证真实工具链（如 `npm test`）、真实仓库输入与临时输出策略，以及隔离帮助程序异常退出后的进程树退出确认。
+1. **生产隔离启动路径**：仓库已提供[可单独安装和验证的 Windows 启动器](src/windows-launcher/README.md)。`checks` 与 `codex-readonly` 已有配置入口并在本机实测通过，但都需要操作者自行安装、验证并填写配置；启动器、固定夹具或证明文件都不能让任一生产用途自动放行。`codex-write` 仍未接入。
+2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 已按 codex-cli `0.172.0` 的实测输出校准（`--json` 是 JSONL 事件流，答案在最后一个 `agent_message`）。AppContainer 路线被上游 `openai/codex#45871` 阻断，当前可用的只有 job-only + Codex 自身 `unelevated` 沙箱的候选配置，其只读边界由 Codex 承担、报告标注为 `agent-sandbox`，仍需操作者签收。
+3. **通用 Windows 检查**：已有 [AppContainer + Job Object 实验记录](experiments/windows-isolation/README.md)；真实工具链的支持范围见上文「正式检查的工具链范围（v0.1 实测口径）」，`node --test` 与 `npm` 包装器仍需专门的启动策略才能纳入。
 4. **进程树退出边界**：Windows 测试适配器绑定启动器写入的 Job 完成凭据；启动器崩溃且凭据缺失时，即使 PID 已消失，仍阻止新任务和工作树清理。默认路径仍不能用 `taskkill /T /F` 或 PID 探测证明整棵进程树退出。生产需要独立监督器或等效机制提供可恢复的退出证明。
 5. **跨进程取消运行中的任务**：目前运行中的任务只能由持有该实例锁的进程取消。
 6. **CLI 真实运行**：`run / list / show / clean` 已有模拟流程；在实际隔离接入且经过实测前，`run` 不提供真实模式。
