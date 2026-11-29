@@ -854,7 +854,10 @@ test('a foreign AppContainer write ACL on a protected directory is refused befor
   // legitimately used for its work directory.
   execFileSync(icacls, [fixture.audit, '/grant', `*${foreignSid}:(OI)(CI)M`, '/Q'], { windowsHide: true });
   t.after(() => {
-    try { execFileSync(icacls, [fixture.audit, '/remove:g', `*${foreignSid}`, '/Q'], { windowsHide: true }); }
+    // cleanup() resets the whole tree, so this only has to run while the
+    // fixture still exists; a missing directory would just add noise.
+    if (!existsSync(fixture.audit)) return;
+    try { execFileSync(icacls, [fixture.audit, '/remove:g', `*${foreignSid}`, '/Q'], { stdio: 'ignore', windowsHide: true }); }
     catch { /* cleanup() resets the tree anyway */ }
   });
 
