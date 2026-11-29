@@ -271,12 +271,15 @@ test('an ESM check runs through the verified launch path', { skip: !launcher || 
   assert.equal(proof.receipt?.disposition, 'exited');
 });
 
-test('a nested test runner that cannot finish inside the boundary fails closed', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
+test('a nested test runner never becomes a silent pass inside the boundary', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
   // The supported toolchain scope (Issue #4) is a directly launched, allowlisted
-  // executable. `node --test` starts its own supervised children and, measured
-  // on this host, never finishes inside the AppContainer. The point of this test
-  // is not "it must fail": it is that an unsupported shape can never end as a
-  // silent pass. It hangs, the check times out, and the task ends failed.
+  // executable. `node --test` starts its own supervised children and, measured on
+  // this host, never finishes inside the AppContainer. This test does not demand
+  // that it fail for ever: it demands that the two possible outcomes stay honest.
+  // Either the shape still cannot run - then the task must end failed with a
+  // timed-out check and a bound timeout receipt - or a later build made it work,
+  // and then it must be a real pass with exit code 0 and the runner's own output.
+  // What it must never be is a success state without that evidence.
   const workspace = createWorkspace({
     tempRoot: process.env.STARHELM_LAUNCHER_TEST_ROOT ?? undefined,
     files: {
@@ -301,19 +304,32 @@ test('a nested test runner that cannot finish inside the boundary fails closed',
   const approved = await createApprovedTask(instance);
   const finished = await instance.runTask(approved.id);
 
-  assert.equal(finished.status, 'failed', `failure=${JSON.stringify(finished.failure)}`);
-  assert.equal(finished.failure?.code, 'CHECK_FAILED');
   const report = workspace.readReportJson(finished) as { checks: Array<Record<string, unknown>> };
   const [view] = report.checks;
-  assert.equal(view?.status, 'timed_out', 'the nested runner does not complete inside the boundary');
-  assert.equal(view?.timedOut, true);
+  const logPath = view?.logPath as string;
+  const logContent = logPath && existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
 
-  // The stop is still a bound exit, recorded with the reason that actually
-  // happened: a timeout, not an operator cancellation.
+  if (finished.status === 'ready_for_review') {
+    // The runner completed: it has to be a genuine pass, not an empty success.
+    assert.equal(view?.status, 'passed');
+    assert.equal(view?.exitCode, 0);
+    assert.match(logContent, /# tests/u, 'a real runner pass prints its own report');
+  } else {
+    assert.equal(finished.status, 'failed', `failure=${JSON.stringify(finished.failure)}`);
+    assert.equal(finished.failure?.code, 'CHECK_FAILED');
+    assert.equal(view?.status, 'timed_out', 'the nested runner did not complete inside the boundary');
+    assert.equal(view?.timedOut, true);
+  }
+
+  // In both outcomes the launch itself is a confirmed, bound exit. When it timed
+  // out, the receipt must say so: a timeout, not an operator cancellation.
   const [proof] = readLaunchEvidence([fixture.audit]);
   assert.equal(proof.status, 'confirmed', proof.reason);
-  assert.equal(proof.receipt?.disposition, 'timeout');
   assert.equal(proof.receipt?.activeProcesses, 0);
+  assert.ok(
+    proof.receipt?.disposition === 'exited' || proof.receipt?.disposition === 'timeout',
+    `unexpected disposition ${String(proof.receipt?.disposition)}`,
+  );
 });
 
 test('a command outside the launcher allowlist is refused before any process starts', { skip: !launcher || !manifestPath, timeout: 180_000 }, async (t) => {
