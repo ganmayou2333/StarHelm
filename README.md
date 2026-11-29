@@ -68,6 +68,20 @@ npm run starhelm -- clean <任务ID> --config C:\starhelm-demo\starhelm.json
 
 `show` 会显示持久化报告（含 diff、检查日志的路径）。`clean` 需要再次确认；它拒绝清理仍有未保存改动的 worktree，只在你自行处理改动后移除 worktree，保留任务分支、报告及日志。不会自动提交、推送或合并。
 
+## 只读视图（审阅、运行图、组织）
+
+三个视图都只读：它们从已保存的任务记录生成，不改变工作区或 Git 状态，也没有提交、推送、合入入口。
+
+```powershell
+npm run starhelm -- review <任务ID> --config C:\starhelm-demo\starhelm.json
+npm run starhelm -- graph <任务ID> --config C:\starhelm-demo\starhelm.json
+npm run starhelm -- org [--file C:\starhelm-org.json]
+```
+
+- `review`：基线提交、任务分支、worktree、文件列表、逐行 diff、检查日志与 SHA-256、Helm 验收意见在同一视图里；区分「受检快照」「当前 worktree」「证据不可用」，并在两者已经漂移时明确提示。待审批、失败与未验证的原因都在视图里，不用回头翻日志。
+- `graph`：只按持久化的真实事件画流程（拟单、人工审批、拒绝、执行、正式检查、验收、中断、清理、终态）。计划里存在但没有对应事件的步骤列在「计划中未发生的步骤」，不会画成已执行；每个终态都画成独立的终态节点，失败、取消、中断、未验证互不混淆。
+- `org`：本地单用户的虚拟组织（谁负责、谁执行、谁验收）。角色绑定只是展示信息，调整绑定不会授予任何执行权限——实际执行仍由任务审批和隔离闸门控制。
+
 ## 编程入口
 
 ```ts
@@ -180,6 +194,7 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 - 同一 `dataDir` 通过锁文件（`starhelm.lock`，含 pid/instanceId/taskId）跨进程互斥，且 SQLite 中记录唯一活动任务。第二个任务直接报 `TASK_BUSY`，**不排队**；历史读取不加锁，仍可用。
 - 锁文件为空/损坏时不是猜测“已退出”，而是报 `LOCK_UNCERTAIN` 并阻止新任务。只有确认持有者进程已退出才会清理陈旧锁。
 - `cancelTask` 会中止当前阶段、尝试停止已登记的子进程，保留现场。普通 Windows 进程沿用 `taskkill /T /F`；受监督的测试 Job 只向启动器发停止请求，不按 PID 树杀。退出未确认时，实例级屏障跨重启保留；用 `resolveInterruption` 复查退出证据，不改变任务原有结论。运行中的任务需由持有它的进程取消（跨进程取消会得到 `TASK_BUSY`）。
+- 受监督启动的停止请求带原因：正式检查超时写 `timeout`，人工取消写 `cancel`。两种都会让启动器自己写绑定收据，但收据处置不同（`disposition=timeout` / `exitCode=123` 与 `disposition=cancelled` / `exitCode=130`），因此报告里的 `status=timed_out` 不会被记成一次人工取消。停止原因只写一次，先到者生效。
 - 崩溃后重新打开实例会自动把停在 `preparing/approved/running/checking/verifying` 的任务标为 `interrupted`，写中断报告，**不自动续跑或重派**。若宿主存活但启动器先崩溃，宿主会将该次任务记为 `unverified`，重启不改写此结论。退出未确认时，实例级屏障阻止任何新任务，直到 `resolveInterruption(id, { confirmProcessesStopped: true })` 复查通过。人工确认不能替代受监督 Job 的退出凭据。
 - `awaiting_approval` 的任务在重启后保持可确认，不会自动执行；它仍占用实例，直到被批准执行、拒绝或取消。
 
