@@ -844,6 +844,32 @@ test('a foreign AppContainer write ACL on the work directory is refused after ve
   );
 });
 
+test('a foreign AppContainer write ACL on a protected directory is refused before the launcher runs', { skip: !launcher || !manifestPath, timeout: 60_000 }, async (t) => {
+  const fixture = makeFixture();
+  t.after(() => cleanup(fixture));
+  const foreignSid = 'S-1-15-2-1111111111-2222222222-3333333333-4444444444-5555555555-6666666666-7777777777';
+  const icacls = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+  // The audit directory holds receipts and launch records: it is protected, so
+  // no AppContainer principal may write it — not even a profile that a launch
+  // legitimately used for its work directory.
+  execFileSync(icacls, [fixture.audit, '/grant', `*${foreignSid}:(OI)(CI)M`, '/Q'], { windowsHide: true });
+  t.after(() => {
+    try { execFileSync(icacls, [fixture.audit, '/remove:g', `*${foreignSid}`, '/Q'], { windowsHide: true }); }
+    catch { /* cleanup() resets the tree anyway */ }
+  });
+
+  await assert.rejects(
+    loadWindowsLauncherEnforcement(loadOptions(fixture.configPath)),
+    (error: unknown) => {
+      const failure = error as { code?: string; message?: string };
+      assert.equal(failure.code, 'PERMISSION_UNVERIFIED', 'refusal did not come from the permission gate');
+      assert.match(failure.message ?? '', /untrusted protected write principal/iu);
+      return true;
+    },
+  );
+  assert.ok(!existsSync(path.join(fixture.work, 'inside.txt')), 'the launcher ran despite an untrusted protected write principal');
+});
+
 test('host preflight rejects an incorrect independent manifest before invoking the launcher', { skip: !launcher, timeout: 20_000 }, (t) => {
   const fixture = makeFixture();
   t.after(() => cleanup(fixture));
@@ -905,6 +931,25 @@ while (Date.now() < end) { /* cancelled while running */ }
   assert.equal(entry.receipt?.disposition, 'cancelled');
   assert.equal(entry.receipt?.activeProcesses, 0);
   assert.equal(entry.receipt?.confirmed, true);
+});
+
+test('a host-requested stop tells the launcher why it is stopping', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'starhelm-sentinel-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const child = {
+    starhelmAuditPath: path.join(root, 'launch.audit.json'),
+    starhelmLaunchId: 'sentinel-launch',
+  };
+  const sentinel = path.join(root, 'sentinel-launch.cancel');
+
+  requestCancelLaunch(child as unknown as Parameters<typeof requestCancelLaunch>[0], 'timeout');
+  assert.equal(readFileSync(sentinel, 'utf8').trim(), 'timeout', '计时结束必须带着 timeout 原因');
+
+  // The sentinel is written exactly once: a later cancel cannot rewrite the
+  // reason the first request gave, so the receipt cannot flip a timeout into a
+  // cancellation (or the other way round).
+  requestCancelLaunch(child as unknown as Parameters<typeof requestCancelLaunch>[0], 'cancel');
+  assert.equal(readFileSync(sentinel, 'utf8').trim(), 'timeout');
 });
 
 test('a host that dies during authorization leaves the launch unconfirmed and starts no payload', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
