@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn as spawnChild, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ErrorCode, fail } from './errors.js';
@@ -396,11 +396,24 @@ export function requestCancelLaunch(child: ChildProcess, reason: 'cancel' | 'tim
   const info = child as unknown as { starhelmAuditPath?: string; starhelmLaunchId?: string };
   if (typeof info.starhelmAuditPath !== 'string' || typeof info.starhelmLaunchId !== 'string') return;
   const sentinel = path.join(path.dirname(info.starhelmAuditPath), `${info.starhelmLaunchId}.cancel`);
+  // The launcher polls this file while the payload runs, so it must never see a
+  // half-written reason: write the content first and publish it with a hard link,
+  // which is atomic on NTFS and fails when another request already published one.
+  // First writer wins, and a race between a timeout and a cancel cannot make the
+  // receipt claim the wrong reason.
+  const staging = `${sentinel}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
   try {
-    writeFileSync(sentinel, `${reason}\n`, { flag: 'wx' });
+    writeFileSync(staging, `${reason}\n`);
+    try {
+      linkSync(staging, sentinel);
+    } catch {
+      // Another stop request already published the sentinel; its reason stands.
+    }
   } catch {
-    // A timeout and an explicit cancel can race; the sentinel is idempotent and
-    // the first reason written is the one the launcher will honour.
+    // A filesystem without hard links must not lose the stop request entirely.
+    try { writeFileSync(sentinel, `${reason}\n`, { flag: 'wx' }); } catch { /* the launcher keeps running */ }
+  } finally {
+    try { unlinkSync(staging); } catch { /* staging file was never created */ }
   }
 }
 

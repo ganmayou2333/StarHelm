@@ -429,14 +429,25 @@ internal static unsafe class IsolationEngine
   }
 
   /// <summary>
-  /// Reads the host's stop reason from the sentinel file. An unreadable file or
+  /// Reads the host's stop reason from the sentinel file. The host publishes the
+  /// content atomically, so an empty read means the file is being replaced; it is
+  /// retried briefly rather than misread as a cancellation. An unreadable file or
   /// an unknown reason stays a plain cancellation: fail-safe here means not
   /// claiming a timeout nobody asked for.
   /// </summary>
   private static bool SentinelRequestsTimeout(string sentinel)
   {
-    try { return File.ReadAllText(sentinel).Trim().Equals("timeout", StringComparison.OrdinalIgnoreCase); }
-    catch { return false; }
+    for (int attempt = 0; attempt < 3; attempt++)
+    {
+      try
+      {
+        string text = File.ReadAllText(sentinel).Trim();
+        if (text.Length > 0) return text.Equals("timeout", StringComparison.OrdinalIgnoreCase);
+      }
+      catch { return false; }
+      Thread.Sleep(20);
+    }
+    return false;
   }
 
   private static uint DrainJob(SafeFileHandle job)

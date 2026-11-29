@@ -953,6 +953,10 @@ test('a host-requested stop tells the launcher why it is stopping', (t) => {
   // cancellation (or the other way round).
   requestCancelLaunch(child as unknown as Parameters<typeof requestCancelLaunch>[0], 'cancel');
   assert.equal(readFileSync(sentinel, 'utf8').trim(), 'timeout');
+
+  // The launcher polls this path while the payload runs, so the reason must be
+  // published complete: no staging file may be left in the audit directory.
+  assert.deepEqual(readdirSync(root).filter((name) => name !== 'sentinel-launch.cancel'), []);
 });
 
 test('a host that dies during authorization leaves the launch unconfirmed and starts no payload', { skip: !launcher || !manifestPath, timeout: 240_000 }, async (t) => {
