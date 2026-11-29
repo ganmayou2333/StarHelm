@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { createApprovedTask, createWorkspace, openInstance, executorWriting, rejectsWith } from './helpers.js';
-import { FakeCheckExecutor, FakeHelm } from '../src/index.js';
+import { fileURLToPath } from 'node:url';
+import {
+  createApprovedTask,
+  createWorkspace,
+  executorWriting,
+  openInstance,
+  readJsonFile,
+  rejectsWith,
+  waitForFile,
+  waitUntil,
+} from './helpers.js';
+import { FakeCheckExecutor, FakeHelm, NodeProcessControl } from '../src/index.js';
 import type { RunGraphNode } from '../src/index.js';
+
+const crashChild = fileURLToPath(new URL('./support/crash-child.js', import.meta.url));
 
 function nodesOf(graph: { nodes: RunGraphNode[] }, kind: string): RunGraphNode[] {
   return graph.nodes.filter((node) => node.kind === kind);
@@ -103,6 +116,70 @@ test('a rejected plan never draws execution, checks or acceptance as executed', 
   assert.deepEqual(nodesOf(graph, 'check'), [], '未发生的检查不画节点');
   assert.deepEqual(nodesOf(graph, 'acceptance'), [], '未发生的验收不画节点');
   assert.ok(nodesOf(graph, 'rejection').length === 1);
+  assert.ok(
+    nodesOf(graph, 'terminal').some((node) => node.label.includes('rejected')),
+    '拒绝也是终态，必须与 failed / cancelled 一样画出终态节点',
+  );
   assert.ok(graph.plannedButAbsent.some((item) => item.kind === 'check' && item.label === 'unit'));
   assert.ok(graph.plannedButAbsent.some((item) => item.kind === 'approval'));
+});
+
+test('a really interrupted task draws the interruption and its terminal node', { timeout: 180_000 }, async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const markerDir = path.join(workspace.root, 'markers');
+  mkdirSync(markerDir, { recursive: true });
+
+  // A real crash, not a synthetic event: the fixture process runs a task, starts
+  // execution and then gets killed, so recovery is what marks it interrupted.
+  const child = spawn(process.execPath, [crashChild, workspace.dataDir, workspace.repoPath, markerDir], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let childStderr = '';
+  child.stderr.on('data', (chunk: Buffer) => { childStderr += chunk.toString('utf8'); });
+  t.after(() => { try { child.kill(); } catch { /* already gone */ } });
+
+  const marker = path.join(markerDir, 'executor-started.json');
+  try {
+    await waitForFile(marker, 90_000);
+  } catch (error) {
+    throw new Error(`crash fixture did not start: ${String(error)}\n${childStderr}`);
+  }
+  const info = readJsonFile<{ taskId: string; sleeperPid?: number }>(marker);
+  assert.ok(info.taskId);
+  assert.ok(info.sleeperPid, 'executor registered a child process');
+
+  child.kill();
+  await new Promise<void>((resolve) => {
+    if (child.exitCode !== null) resolve();
+    else child.once('exit', () => resolve());
+  });
+
+  const control = new NodeProcessControl();
+  const instance = await openInstance(workspace, { executor: executorWriting() });
+  t.after(async () => {
+    await control.killTree(info.sleeperPid!);
+    instance.close();
+  });
+
+  const interrupted = instance.getTask(info.taskId);
+  assert.ok(interrupted);
+  assert.equal(interrupted.status, 'interrupted');
+
+  const graph = instance.getTaskRunGraph(info.taskId);
+  assert.equal(graph.status, 'interrupted');
+  assert.equal(graph.failure?.code, 'INTERRUPTED');
+  assert.ok(nodesOf(graph, 'interruption').length >= 1, '中断节点入图');
+  assert.ok(
+    nodesOf(graph, 'terminal').some((node) => node.label.includes('interrupted')),
+    '中断是终态，必须画出终态节点，不能只留中断节点',
+  );
+  // 未发生的步骤仍然不画。
+  assert.deepEqual(nodesOf(graph, 'check'), [], '检查从未开始，不画检查节点');
+  assert.ok(graph.plannedButAbsent.some((item) => item.kind === 'check' && item.label === 'unit'));
+
+  await control.killTree(info.sleeperPid!);
+  await waitUntil(() => !control.isAlive(info.sleeperPid!), 15_000);
+  await instance.resolveInterruption(info.taskId, { confirmProcessesStopped: true });
 });

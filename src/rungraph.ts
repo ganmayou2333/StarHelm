@@ -117,6 +117,22 @@ export function buildRunGraph(options: {
   let sawAcceptance = false;
   let sawExecution = false;
 
+  // Every terminal status gets the same terminal node, including the two that
+  // also have a dedicated node of their own (rejected plan, interruption). The
+  // terminal node is what says "the task ended in this state"; without it a
+  // `rejected` or `interrupted` task looked unfinished beside `failed` or
+  // `cancelled`, which is the same persisted event read two different ways.
+  const pushTerminal = (event: EventRow, status: TaskStatus, payload: Record<string, unknown>): void => {
+    nodes.push({
+      seq: event.seq,
+      kind: 'terminal',
+      label: `终态：${status}`,
+      at: event.at,
+      detail: truncateDetail(payload),
+      evidence: [fileEvidence('report', '任务报告（report.md）', path.join(row.artifacts_dir, 'report.md'), null)],
+    });
+  };
+
   for (const event of events) {
     const payload = safePayload(event.payload_json);
     if (event.type === 'task.created') {
@@ -154,6 +170,7 @@ export function buildRunGraph(options: {
         detail: truncateDetail(payload),
         evidence: [],
       });
+      pushTerminal(event, 'rejected', payload);
       continue;
     }
     if (event.type === 'executor.started') {
@@ -221,6 +238,9 @@ export function buildRunGraph(options: {
         detail: truncateDetail(payload),
         evidence: [],
       });
+      // An interruption is a terminal outcome, not a pause: the task is never
+      // resumed automatically, so it ends in `interrupted` like `failed` does.
+      if (event.type === 'task.interrupted') pushTerminal(event, 'interrupted', payload);
       continue;
     }
     if (event.type === 'task.cleanup') {
@@ -235,16 +255,7 @@ export function buildRunGraph(options: {
       continue;
     }
     const terminal = terminalStatusOf(event.type);
-    if (terminal) {
-      nodes.push({
-        seq: event.seq,
-        kind: 'terminal',
-        label: `终态：${terminal}`,
-        at: event.at,
-        detail: truncateDetail(payload),
-        evidence: [fileEvidence('report', '任务报告（report.md）', path.join(row.artifacts_dir, 'report.md'), null)],
-      });
-    }
+    if (terminal) pushTerminal(event, terminal, payload);
   }
 
   // 计划中配置了、但从未发生的步骤：显式列出，不画成已执行节点。
