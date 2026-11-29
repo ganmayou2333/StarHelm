@@ -342,10 +342,27 @@ export async function deleteBranch(repoPath: string, branch: string): Promise<vo
   await runGit(['branch', '-D', branch], { cwd: repoPath });
 }
 
+/**
+ * Windows can keep a handle on a directory for a moment after the process behind
+ * it is gone (kernel teardown, antivirus, search indexers). That is a transient
+ * condition, so removal is retried briefly; anything else - a dirty worktree, a
+ * missing repository - fails immediately and is never retried.
+ */
+const WORKTREE_BUSY = /permission denied|cannot access the file|being used by another process|failed to delete|EBUSY|EPERM/iu;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => { const timer = setTimeout(resolve, ms); if (typeof timer.unref === 'function') timer.unref(); });
+}
+
 /** Removes a worktree only after the caller has proven it has no unsaved work. */
-export async function removeTaskWorktree(options: { repoPath: string; worktreePath: string }): Promise<void> {
+export async function removeTaskWorktree(options: { repoPath: string; worktreePath: string; attempts?: number }): Promise<void> {
   if (!existsSync(options.worktreePath)) return;
-  const result = await runGit(['worktree', 'remove', options.worktreePath], { cwd: options.repoPath });
+  const attempts = Math.max(1, options.attempts ?? 5);
+  let result = await runGit(['worktree', 'remove', options.worktreePath], { cwd: options.repoPath });
+  for (let attempt = 1; attempt < attempts && result.code !== 0 && WORKTREE_BUSY.test(result.stderr); attempt += 1) {
+    await delay(200 * attempt);
+    result = await runGit(['worktree', 'remove', options.worktreePath], { cwd: options.repoPath });
+  }
   if (result.code !== 0) {
     fail(ErrorCode.WorktreeRemoveFailed, 'git worktree remove failed', {
       worktreePath: options.worktreePath,
