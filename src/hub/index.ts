@@ -13,3 +13,13 @@ export {
   checkLocalRequest,
 } from './auth.js';
 export type { HubAuthOptions } from './auth.js';
+export { HUB_MIGRATIONS, HUB_SCHEMA_VERSION, hubSchemaVersion, migrateHub } from './migrations.js';
+export type { HubMigration } from './migrations.js';
+export { HubStore } from './store.js';
+export type {
+  HubEventRow,
+  HubProfileRow,
+  HubProviderSnapshotRow,
+  HubSessionRow,
+  HubSessionStatus,
+} from './store.js';
