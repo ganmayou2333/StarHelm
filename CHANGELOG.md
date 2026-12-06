@@ -2,6 +2,44 @@
 
 本文件按版本记录交付内容、验证结果与仍然开放的边界。它记录事实，不记录计划。
 
+## 未发布（v1.0 M0 地基）
+
+v1.0 的 34 张任务卡于 2026-12-05 定稿，M0 是第一个开工的里程碑。本段记录本轮落地的两张卡。
+
+### 交付内容
+
+| Issue | 交付 |
+| --- | --- |
+| #48 | 宿主配置与本地鉴权：`~/.starhelm/hub.json` 加载与逐字段校验（非法值按 `CONFIG_INVALID` 拒绝，不做静默纠正）；`hub.token` 首次生成、以 0600 仅当前用户可读、跨重启保留（轮换为显式开关）；HTTP 与 WS 共用 Bearer；无令牌或错误令牌 → `HUB_UNAUTHORIZED`，Host/Origin 非 `127.0.0.1`/`localhost` → `HUB_FORBIDDEN` |
+| #49 | SQLite schema 与迁移框架：独立 `schema_version` 表 + 顺序迁移器（幂等、整轮事务、失败不留半成品 schema）；新表 `sessions`、`session_events`（含 `expires_at` 保留期预留位）、`profiles`、`provider_snapshots`；与 v0.1 现有表并存，读路径不变 |
+
+### 本版新增的收口工作
+
+- v1 配置与 v0.1 任务配置分成两套类型与两个文件：`HubConfig` 与 `StarHelmConfig` 不混用，`src/config.ts` 未改动。
+- 迁移器的 `schema_version` 用独立表，不复用 v0.1 `meta` 表里的同名 key，避免污染 v0.1 读路径；回归用例显式断言 `meta.schema_version` 仍为 `2`。
+- 迁移失败时连 `schema_version` 表一并回滚，不留半成品 schema。
+- 令牌轮换是显式开关且默认关闭：重启不会让已连客户端意外失效。
+- Host 与 Origin 白名单只放行 `127.0.0.1` 与 `localhost`；无 Origin 的请求不按浏览器来源拒绝。
+- 令牌比较走 `timingSafeEqual`，不按字符串直接比对。
+
+### 验证
+
+- Linux 沙箱、Node `v22.19.0`、npm `10.9.3`。`package.json` 声明 `engines.node >= 24`，`npm ci` 仅告警未失败。
+- 全量：**160 tests / 113 pass / 2 fail / 45 skip**（约 42s）。相对本轮开工前的同环境基线（140 / 93 / 2 / 45）**新增 20 个用例全部通过，失败数不变**。
+- 新增用例：M0-1 10 个、M0-2 10 个，各自独立全绿。
+- 2 个 fail 是既有基线项，非本轮引入：`test/recovery.test.ts` 与 `test/rungraph.test.ts` 的「崩溃后确认进程树退出」用例在本环境超时。归因已实测：容器 PID 1 是 Node health server、不 reap 孤儿进程，被 SIGKILL 的 detached sleeper 停在 zombie 态，而 `defaultIsAlive` 用 `process.kill(pid, 0)` 判活、对 zombie 仍返回成功，于是退出确认永不成立。
+- 45 个 skip 是 Windows 原生专项（`windows-job`、`windows-launcher` 等），本环境为 Linux，无法运行。
+
+### 已知边界（不是"已通过"）
+
+1. 本轮全部验证在 Linux + Node 22 上完成，**Windows 侧与 Node 24 下均未验证**；`node:sqlite` 在 Node 22 属实验特性，本轮只用了 `DatabaseSync` / `StatementSync` 基础 API。
+2. M0 尚未验收：M0-3（HTTP + WS 事件总线）、M0-5（`starhelm hub` 命令与生命周期）、M0-4（空会话墙与静态托管）未开工，宿主还不能真正启动。
+3. 令牌轮换开关只实现了行为，尚未接入 `starhelm hub` 的启动路径（该命令属 #52，未开工）。
+4. 事件表只提供 `expires_at` 列位，保留期与归档策略尚未实现（路线图要求 M0 留位，实现留到后续）。
+5. 迁移器目前只有 1 个版本；后续迁移必须保持版本号连续，否则迁移器会拒绝执行。
+6. 两个既有失败仍然开放，属 Linux 容器的进程回收差异；Windows 原生行为需在真实 Windows 主机上确认。
+7. `src/hub/` 尚未被 `src/index.ts` 导出：它是独立的 v1 模块入口，待 M0-3 的宿主接线时统一处理。
+
 ## v0.1.0（候选，2026-11-29）
 
 基线 v0.1 的 issue 批次（#1–#5、#9、#10、#12，以及 Refs #3 的 #16）在这一版汇到一条候选分支上。`main` 未改动；合入、推送、关闭 issue 与生产放行是各自独立的动作。
