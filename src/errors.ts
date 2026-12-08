@@ -12,6 +12,7 @@ export const ErrorCode = {
   HubForbidden: 'HUB_FORBIDDEN',
   HubNotFound: 'HUB_NOT_FOUND',
   HubMethodNotAllowed: 'HUB_METHOD_NOT_ALLOWED',
+  HubAlreadyRunning: 'HUB_ALREADY_RUNNING',
 
   RepoNotFound: 'REPO_NOT_FOUND',
   RepoNotGit: 'REPO_NOT_GIT',

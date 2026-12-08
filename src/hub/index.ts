@@ -31,3 +31,16 @@ export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws
 export type { Frame, WsDeps } from './ws.js';
 export { createHubServer } from './server.js';
 export type { HubServerHandle, HubServerOptions } from './server.js';
+export {
+  HUB_DB_FILE_NAME,
+  HUB_HOST,
+  HUB_LOCK_FILE_NAME,
+  HUB_SHUTDOWN_FILE_NAME,
+  isPortAvailable,
+  maskToken,
+  openInBrowser,
+  startHubHost,
+} from './lifecycle.js';
+export type { HubHost, HubHostOptions } from './lifecycle.js';
+export { resolveHubCommandConfig, runHubCommand } from './cli.js';
+export type { HubCommandOptions } from './cli.js';
