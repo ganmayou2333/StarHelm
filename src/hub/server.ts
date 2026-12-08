@@ -1,0 +1,136 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
+import { handleApi, type ApiDeps, type ApiResponse } from './api.js';
+import type { HubAuth } from './auth.js';
+import { EventBus } from './events.js';
+import { handleUpgrade } from './ws.js';
+import type { HubStore } from './store.js';
+
+export interface HubServerOptions {
+  store: HubStore;
+  auth: HubAuth;
+  /** The shared event bus; a private one is created when it is not given. */
+  bus?: EventBus;
+  /** Port to listen on; 0 picks a free one. */
+  port?: number;
+  /** The host only ever answers to loopback. */
+  host?: string;
+  now?: () => Date;
+}
+
+export interface HubServerHandle {
+  server: Server;
+  port: number;
+  host: string;
+  url: string;
+  close(): Promise<void>;
+}
+
+/** Starts the hub HTTP server on loopback. */
+export function createHubServer(options: HubServerOptions): Promise<HubServerHandle> {
+  const host = options.host ?? '127.0.0.1';
+  const server = createServer((request, response) => {
+    void handleRequest(request, response, options);
+  });
+  const bus = options.bus ?? new EventBus(options.store);
+  // A connection that was upgraded to a websocket is handed over to the caller
+  // and is no longer tracked by the http server, so the host keeps its own list
+  // and destroys those sockets when it shuts down.
+  const upgraded = new Set<Duplex>();
+  server.on('upgrade', (request, socket, head) => {
+    upgraded.add(socket);
+    socket.on('close', () => upgraded.delete(socket));
+    handleUpgrade(request, socket, head, { store: options.store, bus, auth: options.auth });
+  });
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once('error', onError);
+    server.listen(options.port ?? 0, host, () => {
+      server.removeListener('error', onError);
+      const address = server.address() as AddressInfo;
+      resolve({
+        server,
+        port: address.port,
+        host,
+        url: 'http://' + host + ':' + address.port,
+        close: () => closeServer(server, upgraded),
+      });
+    });
+  });
+}
+
+async function handleRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: HubServerOptions,
+): Promise<void> {
+  let result: ApiResponse;
+  try {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const body = await readBody(request);
+    const deps: ApiDeps = {
+      store: options.store,
+      auth: options.auth,
+      bus: options.bus,
+      ...(options.now ? { now: options.now } : {}),
+    };
+    result = handleApi(
+      {
+        method: request.method ?? 'GET',
+        path: url.pathname,
+        query: url.searchParams,
+        headers: {
+          host: request.headers.host,
+          origin: request.headers.origin,
+          authorization: request.headers.authorization,
+        },
+        body,
+      },
+      deps,
+    );
+  } catch (error) {
+    result = {
+      status: 500,
+      body: { code: 'INTERNAL', message: 'the hub hit an internal error', details: {} },
+    };
+  }
+  send(response, result);
+}
+
+function send(response: ServerResponse, result: ApiResponse): void {
+  if (result.status === 204 || result.body === null) {
+    response.writeHead(result.status, { 'Content-Length': '0' });
+    response.end();
+    return;
+  }
+  const text = JSON.stringify(result.body);
+  response.writeHead(result.status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+  });
+  response.end(text);
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Closes the server and every connection it still owns.
+ *
+ * Without the explicit destroy of the upgraded sockets the host would keep the
+ * process alive after it was asked to stop, which is exactly what the M0-5
+ * lifecycle rules forbid.
+ */
+function closeServer(server: Server, upgraded: Set<Duplex>): Promise<void> {
+  return new Promise((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+    for (const socket of upgraded) socket.destroy();
+  });
+}

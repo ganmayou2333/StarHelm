@@ -123,6 +123,31 @@ export class HubStore {
     this.db.prepare('UPDATE sessions SET ' + assignments + ' WHERE id = ?').run(...values, id);
   }
 
+  /**
+   * Removes a session and the events that belong to it. Returns false when
+   * there was no such session.
+   */
+  deleteSession(id: string): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM session_events WHERE session_id = ?').run(id);
+      const result = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+      return Number(result.changes) > 0;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** The highest event sequence number of a session, or 0 when it has none. */
+  maxEventSeq(sessionId: string): number {
+    const row = this.db
+      .prepare('SELECT MAX(seq) AS seq FROM session_events WHERE session_id = ?')
+      .get(sessionId) as { seq: number | null } | undefined;
+    return row?.seq ?? 0;
+  }
+
   // ---- session events ---------------------------------------------------
 
   /** Appends an event and returns its sequence number. */
@@ -142,10 +167,22 @@ export class HubStore {
     return Number(result.lastInsertRowid);
   }
 
-  listEvents(sessionId: string, limit = 500): HubEventRow[] {
-    const rows = this.db
-      .prepare('SELECT * FROM session_events WHERE session_id = ? ORDER BY seq ASC LIMIT ?')
-      .all(sessionId, limit) as unknown as Array<Record<string, unknown>>;
+  /**
+   * Lists the events of a session. When a cursor is given only the events
+   * after that sequence number are returned, which is how a reconnecting
+   * client catches up without ever receiving an event twice.
+   */
+  listEvents(sessionId: string, limit = 500, cursor?: number): HubEventRow[] {
+    const rows =
+      cursor === undefined
+        ? (this.db
+            .prepare('SELECT * FROM session_events WHERE session_id = ? ORDER BY seq ASC LIMIT ?')
+            .all(sessionId, limit) as unknown as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              'SELECT * FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
+            )
+            .all(sessionId, cursor, limit) as unknown as Array<Record<string, unknown>>);
     return rows.map((row) => ({
       seq: Number(row.seq),
       session_id: String(row.session_id),
