@@ -2,7 +2,7 @@
 
 StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库当前实现的是**后端核心**：任务状态机、SQLite 持久化、Git/worktree 管理、执行代理与检查执行器接口、审阅报告、并发互斥与崩溃恢复。
 
-不包含 HTTP 服务或图形界面。
+v1.0 的**宿主**（`starhelm hub`）与**会话墙**已经就位：宿主在本机回环地址上提供 HTTP 与 WebSocket 服务，并托管 `web/` 的前端构建产物。**不接任何 harness**，会话还不能真的开起来。
 
 ## 当前实现范围
 
@@ -15,6 +15,8 @@ StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库�
 固定夹具的实测不等于生产隔离验证。任务的状态和术语见 [StarHelm 术语表](GLOSSARY.md)。
 
 技术栈：TypeScript + Node.js 24 + npm + 本地 SQLite（Node 内置 `node:sqlite`）。除 TypeScript 类型外无运行时依赖。
+
+前端是独立的 `web/` 子包（Vite + React，直接依赖锁到精确版本）。**根包不引入任何前端依赖**：`npm ci` 与 `npm test` 的路径不需要前端工具链，只跑后端回归的人不用装前端那一套。
 
 ## 快速开始（测试）
 
@@ -68,6 +70,33 @@ npm run starhelm -- clean <任务ID> --config C:\starhelm-demo\starhelm.json
 将 `<任务ID>` 替换为 `run` 或 `list` 显示的 ID。`run` 展示拟定的任务单、修改范围和检查配置，输入 `yes` 才会执行；其他回答或输入结束不视为同意。模拟不会调用 Codex，不会执行配置里的检查命令，但会创建真实的 Git 任务分支与 worktree 并写入示例文件。`ready_for_review` 只表示模拟流程跑通，不代表真实任务或测试通过。
 
 `show` 会显示持久化报告（含 diff、检查日志的路径）。`clean` 需要再次确认；它拒绝清理仍有未保存改动的 worktree，只在你自行处理改动后移除 worktree，保留任务分支、报告及日志。不会自动提交、推送或合并。
+
+## 宿主（`starhelm hub`）
+
+v1.0 的中枢在本机跑起来就是一个宿主进程：只监听回环地址，用本地令牌保护 API，托管前端的会话墙。
+
+```powershell
+npm run build                  # 编译后端
+npm run starhelm -- hub --no-open
+```
+
+- 启动后终端打印可点击地址，令牌已脱敏；完整令牌在 `~/.starhelm/hub.token`。
+- 浏览器打开看到的是**空会话墙**：Sessions 首页的空态、左侧导航占位（Workspaces / Providers / Tasks / Settings），「新建会话」按钮在 M1 前是禁用的并写明原因。
+- 端口被占用时自动回退到随机端口并打印最终地址；同一个数据目录只允许一个实例，第二个实例会被拒绝并说明是「已有实例在跑」。
+- `Ctrl+C` 优雅退出：关闭 WebSocket 与 SQLite、记录关闭时间、释放锁，之后端口可以立刻再绑。
+- 令牌缺失或错误时，页面提示把 `~/.starhelm/hub.token` 的内容粘贴进去。
+- 静态托管带 SPA fallback：深链（如 `/sessions/abc`）刷新后仍是同一个应用；`/api/` 下的未知路径仍然是 API 的 404 JSON。
+
+M0 阶段宿主只提供骨架：还没有接入任何 harness，会话还不能真的开起来。
+
+## 前端（`web/`）
+
+```powershell
+npm run build:web       # 安装前端依赖并构建到 web/dist
+npm run typecheck:web   # 只做类型检查
+```
+
+`web/` 是自包含的子包，构建产物 `web/dist` 已在仓库里，宿主直接托管它——克隆下来就能用，不必先构建。**改了前端要重新 `npm run build:web` 并把新的产物一起提交**，否则宿主服务的还是旧页面。
 
 ## 只读视图（审阅、运行图、组织）
 
@@ -250,6 +279,9 @@ scripts/install-windows-launcher.ps1  发布、安装并校验启动器
   codex.ts       真实 Codex 适配器（受闸门保护，尚未实测）
   report.ts      报告模型与 Markdown 渲染
   testing/fakes.ts 确定性测试替身
+src/hub/         v1 宿主：配置与鉴权、SQLite 迁移与 store、HTTP API、事件总线、
+                手写 WebSocket、静态托管与 SPA fallback、宿主生命周期与 hub 命令
+web/             前端子包：Vite + React，构建产物 web/dist 由宿主托管
 test/            真实临时仓库上的端到端测试
 ```
 
