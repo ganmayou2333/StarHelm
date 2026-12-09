@@ -8,6 +8,7 @@ import { InstanceLock } from '../lock.js';
 import { HubAuth } from './auth.js';
 import type { HubConfig } from './config.js';
 import { createHubServer, type HubServerHandle } from './server.js';
+import { StaticHost, defaultWebRoot } from './static.js';
 import { HubStore } from './store.js';
 
 /**
@@ -125,7 +126,10 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
     const auth = new HubAuth({ home: options.home, rotateToken: options.config.rotateToken });
     token = auth.ensureToken();
     store = new HubStore(path.join(dataDir, HUB_DB_FILE_NAME));
-    server = await listen(store, auth, options.config.port, log);
+    const staticHost = new StaticHost({
+      rootDir: options.config.webRoot ?? defaultWebRoot(),
+    });
+    server = await listen(store, auth, options.config.port, log, staticHost);
   } catch (error) {
     server?.close().catch(() => {});
     store?.close();
@@ -212,15 +216,16 @@ async function listen(
   auth: HubAuth,
   preferred: number,
   log: (line: string) => void,
+  staticHost: StaticHost,
 ): Promise<HubServerHandle> {
   if (preferred > 0 && !(await isPortAvailable(preferred))) {
-    return createHubServer({ store, auth, port: 0 });
+    return createHubServer({ store, auth, port: 0, staticHost });
   }
   try {
-    return await createHubServer({ store, auth, port: preferred });
+    return await createHubServer({ store, auth, port: preferred, staticHost });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
     log('端口 ' + preferred + ' 在探测之后被占用，改用随机端口。');
-    return createHubServer({ store, auth, port: 0 });
+    return createHubServer({ store, auth, port: 0, staticHost });
   }
 }

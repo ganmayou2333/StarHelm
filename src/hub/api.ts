@@ -62,6 +62,8 @@ function statusFor(code: string): number {
       return 404;
     case ErrorCode.HubMethodNotAllowed:
       return 405;
+    case ErrorCode.HubStaticUnavailable:
+      return 503;
     case ErrorCode.InvalidInput:
     case ErrorCode.ConfigInvalid:
       return 400;

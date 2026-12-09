@@ -29,6 +29,15 @@ export { EventBus } from './events.js';
 export type { EventListener, HubEvent } from './events.js';
 export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws.js';
 export type { Frame, WsDeps } from './ws.js';
+export {
+  HUB_STATIC_INDEX,
+  StaticHost,
+  contentTypeFor,
+  defaultWebRoot,
+  isHashedAsset,
+  resolveStaticPath,
+} from './static.js';
+export type { StaticHostOptions, StaticResponse } from './static.js';
 export { createHubServer } from './server.js';
 export type { HubServerHandle, HubServerOptions } from './server.js';
 export {

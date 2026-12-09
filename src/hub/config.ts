@@ -21,6 +21,8 @@ export interface HubConfig {
   openBrowser: boolean;
   /** When true the bearer token is rotated on every start instead of kept. */
   rotateToken: boolean;
+  /** Directory that holds the built web application; the default is inside the repository. */
+  webRoot?: string;
   /** Absolute path of the file this config was read from, when it exists. */
   configPath?: string;
 }
@@ -80,6 +82,9 @@ export function normalizeHubConfig(raw: unknown, options: { home: string }): Hub
     workspacesRoot: resolveHubDir(input.workspacesRoot, 'workspacesRoot', options.home, 'workspaces'),
     openBrowser: parseBoolean(input.openBrowser, 'openBrowser', true),
     rotateToken: parseBoolean(input.rotateToken, 'rotateToken', false),
+    ...(input.webRoot === undefined || input.webRoot === null
+      ? {}
+      : { webRoot: resolveHubDir(input.webRoot, 'webRoot', options.home, 'web/dist') }),
   };
 }
 

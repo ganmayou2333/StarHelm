@@ -1,9 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { handleApi, type ApiDeps, type ApiResponse } from './api.js';
+import { errorResponse, handleApi, type ApiDeps, type ApiResponse } from './api.js';
 import type { HubAuth } from './auth.js';
 import { EventBus } from './events.js';
+import { StaticHost, type StaticResponse } from './static.js';
 import { handleUpgrade } from './ws.js';
 import type { HubStore } from './store.js';
 
@@ -14,6 +15,8 @@ export interface HubServerOptions {
   bus?: EventBus;
   /** Port to listen on; 0 picks a free one. */
   port?: number;
+  /** Serves the built web application; without it only the API answers. */
+  staticHost?: StaticHost;
   /** The host only ever answers to loopback. */
   host?: string;
   now?: () => Date;
@@ -65,9 +68,17 @@ async function handleRequest(
   response: ServerResponse,
   options: HubServerOptions,
 ): Promise<void> {
+  // The raw request target is used for the static host on purpose: the URL
+  // parser normalises percent-encoded ".." away, so a traversal attempt
+  // would arrive as a harmless looking path instead of being refused.
+  const rawPath = (request.url ?? '/').split('?')[0];
+  if (!isApiPath(rawPath)) {
+    serveStatic(request, response, options, rawPath);
+    return;
+  }
+  const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   let result: ApiResponse;
   try {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const body = await readBody(request);
     const deps: ApiDeps = {
       store: options.store,
@@ -96,6 +107,43 @@ async function handleRequest(
     };
   }
   send(response, result);
+}
+
+/** The API owns every path under /api; the front end owns the rest. */
+function isApiPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/');
+}
+
+/**
+ * Serves the built web application.
+ *
+ * A request that names a file inside the static root gets that file; every
+ * other path belongs to the front end router and gets the application
+ * document back.
+ */
+function serveStatic(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: HubServerOptions,
+  pathname: string,
+): void {
+  const host = options.staticHost;
+  if (!host) {
+    send(response, {
+      status: 404,
+      body: { code: 'HUB_NOT_FOUND', message: 'no route matches ' + pathname, details: {} },
+    });
+    return;
+  }
+  let result: StaticResponse;
+  try {
+    result = host.serve(pathname, request.method ?? 'GET');
+  } catch (error) {
+    send(response, errorResponse(error));
+    return;
+  }
+  response.writeHead(result.status, result.headers);
+  response.end(request.method?.toUpperCase() === 'HEAD' ? undefined : result.body);
 }
 
 function send(response: ServerResponse, result: ApiResponse): void {
