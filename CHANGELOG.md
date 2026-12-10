@@ -2,6 +2,69 @@
 
 本文件按版本记录交付内容、验证结果与仍然开放的边界。它记录事实，不记录计划。
 
+## v0.2.0（2026-12-10）
+
+v1.0 的 34 张任务卡于 2026-12-05 定稿，M0 是第一个开工的里程碑。本版记录已落地的五张卡：#48、#49、#50、#51、#52——M0 的任务卡到此全部交付，并以标签 `v0.2.0` 发布。
+
+版本说明：v0.1.0 始终未打标签，因此没有 v0.1.0 的发布记录；本周交付的是新功能（M0 地基），按语义化版本升到 0.2.0。
+
+### 交付内容
+
+| Issue | 交付 |
+| --- | --- |
+| #48 | 宿主配置与本地鉴权：`~/.starhelm/hub.json` 加载与逐字段校验（非法值按 `CONFIG_INVALID` 拒绝，不做静默纠正）；`hub.token` 首次生成、以 0600 仅当前用户可读、跨重启保留（轮换为显式开关）；HTTP 与 WS 共用 Bearer；无令牌或错误令牌 → `HUB_UNAUTHORIZED`，Host/Origin 非 `127.0.0.1`/`localhost` → `HUB_FORBIDDEN` |
+| #49 | SQLite schema 与迁移框架：独立 `schema_version` 表 + 顺序迁移器（幂等、整轮事务、失败不留半成品 schema）；新表 `sessions`、`session_events`（含 `expires_at` 保留位预留）、`profiles`、`provider_snapshots`；与 v0.1 现有表并存，读路径不变 |
+| #50 | HTTP API 与 WS 事件总线：`src/hub/api.ts` 提供会话 CRUD 与 `/api/health`（健康检查不需要令牌，其余端点都要 Bearer），错误体统一为 `{code,message,details}`；`src/hub/server.ts` 基于 `node:http`，只监听 `127.0.0.1`；`src/hub/events.ts` 的事件总线以数据库分配的序号为准，订阅者带游标重连可无丢失无重复续传；`src/hub/ws.ts` 手写 WebSocket（SHA-1 握手、帧编解码、掩码、游标续传），浏览器走 `?token=` 查询参数、非浏览器走 `Authorization: Bearer`，并校验 Origin 白名单 |
+| #51 | 空会话墙与静态托管：宿主侧新增 `src/hub/static.ts`（静态根目录解析、路径穿越防护、Content-Type 映射、SPA fallback、`index.html` 不缓存而带 hash 的产物长缓存、产物缺失时 503 + 明确提示），`src/hub/server.ts` 改为「`/api/*` 归 API、其余归静态托管」；前端是自包含的 `web/` 子包（Vite + React，直接依赖锁精确版本），提供 Sessions 首页空态、「新建会话」按钮（M1 前禁用并说明）、左侧导航占位（Workspaces / Providers / Tasks / Settings）与 401 令牌引导，构建产物 `web/dist` 入库 |
+| #52 | `starhelm hub` 命令与宿主生命周期：`src/hub/lifecycle.ts` 负责单实例锁（复用 v0.1 的 `InstanceLock` 机制，锁文件名单列为 `hub.lock`）、端口探测与随机端口回退、SIGINT/SIGTERM 优雅退出（销毁升级后的 WS socket → 关闭 SQLite → 记录关闭时间 → 释放锁）、打印可点击 URL（令牌脱敏，只露首 4 位与末 4 位）；`src/hub/cli.ts` 提供 `starhelm hub [--port] [--no-open] [--data-dir]`，配置取自 `~/.starhelm/hub.json` 且命令行可覆盖；`src/cli.ts` 接入 hub 子命令；`package.json` 增加 `bin` 入口 |
+
+### 本版新增的收口工作
+
+- v1 配置与 v0.1 任务配置分成两套类型与两个文件：`HubConfig` 与 `StarHelmConfig` 不混用，`src/config.ts` 未改动。
+- 迁移器的 `schema_version` 用独立表，不复用 v0.1 `meta` 表里的同名 key，避免污染 v0.1 读路径；回归用例显式断言 `meta.schema_version` 仍为 `2`。
+- 迁移失败时连 `schema_version` 表一并回滚，不留半成品 schema。
+- 令牌轮换是显式开关且默认关闭：重启不会让已连客户端意外失效。
+- Host 与 Origin 白名单只放行 `127.0.0.1` 与 `localhost`；无 Origin 的请求不按浏览器来源拒绝。
+- 令牌比较走 `timingSafeEqual`，不按字符串直接比对。
+- #50 的真 bug：WebSocket 升级后的 socket 被移交给连接方后不再由 http server 跟踪，`server.close()` 会一直等、`closeAllConnections()` 也管不到它，宿主关闭后进程永远不退出。宿主改为自维护升级后 socket 清单，关闭时逐个 `destroy()`——这正是 #52「Ctrl+C 后无残留进程」的成败点。
+- #52 的单实例锁复用 v0.1 的 `InstanceLock`，busy 与 stale 的判定与 v0.1 完全一致，不另造语义；只把锁文件名单列为 `hub.lock`，避免与 v0.1 任务锁 `starhelm.lock` 抢同一个文件。
+- #52 的端口回退有两条路径：先探测（用户拿到明确提示），绑定时若仍遇到 `EADDRINUSE` 再退到随机端口——探测与绑定不是一步原子操作。
+- #52 的停止路径必须走得完：数据目录被外部删掉时，写关闭记录失败只记提示，不阻断停服、释放锁与唤醒等待者。
+- #52 把令牌轮换开关接到了启动路径：`startHubHost` 按 `config.rotateToken` 构造 `HubAuth`，轮换不再只是空实现。
+- #52 的令牌永不明文进终端：只打印首 4 位与末 4 位，完整令牌留在 `~/.starhelm/hub.token`。
+- #52 的浏览器打开逻辑是注入的，测试全程不打开真实浏览器；`--no-open` 可显式关闭。
+- #51 的静态托管用**原始请求目标**而不是 `new URL()` 解析出的路径：URL 解析器会把 `%2e%2e` 直接规整掉，穿越请求会伪装成一条无害路径而进不了拒绝逻辑。
+- #51 的 `/api/` 与静态托管严格分开：API 下的未知路径仍是 API 的 404 JSON，不会被 SPA fallback 吞成 HTML。
+- #51 的外壳（导航、Sessions 标题、空会话墙）从首帧就渲染，令牌只管数据：401 时是把令牌引导叠在墙上面，而不是拿墙换掉——这样「打开即见空会话墙」是字面成立的。
+- #51 的前端是自包含子包：根 `package.json` 未新增任何依赖，`npm ci` 与 `npm test` 不依赖前端工具链；`npm run build:web` 单独构建。
+- #51 的构建产物入库，因此宿主克隆即可用、渲染验收不必联网；代价是源码与产物可能脱节，靠「改前端必须重新构建并提交产物」这条纪律兜。
+- #51 的渲染验收用无头 Chromium（`--headless=new --dump-dom`）执行，浏览器不存在时该用例按仓库既有惯例跳过并报「未验证」；全程不打开 GUI 浏览器、不访问外网。
+
+### 验证
+
+- Linux 沙箱、Node `v22.19.0`、npm `10.9.3`。`package.json` 声明 `engines.node >= 24`，`npm ci` 仅告警未失败。
+- 全量（#51 收口时）：**180 tests / 133 pass / 2 fail / 45 skip**（测试本身约 49s）。相对本轮开工前的同环境基线（173 / 126 / 2 / 45）**新增 7 个用例全部通过，失败数不变**；相对 M0 开工时的基线（140 / 93 / 2 / 45），M0 至今新增 40 个用例且全部通过。
+- 新增用例：M0-1 10 个、M0-2 10 个、M0-3 9 个、M0-4 7 个、M0-5 4 个，各自独立全绿。
+- #51 新增 7 个用例（静态托管 5 + 渲染 2），独立全绿：静态文件与 Content-Type、未知路径回退应用文档、`/api/unknown` 仍是 404 JSON、路径穿越（`..` / `%2e%2e` / 反斜杠 / 盘符）被拒、产物缺失时 503 + 提示；渲染用例用无头 Chromium 断言空会话墙、导航占位、禁用按钮与令牌引导都在，深链 `/sessions/abc` 渲染同一个应用。
+- #52 的 4 个用例独立全绿：第二个实例被拒（`HUB_ALREADY_RUNNING`，报错里带占用者的 PID）、端口被占回退且打印的 URL 与实际端口一致、停止后端口与锁都交还、**真实 Ctrl+C**（拉起 `dist/src/cli.js hub` 子进程并发出真 SIGINT）后子进程以 0 退出、端口可再绑定、锁文件消失、`hub.shutdown.json` 落盘。
+- 手工冒烟：`starhelm hub --port 0 --no-open` 打印 `http://127.0.0.1:37805` 与脱敏令牌链接，Ctrl+C 后打印「已停止（SIGINT）：端口 37805 已释放。关闭时间：…」。
+- 2 个 fail 是既有基线项，非本轮引入：`test/recovery.test.ts` 与 `test/rungraph.test.ts` 的「崩溃后确认进程树退出」用例在本环境超时。归因已实测：容器 PID 1 是 Node health server、不 reap 孤儿进程，被 SIGKILL 的 detached sleeper 停在 zombie 态，而 `defaultIsAlive` 用 `process.kill(pid, 0)` 判活、对 zombie 仍返回成功，于是退出确认永不成立。
+- 45 个 skip 是 Windows 原生专项（`windows-job`、`windows-launcher` 等），本环境为 Linux，无法运行。
+
+### 已知边界（不是"已通过"）
+
+1. 本轮全部验证在 Linux + Node 22 上完成，**Windows 侧与 Node 24 下均未验证**；`node:sqlite` 在 Node 22 属实验特性，本轮只用了 `DatabaseSync` / `StatementSync` 基础 API。
+2. **M0 的任务卡全部交付，但 M0 的验收尚未做**：路线图写的 M0 验收是「`starhelm hub` 起服务；浏览器打开空会话墙；旧库可读；`npm test` 全绿」。前两条本轮有证据（真实起服务 + 无头 Chromium 渲染断言）；「旧库可读」由 #49 的回归覆盖（v0.1 的表与 `meta.schema_version` 不受影响）；「`npm test` 全绿」在本容器做不到（2 个既有失败是容器 zombie 差异），这一条要留到人工验收时统一处理。
+3. 令牌的位置固定在 hub home（`~/.starhelm/hub.token`），`--data-dir` 只改数据库与锁的位置，改不了令牌的位置。
+4. 浏览器自动打开在本环境未验证（沙箱内无浏览器）：默认按平台调用 `open` / `cmd /c start` / `xdg-open`，打不开只记提示、不影响宿主运行。渲染验收用的是无头 Chromium，与「打开 GUI 浏览器」是两回事。
+5. 前端产物入库带来陈旧风险：改了 `web/src` 而没有重新 `npm run build:web` 并提交产物，宿主服务的就是旧页面。
+6. `web/package-lock.json` 未入库（上万行机器生成内容会冲垮单卡行数预算），改用精确版本锁定直接依赖；**传递依赖未锁定**，重建结果可能随上游漂移。
+7. 渲染验收依赖本机有 Chromium：没有浏览器的机器上该用例会被跳过并报「未验证」，此时「打开即见空会话墙」只剩 HTTP 层面的证据。
+8. 事件表只提供 `expires_at` 列位，保留期与归档策略尚未实现（路线图要求 M0 留位，实现留到后续）。
+9. 迁移器目前只有 1 个版本；后续迁移必须保持版本号连续，否则迁移器会拒绝执行。
+10. 两个既有失败仍然开放，属 Linux 容器的进程回收差异；Windows 原生行为需在真实 Windows 主机上确认。
+11. `src/hub/` 由自己的 `src/hub/index.ts` 导出；`src/index.ts` 保持为 v0.1 入口，本轮未改动。
+
 ## v0.1.0（候选，2026-11-29）
 
 基线 v0.1 的 issue 批次（#1–#5、#9、#10、#12，以及 Refs #3 的 #16）在这一版汇到一条候选分支上。`main` 未改动；合入、推送、关闭 issue 与生产放行是各自独立的动作。

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import {
+  HubAuth,
+  HubStore,
+  StaticHost,
+  createHubServer,
+  defaultWebRoot,
+} from '../src/hub/index.js';
+
+/**
+ * The M0-4 render check: the hub opens on the empty session wall and a deep
+ * link renders the same application.
+ *
+ * The render check needs a browser. When none is installed the case is
+ * skipped and reported as such, the way the native Windows fixtures are.
+ */
+
+const run = promisify(execFile);
+
+/** Finds a chromium binary; the check is skipped when there is none. */
+function findChromium(): string | null {
+  const programFiles = process.env.PROGRAMFILES;
+  const programFilesX86 = process.env['PROGRAMFILES(X86)'];
+  const candidates = [
+    process.env.CHROMIUM_PATH,
+    '/usr/local/bin/chromium',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/local/bin/google-chrome',
+    programFiles ? path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe') : undefined,
+    programFilesX86
+      ? path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe')
+      : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate !== '' && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function dumpDom(binary: string, url: string, profileDir: string): Promise<string> {
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    // A private profile: the check must not touch the browser of the user.
+    '--user-data-dir=' + profileDir,
+    '--virtual-time-budget=8000',
+    '--dump-dom',
+    url,
+  ];
+  // Only a root user needs the sandbox turned off.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) args.splice(1, 0, '--no-sandbox');
+  const { stdout } = await run(binary, args, { timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+  return stdout;
+}
+
+async function startHub(t: { after(fn: () => void | Promise<void>): void }): Promise<string> {
+  const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-web-'));
+  const auth = new HubAuth({ home });
+  const store = new HubStore(path.join(home, 'hub.db'));
+  const handle = await createHubServer({
+    store,
+    auth,
+    port: 0,
+    staticHost: new StaticHost({ rootDir: defaultWebRoot() }),
+  });
+  t.after(async () => {
+    await handle.close();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return handle.url;
+}
+
+test('the built application and its assets are served by the hub', async (t) => {
+  const root = defaultWebRoot();
+  if (!existsSync(path.join(root, 'index.html'))) {
+    t.skip('the web application is not built; run "npm run build:web"');
+    return;
+  }
+  const url = await startHub(t);
+
+  const index = await fetch(url + '/');
+  assert.equal(index.status, 200);
+  assert.match(index.headers.get('content-type') ?? '', /text\/html/);
+  const html = await index.text();
+
+  const script = /src="(\/assets\/[^"]+)"/.exec(html);
+  assert.ok(script, 'the document points at its script');
+  const asset = await fetch(url + script[1]);
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get('content-type') ?? '', /javascript/);
+
+  const style = /href="(\/assets\/[^"]+\.css)"/.exec(html);
+  assert.ok(style, 'the document points at its style');
+  const css = await fetch(url + style[1]);
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get('content-type') ?? '', /text\/css/);
+});
+
+test('the hub opens on the empty session wall and a deep link renders it too', { timeout: 180000 }, async (t) => {
+  const binary = findChromium();
+  if (!binary) {
+    t.skip('no chromium binary was found; set CHROMIUM_PATH to run the render check');
+    return;
+  }
+  const root = defaultWebRoot();
+  if (!existsSync(path.join(root, 'index.html'))) {
+    t.skip('the web application is not built; run "npm run build:web"');
+    return;
+  }
+  const url = await startHub(t);
+  const profileDir = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-chrome-'));
+  t.after(() => rmSync(profileDir, { recursive: true, force: true }));
+
+  const dom = await dumpDom(binary, url + '/', profileDir);
+  assert.match(dom, /data-testid="empty-session-wall"/, 'the empty session wall is rendered');
+  assert.match(dom, /还没有会话/);
+  assert.match(dom, />Sessions</);
+  assert.match(dom, /Workspaces/);
+  assert.match(dom, /Providers/);
+  assert.match(dom, /Tasks/);
+  assert.match(dom, /Settings/);
+  // The new session button is there and disabled until M1.
+  assert.match(dom, /新建会话/);
+  assert.match(dom, /disabled/);
+  // The token prompt is shown because the API refused the request.
+  assert.match(dom, /hub\.token/);
+
+  const deep = await dumpDom(binary, url + '/sessions/abc', profileDir);
+  assert.match(deep, /data-testid="empty-session-wall"/, 'a deep link renders the same wall');
+});

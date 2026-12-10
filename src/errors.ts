@@ -7,6 +7,14 @@ export const ErrorCode = {
   InvalidInput: 'INVALID_INPUT',
   ConfigInvalid: 'CONFIG_INVALID',
 
+  // The v1 hub host answers only to a local caller with a valid bearer token.
+  HubUnauthorized: 'HUB_UNAUTHORIZED',
+  HubForbidden: 'HUB_FORBIDDEN',
+  HubNotFound: 'HUB_NOT_FOUND',
+  HubMethodNotAllowed: 'HUB_METHOD_NOT_ALLOWED',
+  HubAlreadyRunning: 'HUB_ALREADY_RUNNING',
+  HubStaticUnavailable: 'HUB_STATIC_UNAVAILABLE',
+
   RepoNotFound: 'REPO_NOT_FOUND',
   RepoNotGit: 'REPO_NOT_GIT',
   RepoDirty: 'REPO_DIRTY',

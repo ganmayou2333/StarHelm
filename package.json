@@ -1,6 +1,6 @@
 {
   "name": "starhelm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "StarHelm: local task orchestration, Git worktrees and a demo CLI.",
@@ -9,8 +9,13 @@
   },
   "main": "dist/src/index.js",
   "types": "dist/src/index.d.ts",
+  "bin": {
+    "starhelm": "dist/src/cli.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "build:web": "npm --prefix web install && npm --prefix web run build",
+    "typecheck:web": "npm --prefix web run typecheck",
     "starhelm": "node dist/src/cli.js",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "test": "npm run build && node --test \"dist/test/**/*.test.js\"",

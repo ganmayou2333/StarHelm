@@ -1,8 +1,15 @@
 # Build output
 dist/
+# The built web application belongs to the repository: the hub serves it
+# right after a clone. The rule above ignores every directory named dist.
+!web/dist/
 node_modules/
 src/windows-launcher/bin/
 src/windows-launcher/obj/
+
+# The front end pins its direct dependencies exactly; the lock file with
+# every transitive dependency is not kept in the repository.
+web/package-lock.json
 
 # StarHelm local test instances
 .starhelm/
