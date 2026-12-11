@@ -161,7 +161,7 @@ export class AcpClient {
    * serve, the agent answers with its own version and capabilities.
    */
   async initialize(): Promise<AcpInitializeResult> {
-    const result = (await this.request('initialize', {
+    const result = (await this.send('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
         fs: { readTextFile: true, writeTextFile: true },
@@ -190,7 +190,7 @@ export class AcpClient {
 
   /** Starts a session and returns its id. */
   async newSession(params: { cwd: string; mcpServers?: readonly unknown[] }): Promise<string> {
-    const result = (await this.request('session/new', {
+    const result = (await this.send('session/new', {
       cwd: params.cwd,
       mcpServers: params.mcpServers ?? [],
     })) as Record<string, unknown> | null;
@@ -205,7 +205,7 @@ export class AcpClient {
 
   /** Submits one turn and waits for its stop reason. */
   async prompt(params: { sessionId: string; prompt: readonly unknown[] }): Promise<{ stopReason: string; raw: unknown }> {
-    const result = (await this.request('session/prompt', {
+    const result = (await this.send('session/prompt', {
       sessionId: params.sessionId,
       prompt: params.prompt,
     })) as Record<string, unknown> | null;
@@ -231,7 +231,20 @@ export class AcpClient {
     this.child.kill();
   }
 
-  private request(method: string, params: unknown): Promise<unknown> {
+  /**
+   * Sends one request of its own and returns the raw answer.
+   *
+   * The four methods the hub needs itself are spoken by the methods above.
+   * A harness that offers more (the login state of the bridge, for example)
+   * is reached through this door. A method the agent does not know is
+   * refused with "method not found", so the caller can tell "no" from
+   * "broken".
+   */
+  async request(method: string, params: unknown = {}): Promise<unknown> {
+    return this.send(method, params);
+  }
+
+  private send(method: string, params: unknown): Promise<unknown> {
     if (this.failure) return Promise.reject(this.failure);
     const id = this.nextId++;
     const timeoutMs = this.options.timeoutMs ?? 30_000;

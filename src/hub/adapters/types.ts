@@ -1,0 +1,111 @@
+/**
+ * The adapter contract of the hub (M1-3).
+ *
+ * A harness is reached through an adapter. The hub knows the interface
+ * (start / prompt / cancel / stop) and what the adapter can do
+ * (capabilities); it does not know the harness's own vocabulary. That is the
+ * point of the boundary: a second harness later is another adapter, not
+ * another branch inside the hub.
+ *
+ * The capability declaration has two halves. What the adapter promises is
+ * declared here; what the harness announced is probed at runtime and folded
+ * into the same declaration. Neither half is a guess: the probed half comes
+ * from the handshake of the bridge.
+ */
+
+/** The harness an adapter speaks to. */
+export type AdapterHarness = string;
+
+/** The transport the harness is reached over. */
+export type AdapterTransport = 'acp';
+
+/**
+ * Whether the harness has a usable identity.
+ *
+ * The third state matters: "unknown" is not "logged out". A harness that
+ * cannot tell the hub who it is may still work, so the hub must not refuse a
+ * session because it could not read the state.
+ */
+export interface AdapterLoginState {
+  readonly state: 'authenticated' | 'unauthenticated' | 'unknown';
+  /** A short name of the identity, e.g. "Anthropic API key". */
+  readonly label?: string;
+  /** The specifics of the identity, e.g. where the key comes from. */
+  readonly detail?: string;
+  /** The account the harness acts for, when it names one. */
+  readonly account?: {
+    readonly email?: string;
+    readonly organization?: string;
+  };
+}
+
+/** What the adapter can do, and what the harness announced. */
+export interface AdapterCapabilities {
+  /** The harness this adapter speaks to. */
+  readonly harness: AdapterHarness;
+  /** The transport the harness is reached over. */
+  readonly transport: AdapterTransport;
+  /** The protocol version the adapter speaks. */
+  readonly protocolVersion: number;
+  /** What the harness announced, as the adapter understood it. */
+  readonly features: Readonly<Record<string, boolean>>;
+  /** The login methods the harness offers. */
+  readonly authMethods: readonly string[];
+  /** The identity the harness acts with. */
+  readonly loginState: AdapterLoginState;
+  /** The command the harness is started with. */
+  readonly command: {
+    readonly command: string;
+    readonly args: readonly string[];
+  };
+  /** The version of the harness, when it could be read. */
+  readonly version: string;
+}
+
+/** One event the adapter reports, already in the unified vocabulary. */
+export interface AdapterEvent {
+  /** The unified kind, or "raw" for an event the hub does not know. */
+  readonly kind: string;
+  /** The body of the event. */
+  readonly payload: unknown;
+}
+
+/** What a session is started with. */
+export interface AdapterStartOptions {
+  /** The working directory of the session. */
+  readonly cwd: string;
+  /** Environment for the harness, on top of the allow list. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Where the events of the session are reported. */
+  readonly onEvent?: (event: AdapterEvent) => void;
+}
+
+/** The answer of one turn. */
+export interface AdapterPromptResult {
+  /** Why the turn ended, in the harness's own words. */
+  readonly stopReason: string;
+  /** The whole answer of the harness. */
+  readonly raw: unknown;
+}
+
+/** One open session of a harness. */
+export interface AdapterSession {
+  /** The id the harness gave the session. */
+  readonly sessionId: string;
+  /** Submits one turn and waits for its stop reason. */
+  prompt(text: string): Promise<AdapterPromptResult>;
+  /** Interrupts the running turn. */
+  cancel(): Promise<void>;
+  /** Stops the session and the harness process. */
+  stop(): Promise<void>;
+}
+
+/** The adapter the hub talks to. */
+export interface AgentAdapter {
+  /** The id of the adapter. */
+  readonly id: string;
+  /** The capability declaration, before and after the handshake. */
+  capabilities(): AdapterCapabilities;
+  /** Starts the harness and opens one session in the given working directory. */
+  start(options: AdapterStartOptions): Promise<AdapterSession>;
+}

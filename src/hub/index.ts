@@ -74,4 +74,41 @@ export type {
   AcpHandlers,
   AcpInitializeResult,
 } from './adapters/acp/client.js';
+export {
+  CLAUDE_CODE_ACP_PACKAGE,
+  CLAUDE_CODE_ACP_VERSION,
+  CLAUDE_CODE_ENV_ALLOW_LIST,
+  CLAUDE_CODE_HARNESS,
+  ClaudeCodeAdapter,
+  probeBridgeVersion,
+  resolveClaudeCodeBridge,
+  spawnTarget,
+} from './adapters/claude-code/adapter.js';
+export type {
+  ClaudeCodeAdapterOptions,
+  ClaudeCodeBridge,
+} from './adapters/claude-code/adapter.js';
+export {
+  authMethodIds,
+  loginStateFromAcpStatus,
+  loginStateFromAuthStatus,
+} from './adapters/claude-code/auth.js';
+export type {
+  AuthStatusKind,
+  ClaudeCodeAuthStatus,
+} from './adapters/claude-code/auth.js';
+export { REDACTED, redact, redactValue } from './adapters/claude-code/redact.js';
+export { TERMINAL_OUTPUT_LIMIT, TerminalService } from './adapters/claude-code/terminal.js';
+export type { TerminalServiceOptions } from './adapters/claude-code/terminal.js';
+export type {
+  AdapterCapabilities,
+  AdapterEvent,
+  AdapterHarness,
+  AdapterLoginState,
+  AdapterPromptResult,
+  AdapterSession,
+  AdapterStartOptions,
+  AdapterTransport,
+  AgentAdapter,
+} from './adapters/types.js';
 export type { HubCommandOptions } from './cli.js';
