@@ -8,45 +8,56 @@
  *
  * The redaction works by shape, not by a list of known secrets. A value that
  * looks like a key is masked wherever it appears, so a secret the hub has
- * never seen is masked too. The rule is deliberately blunt: a masked value
- * that was not a secret is a small loss of detail, an unmasked secret is a
- * lost boundary.
+ * never seen is masked too.
  *
- * Both sides of a credential are covered. The name says what the value is
- * (GITHUB_TOKEN, NPM_TOKEN, apiKey, x-api-key), and the value says what it
- * is (sk-, ghp_, npm_, xoxb-, AKIA, eyJ). Names are matched without regard
- * to case, because the tools that write them are not consistent about it.
+ * Two sides are covered. The name says what the value is (GITHUB_TOKEN,
+ * NPM_TOKEN, apiKey, x-api-key) and the value says what it is (sk-, ghp_,
+ * npm_, xoxb-, AKIA, eyJ). The same name rules serve the text and the
+ * structured form, so a key that is masked in a log line is masked in an
+ * object of the event stream as well.
+ *
+ * The rules are deliberately careful about what they call a secret. A field
+ * that ends in KEY is not a secret on its own: "public_key" and "monkey" are
+ * ordinary names, and masking them would only teach the reader to ignore
+ * the mask. A name is a secret when it carries a secret word (TOKEN,
+ * SECRET, PASSWORD, PASSPHRASE, CREDENTIAL) or one of the known shapes
+ * (api key, access token, private key, client secret).
  */
 
 /** What a masked value is replaced with. */
 export const REDACTED = '[redacted]';
 
 /**
- * The names that hold a secret, as one group.
+ * The words that make the end of a name a secret.
  *
- * The compound names carry their own meaning ("api key", "access token"),
- * so they need no boundary around them. The bare words are only a secret
- * when they stand on their own: a variable named TOKENIZER is not a token.
+ * The word must be the end of the name: "tokens" and "passwordless" are
+ * ordinary names.
  */
-const COMPOUND_NAME =
-  'API[-_]?KEY|APIKEY|SECRET[-_]?KEY|PRIVATE[-_]?KEY|SIGNING[-_]?KEY|ACCESS[-_]?TOKEN|AUTH[-_]?TOKEN|REFRESH[-_]?TOKEN|ID[-_]?TOKEN|SESSION[-_]?TOKEN|BEARER[-_]?TOKEN|CLIENT[-_]?SECRET|APP[-_]?SECRET|SECRET[-_]?TOKEN';
+const SECRET_ENDING = /(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?)$/i;
 
-const BARE_NAME = 'KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?';
+/**
+ * The shapes that are a secret wherever they appear in a name.
+ *
+ * The compound may be written with a dash, an underscore or nothing at all:
+ * api_key, api-key and apiKey are the same name.
+ */
+const SECRET_COMPOUND =
+  /API[-_ ]?KEY|APIKEY|AUTH[-_ ]?TOKEN|ACCESS[-_ ]?TOKEN|REFRESH[-_ ]?TOKEN|ID[-_ ]?TOKEN|SESSION[-_ ]?TOKEN|BEARER[-_ ]?TOKEN|CLIENT[-_ ]?SECRET|APP[-_ ]?SECRET|SECRET[-_ ]?KEY|PRIVATE[-_ ]?KEY|SIGNING[-_ ]?KEY|SECRET[-_ ]?TOKEN/i;
 
-/** The value of a named secret, quoted or not. */
-const VALUE = '("[^"]*"|\'[^\']*\'|[^\\s,;)}\\]]+)';
+/** The word SECRET inside a name, as a word and not as part of another. */
+const CONTAINS_SECRET = /(^|[^A-Za-z])SECRET([^A-Za-z]|$)/i;
 
-/** A name that holds a secret, with its value: NAME=value or "name": value. */
-const NAMED_SECRET = new RegExp(
-  '([A-Za-z0-9_.-]*(?:' + COMPOUND_NAME + ')[A-Za-z0-9_.-]*)(\\s*[:=]\\s*)' + VALUE,
-  'gi',
-);
+/** The name that is nothing but a key. */
+const ONLY_KEY = /^key$/i;
 
-/** The same, for a name that is only a secret when it stands on its own. */
-const NAMED_BARE_SECRET = new RegExp(
-  '(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:' + BARE_NAME + '))(?![A-Za-z0-9_.-])(\\s*[:=]\\s*)' + VALUE,
-  'gi',
-);
+/** The candidates of a name in a text: letters, digits, dots, dashes. */
+const NAME_CANDIDATE = /[A-Za-z0-9_.-]+/g;
+
+/** The separator between a name and its value. */
+const SEPARATOR = /^(\s*[:=]\s*)/;
+
+/** The value behind a name: quoted or plain. */
+const VALUE = /^("[^"]*"|'[^']*'|[^\s,;)}\]]+)/;
 
 /** The values that are a secret by their own shape. */
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -71,19 +82,30 @@ const BEARER_TOKEN = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi;
 
 /**
+ * True when the name of a field holds a secret.
+ *
+ * The same rules serve the text and the structured form, so a key that is
+ * masked in a log line is masked in an object as well.
+ */
+export function isSecretName(name: string): boolean {
+  if (SECRET_ENDING.test(name)) return true;
+  if (SECRET_COMPOUND.test(name)) return true;
+  if (CONTAINS_SECRET.test(name)) return true;
+  return ONLY_KEY.test(name);
+}
+
+/**
  * Masks every secret in one text.
  *
  * The text is not parsed: the mask is applied to what it looks like, so a
  * diagnostic line that was never meant to be read by a human still cannot
  * carry a key out of the harness.
+ *
+ * The mask is idempotent: text that was masked once is the same after a
+ * second pass.
  */
 export function redact(text: string): string {
-  let masked = text
-    .replace(NAMED_SECRET, (_match, name: string, separator: string) => name + separator + REDACTED)
-    .replace(
-      NAMED_BARE_SECRET,
-      (_match, name: string, separator: string) => name + separator + REDACTED,
-    );
+  let masked = maskNamedValues(text);
   for (const pattern of SECRET_VALUE_PATTERNS) {
     masked = masked.replace(pattern, REDACTED);
   }
@@ -92,12 +114,51 @@ export function redact(text: string): string {
     .replace(URL_CREDENTIALS, (_match, scheme: string, user: string) => scheme + user + ':' + REDACTED + '@');
 }
 
-/** True when the name of a field holds a secret. */
-export function isSecretName(name: string): boolean {
-  return (
-    new RegExp('(?:' + COMPOUND_NAME + ')', 'i').test(name) ||
-    new RegExp('(?<![A-Za-z0-9_.-])(?:' + BARE_NAME + ')(?![A-Za-z0-9_.-])', 'i').test(name)
-  );
+/**
+ * Masks the value behind every name that holds a secret.
+ *
+ * The names are looked for as words in the text, and the value behind them
+ * is replaced. A value that is already masked stays as it is, which is what
+ * makes a second pass a no-op.
+ */
+function maskNamedValues(text: string): string {
+  let result = '';
+  let index = 0;
+  NAME_CANDIDATE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = NAME_CANDIDATE.exec(text)) !== null) {
+    const name = match[0];
+    const start = match.index;
+    result += text.slice(index, start);
+    const after = start + name.length;
+    const separator = SEPARATOR.exec(text.slice(after));
+    if (!separator || !isSecretName(name)) {
+      result += name;
+      index = after;
+      NAME_CANDIDATE.lastIndex = after;
+      continue;
+    }
+    const valueStart = after + separator[1].length;
+    // A value that is already masked is left alone: a second pass over the
+    // same text must not change it.
+    if (text.startsWith(REDACTED, valueStart)) {
+      result += name;
+      index = after;
+      NAME_CANDIDATE.lastIndex = after;
+      continue;
+    }
+    const value = VALUE.exec(text.slice(valueStart));
+    if (!value) {
+      result += name;
+      index = after;
+      NAME_CANDIDATE.lastIndex = after;
+      continue;
+    }
+    result += name + separator[1] + REDACTED;
+    index = valueStart + value[1].length;
+    NAME_CANDIDATE.lastIndex = index;
+  }
+  return result + text.slice(index);
 }
 
 /** Masks every secret in a value that is not text. */

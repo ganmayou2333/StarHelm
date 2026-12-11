@@ -122,7 +122,13 @@ async function handle(message: any): Promise<void> {
     return;
   }
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      // What the client announced in the handshake is written down, so a
+      // test can see what the harness was told.
+      const initDump = process.env.FAKE_CLAUDE_INIT_DUMP;
+      if (initDump) {
+        writeFileSync(initDump, JSON.stringify(message.params ?? {}), 'utf8');
+      }
       respond(id, {
         protocolVersion: 1,
         agentCapabilities:
@@ -145,6 +151,7 @@ async function handle(message: any): Promise<void> {
         ],
       });
       return;
+    }
     case 'auth/status':
       if (mode === 'noauth' || mode === 'pushonly' || mode === 'pushacp') {
         respondError(id, -32601, 'unknown method auth/status');

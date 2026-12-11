@@ -300,27 +300,6 @@ export async function probeBridgeVersion(
 }
 
 /**
- * Reads the features out of what the agent announced.
- *
- * Only what the agent said is here. The methods of the confirmed protocol
- * version are there because the handshake confirmed that version; every
- * other entry comes from the announcement of the agent itself. A capability
- * the agent never announced is not in this list, however useful it would be.
- */
-function readFeatures(capabilities: Record<string, unknown>): Record<string, boolean> {
-  const meta = isRecord(capabilities._meta) ? capabilities._meta : {};
-  const auth = isRecord(capabilities.auth) ? capabilities.auth : {};
-  return {
-    'session.new': true,
-    'session.prompt': true,
-    'session.cancel': true,
-    'session.load': capabilities.loadSession === true,
-    'auth.status': auth.status === true,
-    'auth.push': meta.authStatus !== undefined,
-  };
-}
-
-/**
  * Reads what the host answers the harness with.
  *
  * The other half of the declaration: the harness asks, the host decides.
@@ -350,7 +329,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private readonly logger: (line: string) => void;
   private protocolVersion = ACP_PROTOCOL_VERSION;
   private agentCapabilities: Record<string, unknown> = {};
-  private features: Record<string, boolean> = readFeatures({});
+  private features: Record<string, boolean> = {};
+  private readonly observed = new Set<string>();
   private methods: string[] = [];
   private login: AdapterLoginState = { state: 'unknown' };
   private version = 'unknown';
@@ -376,12 +356,34 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       harness: CLAUDE_CODE_HARNESS,
       transport: 'acp',
       protocolVersion: this.protocolVersion,
-      features: { ...this.features },
+      features: this.readFeatures(),
       serves: readServes(this.options.terminal !== undefined),
       authMethods: [...this.methods],
       loginState: this.login,
       command: { command: this.bridge.command, args: [...this.bridge.args] },
       version: this.version,
+    };
+  }
+
+  /**
+   * The features of the harness.
+   *
+   * A feature is here when the harness announced it, or when the adapter has
+   * seen it work. Nothing is written down because it is expected: the
+   * methods of the protocol version that the handshake confirmed are the
+   * one exception, and they are named as the protocol itself.
+   */
+  private readFeatures(): Record<string, boolean> {
+    const meta = isRecord(this.agentCapabilities._meta) ? this.agentCapabilities._meta : {};
+    const auth = isRecord(this.agentCapabilities.auth) ? this.agentCapabilities.auth : {};
+    return {
+      'protocol.v1': this.protocolVersion >= 1,
+      'session.new': this.observed.has('session.new'),
+      'session.prompt': this.observed.has('session.prompt'),
+      'session.cancel': this.observed.has('session.cancel'),
+      'session.load': this.agentCapabilities.loadSession === true,
+      'auth.status': auth.status === true || this.observed.has('auth.status'),
+      'auth.push': meta.authStatus !== undefined || this.observed.has('auth.push'),
     };
   }
 
@@ -435,6 +437,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         ...(this.options.envAllowList ?? CLAUDE_CODE_ENV_ALLOW_LIST),
       ],
       timeoutMs: this.options.timeoutMs ?? 120_000,
+      // The handshake declares what the host really answers: a session
+      // without a terminal must not promise one.
+      clientCapabilities: {
+        fs: { readTextFile: true, writeTextFile: true },
+        terminal: terminal !== undefined,
+      },
       handlers: this.buildHandlers(workspace, terminal),
     });
 
@@ -449,7 +457,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       const init = await client.initialize();
       this.protocolVersion = init.protocolVersion;
       this.agentCapabilities = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
-      this.features = readFeatures(this.agentCapabilities);
       this.methods = authMethodIds(init.authMethods);
       this.login = await this.probeLogin(client);
       this.log(
@@ -478,6 +485,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       }
 
       const sessionId = await client.newSession({ cwd });
+      this.observed.add('session.new');
       this.emit('session.created', { sessionId, cwd, harness: CLAUDE_CODE_HARNESS });
       this.log('会话已建立：' + sessionId + '（工作目录 ' + cwd + '）。');
 
@@ -486,6 +494,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         prompt: (text: string) => this.prompt(client, sessionId, text),
         cancel: async () => {
           client.cancel({ sessionId });
+          this.observed.add('session.cancel');
         },
         stop: async () => {
           unsubscribe();
@@ -520,6 +529,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         sessionId,
         prompt: [{ type: 'text', text }],
       });
+      this.observed.add('session.prompt');
       this.emit('turn.finished', { sessionId, stopReason: turn.stopReason });
       return { stopReason: turn.stopReason, raw: turn.raw };
     } catch (error) {
@@ -541,19 +551,25 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   private async probeLogin(client: AcpClient): Promise<AdapterLoginState> {
     const timeoutMs = this.options.authProbeTimeoutMs ?? 2000;
+    // The push is waited for while the request is on its way: the probe has
+    // one budget, not one for the request and one for the push.
+    const pushed = this.waitForAuthPush(timeoutMs);
     try {
       // The probe carries its own timeout: a bridge that does not answer
       // must not hold the session up for the timeout of a whole turn.
       const raw = await client.request('auth/status', {}, timeoutMs);
       const state = loginStateFromAcpStatus(raw);
-      if (state.state !== 'unknown') return state;
+      if (state.state !== 'unknown') {
+        this.observed.add('auth.status');
+        return state;
+      }
     } catch (error) {
       if (!(error instanceof StarHelmError) || error.code !== ErrorCode.AcpMethodNotFound) {
         this.log('登录状态探测未得到回答：' + redact(messageOf(error)));
       }
     }
-    const pushed = await this.waitForAuthPush(timeoutMs);
-    return pushed ?? { state: 'unknown' };
+    const state = await pushed;
+    return state ?? { state: 'unknown' };
   }
 
   /** Waits for the identity the bridge pushes. */
@@ -580,10 +596,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // the state and the accounts. Both are read, and neither is an event of
     // the session.
     if (method === '_auth/status_update') {
+      this.observed.add('auth.push');
       this.takeLoginState(loginStateFromAuthStatus(params));
       return;
     }
     if (method === 'auth/status_update') {
+      this.observed.add('auth.push');
       this.takeLoginState(loginStateFromAcpStatus(params));
       return;
     }
