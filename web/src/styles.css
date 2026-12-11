@@ -197,3 +197,75 @@ h2 {
 .session-status {
   color: var(--muted);
 }
+
+.session-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* The workspace mode of a session: a work tree or a plain directory. */
+.workspace-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* A plain directory is marked, because it is not a work tree of its own. */
+.workspace-badge-plain {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.session-path {
+  color: var(--muted);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.create-form {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.field label {
+  color: var(--muted);
+}
+
+.field input,
+.field select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.button-quiet {
+  color: var(--muted);
+}

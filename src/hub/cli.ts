@@ -16,6 +16,8 @@ export interface HubCommandOptions {
   port?: string | undefined;
   /** The data directory that holds the database and the lock file. */
   dataDir?: string | undefined;
+  /** The repository the session work trees are cut from. */
+  repo?: string | undefined;
   /** Suppresses opening a browser. */
   noOpen?: boolean | undefined;
   /** The environment the hub home is resolved from. */
@@ -43,16 +45,29 @@ function resolveDataDirOption(raw: string, home: string): string {
   return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(home, raw);
 }
 
+function resolveRepoOption(raw: string, home: string): string {
+  if (raw.trim() === '') {
+    fail(ErrorCode.ConfigInvalid, 'hub 的 --repo 不能为空');
+  }
+  return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(home, raw);
+}
+
 /** Applies the command line overrides to the config read from the hub home. */
 export function resolveHubCommandConfig(
   base: HubConfig,
-  options: { port?: string | undefined; dataDir?: string | undefined; noOpen?: boolean | undefined },
+  options: {
+    port?: string | undefined;
+    dataDir?: string | undefined;
+    repo?: string | undefined;
+    noOpen?: boolean | undefined;
+  },
   home: string,
 ): HubConfig {
   return {
     ...base,
     ...(options.port !== undefined ? { port: parsePortOption(options.port) } : {}),
     ...(options.dataDir !== undefined ? { dataDir: resolveDataDirOption(options.dataDir, home) } : {}),
+    ...(options.repo !== undefined ? { repoPath: resolveRepoOption(options.repo, home) } : {}),
     ...(options.noOpen ? { openBrowser: false } : {}),
   };
 }

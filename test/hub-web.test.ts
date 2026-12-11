@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -106,6 +106,18 @@ test('the built application and its assets are served by the hub', async (t) => 
   assert.match(css.headers.get('content-type') ?? '', /text\/css/);
 });
 
+test('the built application marks the workspace mode of a session', () => {
+  const root = defaultWebRoot();
+  if (!existsSync(path.join(root, 'index.html'))) {
+    return;
+  }
+  const assets = path.join(root, 'assets');
+  const files = existsSync(assets) ? readdirSync(assets).filter((name) => name.endsWith('.js')) : [];
+  const text = files.map((name) => readFileSync(path.join(assets, name), 'utf8')).join('\n');
+  assert.match(text, /工作树/, 'the built application names the worktree mode');
+  assert.match(text, /普通目录/, 'the built application names the plain directory mode');
+});
+
 test('the hub opens on the empty session wall and a deep link renders it too', { timeout: 180000 }, async (t) => {
   const binary = findChromium();
   if (!binary) {
@@ -129,9 +141,13 @@ test('the hub opens on the empty session wall and a deep link renders it too', {
   assert.match(dom, /Providers/);
   assert.match(dom, /Tasks/);
   assert.match(dom, /Settings/);
-  // The new session button is there and disabled until M1.
+  // The new session button is there; since M1-4 it opens the form that
+  // creates a session with its own workspace.
   assert.match(dom, /新建会话/);
   assert.match(dom, /disabled/);
+  // The workspace mode of a session is marked on the wall.
+  assert.match(dom, /工作树/);
+  assert.match(dom, /普通目录/);
   // The token prompt is shown because the API refused the request.
   assert.match(dom, /hub\.token/);
 

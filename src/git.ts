@@ -222,6 +222,25 @@ export async function headShaOf(worktreePath: string): Promise<string> {
   return result.stdout.trim();
 }
 
+/**
+ * Resolves a ref to the commit it names.
+ *
+ * The ref may be HEAD, a branch, a tag or a commit id. A ref that does not
+ * name a commit is refused instead of being guessed: a worktree cut from the
+ * wrong base is worse than no worktree at all.
+ */
+export async function resolveCommit(repoPath: string, ref = 'HEAD'): Promise<string> {
+  const result = await runGit(['rev-parse', '--verify', ref + '^{commit}'], { cwd: repoPath });
+  if (result.code !== 0 || result.stdout.trim() === '') {
+    fail(ErrorCode.RepoNoCommit, 'cannot resolve the commit ' + ref, {
+      repoPath,
+      ref,
+      stderr: result.stderr.trim(),
+    });
+  }
+  return result.stdout.trim();
+}
+
 export async function createTaskWorktree(options: {
   repoPath: string;
   worktreePath: string;

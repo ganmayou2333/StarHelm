@@ -7,7 +7,7 @@ export interface HubMigration {
   up(db: DatabaseSync): void;
 }
 
-export const HUB_SCHEMA_VERSION = 2;
+export const HUB_SCHEMA_VERSION = 3;
 
 const SCHEMA_VERSION_TABLE = [
   "CREATE TABLE IF NOT EXISTS schema_version (",
@@ -88,6 +88,21 @@ const M1_SESSION_EVENT_SEQUENCE = [
   "CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events(session_id, seq);",
 ].join('\n');
 
+/**
+ * The M1-4 step: the workspace of a session becomes a first class record.
+ *
+ * The mode says who owns the directory: a work tree was cut by StarHelm and
+ * may be recycled, a plain directory belongs to the user and is never
+ * removed. The mode stays empty for the sessions of the earlier cards: they
+ * have no workspace StarHelm owns, so they are treated as plain ones.
+ */
+const M1_SESSION_WORKSPACES = [
+  "ALTER TABLE sessions ADD COLUMN workspace_mode TEXT;",
+  "ALTER TABLE sessions ADD COLUMN workspace_repo_path TEXT;",
+  "ALTER TABLE sessions ADD COLUMN workspace_branch TEXT;",
+  "ALTER TABLE sessions ADD COLUMN workspace_base_sha TEXT;",
+].join('\n');
+
 export const HUB_MIGRATIONS: readonly HubMigration[] = [
   {
     version: 1,
@@ -101,6 +116,13 @@ export const HUB_MIGRATIONS: readonly HubMigration[] = [
     name: 'm1-session-event-sequence',
     up(db) {
       db.exec(M1_SESSION_EVENT_SEQUENCE);
+    },
+  },
+  {
+    version: 3,
+    name: 'm1-session-workspaces',
+    up(db) {
+      db.exec(M1_SESSION_WORKSPACES);
     },
   },
 ];

@@ -100,6 +100,50 @@ export function createWorkspace(options: { checks?: CheckConfig[]; files?: Recor
   };
 }
 
+export interface GitRepository {
+  root: string;
+  repoPath: string;
+  head: string;
+  commits: string[];
+}
+
+/**
+ * A small git repository with commits.
+ *
+ * The hub cuts the work trees of the sessions from a real repository, so the
+ * tests need one that is a real repository and not a copy of one.
+ */
+export function createGitRepository(
+  t: { after(fn: () => void): void },
+  options: { commits?: number } = {},
+): GitRepository {
+  const root = mkdtempSync(path.join(tmpdir(), 'starhelm-test-repo-'));
+  const repoPath = path.join(root, 'repo');
+  mkdirSync(repoPath, { recursive: true });
+  git(repoPath, ['init', '-q', '-b', 'main']);
+  git(repoPath, ['config', 'user.email', 'starhelm@example.invalid']);
+  git(repoPath, ['config', 'user.name', 'StarHelm Test']);
+  git(repoPath, ['config', 'commit.gpgsign', 'false']);
+  writeFileSync(path.join(repoPath, 'README.md'), '# demo repository\n');
+  git(repoPath, ['add', '-A']);
+  git(repoPath, ['commit', '-q', '-m', 'initial commit']);
+  const commits = [git(repoPath, ['rev-parse', 'HEAD']).trim()];
+  for (let index = 1; index < (options.commits ?? 1); index += 1) {
+    writeFileSync(path.join(repoPath, 'file-' + index + '.txt'), 'file ' + index + '\n');
+    git(repoPath, ['add', '-A']);
+    git(repoPath, ['commit', '-q', '-m', 'commit ' + index]);
+    commits.push(git(repoPath, ['rev-parse', 'HEAD']).trim());
+  }
+  t.after(() => {
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      // Best effort on Windows: a lingering git process can hold a handle.
+    }
+  });
+  return { root, repoPath, head: commits[commits.length - 1]!, commits };
+}
+
 export function baseConfig(workspace: Workspace, overrides: Partial<StarHelmConfig> = {}): Record<string, unknown> {
   return {
     repoPath: workspace.repoPath,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeEvent, type HubEventKindOrRaw } from './event-model.js';
 import { hubSchemaVersion, migrateHub } from './migrations.js';
+import type { SessionWorkspaceMode } from './workspace.js';
 
 /** The session states the hub knows about. */
 export type HubSessionStatus =
@@ -18,6 +19,14 @@ export interface HubSessionRow {
   title: string;
   harness: string | null;
   workspace_path: string | null;
+  /** Who owns the workspace: null for the sessions of the earlier cards. */
+  workspace_mode: SessionWorkspaceMode | null;
+  /** The repository the work tree was cut from. */
+  workspace_repo_path: string | null;
+  /** The branch checked out in the work tree. */
+  workspace_branch: string | null;
+  /** The commit the work tree was cut from. */
+  workspace_base_sha: string | null;
   profile_id: string | null;
   provider_id: string | null;
   status: HubSessionStatus;
@@ -111,14 +120,19 @@ export class HubStore {
   createSession(row: HubSessionRow): void {
     this.db
       .prepare(
-        'INSERT INTO sessions (id, title, harness, workspace_path, profile_id, provider_id, status, created_at, updated_at)'
-          + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO sessions (id, title, harness, workspace_path, workspace_mode, workspace_repo_path,'
+          + ' workspace_branch, workspace_base_sha, profile_id, provider_id, status, created_at, updated_at)'
+          + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         row.id,
         row.title,
         row.harness,
         row.workspace_path,
+        row.workspace_mode,
+        row.workspace_repo_path,
+        row.workspace_branch,
+        row.workspace_base_sha,
         row.profile_id,
         row.provider_id,
         row.status,
@@ -143,7 +157,22 @@ export class HubStore {
 
   updateSession(
     id: string,
-    patch: Partial<Pick<HubSessionRow, 'title' | 'harness' | 'workspace_path' | 'profile_id' | 'provider_id' | 'status' | 'updated_at'>>,
+    patch: Partial<
+      Pick<
+        HubSessionRow,
+        | 'title'
+        | 'harness'
+        | 'workspace_path'
+        | 'workspace_mode'
+        | 'workspace_repo_path'
+        | 'workspace_branch'
+        | 'workspace_base_sha'
+        | 'profile_id'
+        | 'provider_id'
+        | 'status'
+        | 'updated_at'
+      >
+    >,
   ): void {
     const keys = Object.keys(patch) as Array<keyof typeof patch>;
     if (keys.length === 0) return;
@@ -392,6 +421,11 @@ function mapSession(row: Record<string, unknown>): HubSessionRow {
     title: String(row.title),
     harness: row.harness === null ? null : String(row.harness),
     workspace_path: row.workspace_path === null ? null : String(row.workspace_path),
+    workspace_mode:
+      row.workspace_mode === null ? null : (String(row.workspace_mode) as SessionWorkspaceMode),
+    workspace_repo_path: row.workspace_repo_path === null ? null : String(row.workspace_repo_path),
+    workspace_branch: row.workspace_branch === null ? null : String(row.workspace_branch),
+    workspace_base_sha: row.workspace_base_sha === null ? null : String(row.workspace_base_sha),
     profile_id: row.profile_id === null ? null : String(row.profile_id),
     provider_id: row.provider_id === null ? null : String(row.provider_id),
     status: String(row.status) as HubSessionStatus,

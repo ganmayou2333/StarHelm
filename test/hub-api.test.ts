@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HubAuth, HubStore, createHubServer } from '../src/hub/index.js';
+import { createGitRepository } from './helpers.js';
 
 interface Hub {
   url: string;
@@ -16,7 +17,14 @@ async function startHub(t: { after(fn: () => void | Promise<void>): void }): Pro
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const auth = new HubAuth({ home });
   const store = new HubStore(path.join(home, 'hub.db'));
-  const handle = await createHubServer({ store, auth, port: 0 });
+  // The sessions cut their work trees from a real repository.
+  const repo = createGitRepository(t);
+  const handle = await createHubServer({
+    store,
+    auth,
+    port: 0,
+    workspaces: { root: path.join(home, 'workspaces'), repoPath: repo.repoPath },
+  });
   t.after(async () => {
     await handle.close();
     store.close();
@@ -56,7 +64,15 @@ test('the session CRUD works over real HTTP', async (t) => {
     method: 'DELETE',
     headers: authHeaders(hub.token),
   });
-  assert.equal(removed.status, 204);
+  assert.equal(removed.status, 400, 'a delete without a confirmation is refused');
+
+  const confirmed = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: authHeaders(hub.token),
+  });
+  assert.equal(confirmed.status, 200);
+  const confirmedBody = (await confirmed.json()) as any;
+  assert.equal(confirmedBody.workspace.outcome, 'kept', 'the worktree is kept by default');
 
   const gone = await fetch(hub.url + '/api/sessions/' + id, { headers: authHeaders(hub.token) });
   assert.equal(gone.status, 404);
