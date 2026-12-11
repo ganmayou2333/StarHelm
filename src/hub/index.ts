@@ -97,9 +97,18 @@ export type {
   AuthStatusKind,
   ClaudeCodeAuthStatus,
 } from './adapters/claude-code/auth.js';
-export { REDACTED, redact, redactValue } from './adapters/claude-code/redact.js';
+export { REDACTED, isSecretName, redact, redactValue } from './adapters/claude-code/redact.js';
 export { TERMINAL_OUTPUT_LIMIT, TerminalService } from './adapters/claude-code/terminal.js';
-export type { TerminalServiceOptions } from './adapters/claude-code/terminal.js';
+export type {
+  TerminalCommand,
+  TerminalServiceOptions,
+} from './adapters/claude-code/terminal.js';
+export {
+  displayPath,
+  isInside,
+  realPath,
+  resolveRealPath,
+} from './adapters/claude-code/workspace.js';
 export type {
   AdapterCapabilities,
   AdapterEvent,

@@ -6,9 +6,13 @@ import { redact } from './redact.js';
  * The terminal of one session (M1-3).
  *
  * The harness asks the host to run a command: it does not get a shell of its
- * own. The service answers the five ACP terminal methods and keeps the
- * commands inside the workspace of the session, because that is the only
- * place a session may write.
+ * own. Two rules hold here.
+ *
+ * The terminal is off unless a host turns it on. A plain session does not
+ * run commands, and the permission model of the hub asks for commands to be
+ * cut off from the network by default, which this card does not implement.
+ * A host that wants the terminal says so and approves every command
+ * itself; a command that is not approved never starts.
  *
  * The output is masked before it leaves: a command that prints its own
  * environment must not carry a key into the event stream.
@@ -33,6 +37,26 @@ const TERMINAL_ENV_ALLOW_LIST = [
   'USERPROFILE',
 ];
 
+/** One command the harness wants to run. */
+export interface TerminalCommand {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+export interface TerminalServiceOptions {
+  /** The working directory of the session; commands may not leave it. */
+  readonly cwd: string;
+  /**
+   * Approves one command.
+   *
+   * The service does not decide: the host that owns the session decides,
+   * and a command that is not approved never starts.
+   */
+  readonly policy: (command: TerminalCommand) => Promise<boolean>;
+  /** The variables the commands may see, on top of the built-in list. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
 interface TerminalEntry {
   readonly id: string;
   readonly child: ChildProcess;
@@ -42,13 +66,6 @@ interface TerminalEntry {
   signal: string | null;
   exited: boolean;
   readonly waiters: Array<(entry: TerminalEntry) => void>;
-}
-
-export interface TerminalServiceOptions {
-  /** The working directory of the session; commands may not leave it. */
-  readonly cwd: string;
-  /** The variables the commands may see, on top of the built-in list. */
-  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** One running command of the session. */
@@ -112,12 +129,19 @@ export class TerminalService {
     this.terminals.clear();
   }
 
-  private create(request: { command?: string; args?: string[]; cwd?: string }): { terminalId: string } {
+  private async create(request: { command?: string; args?: string[]; cwd?: string }): Promise<{ terminalId: string }> {
     const command = request.command ?? '';
     if (command === '') {
       fail(ErrorCode.InvalidInput, 'the terminal request has no command', {});
     }
     const args = Array.isArray(request.args) ? request.args.map((entry) => String(entry)) : [];
+    const approved = await this.options.policy({ command, args });
+    if (!approved) {
+      fail(ErrorCode.InvalidInput, 'the command was not approved: ' + command, {
+        command,
+        args,
+      });
+    }
     const child = spawn(command, args, {
       cwd: this.options.cwd,
       env: this.buildEnv(),

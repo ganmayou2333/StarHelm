@@ -239,23 +239,26 @@ export class AcpClient {
    * is reached through this door. A method the agent does not know is
    * refused with "method not found", so the caller can tell "no" from
    * "broken".
+   *
+   * A request may carry its own timeout: a probe that must not hold up a
+   * session does not wait as long as a turn does.
    */
-  async request(method: string, params: unknown = {}): Promise<unknown> {
-    return this.send(method, params);
+  async request(method: string, params: unknown = {}, timeoutMs?: number): Promise<unknown> {
+    return this.send(method, params, timeoutMs);
   }
 
-  private send(method: string, params: unknown): Promise<unknown> {
+  private send(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     if (this.failure) return Promise.reject(this.failure);
     const id = this.nextId++;
-    const timeoutMs = this.options.timeoutMs ?? 30_000;
+    const timeout = timeoutMs ?? this.options.timeoutMs ?? 30_000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new StarHelmError(ErrorCode.AcpTimeout, 'the agent did not answer ' + method + ' in time', {
           method,
-          timeoutMs,
+          timeoutMs: timeout,
         }));
-      }, timeoutMs);
+      }, timeout);
       this.pending.set(id, { method, resolve, reject, timer });
       try {
         this.write({ jsonrpc: '2.0', id, method, params });

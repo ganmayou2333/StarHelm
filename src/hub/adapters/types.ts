@@ -47,8 +47,20 @@ export interface AdapterCapabilities {
   readonly transport: AdapterTransport;
   /** The protocol version the adapter speaks. */
   readonly protocolVersion: number;
-  /** What the harness announced, as the adapter understood it. */
+  /**
+   * What the harness announced, as the adapter understood it.
+   *
+   * Only what the harness said is here. A capability the adapter has but the
+   * harness never announced is not one of them: it belongs to `serves`.
+   */
   readonly features: Readonly<Record<string, boolean>>;
+  /**
+   * What the host answers the harness with when it asks.
+   *
+   * The other half of the declaration: the harness may ask for a file or for
+   * a command, and the host is the one who says yes or no.
+   */
+  readonly serves: Readonly<Record<string, boolean>>;
   /** The login methods the harness offers. */
   readonly authMethods: readonly string[];
   /** The identity the harness acts with. */
