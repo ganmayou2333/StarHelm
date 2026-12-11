@@ -360,3 +360,26 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<vo
   }
   throw new Error('timed out waiting for the condition');
 }
+
+test('a harness that falls over writes the evidence down and blocks the new sessions', async (t) => {
+  const { store, bus, adapter, runtime } = makeFixture(t);
+  addSession(store, 's1');
+  await runtime.start('s1');
+
+  // The bridge of the harness dies on its own.
+  adapter.crash(1, null);
+
+  const evidence = store.getExitEvidence('s1');
+  assert.ok(evidence, 'the evidence of the crash is written down');
+  assert.equal(evidence.reason, SessionReason.Crashed);
+  assert.equal(evidence.mode, 'crashed');
+  assert.equal(evidence.process_tree_confirmed, 0, 'the tree of the harness is not confirmed');
+  assert.equal(evidence.initiator, 'host');
+  const blockers = store.listUnconfirmedExits();
+  assert.equal(blockers.length, 1, 'the crash blocks the new sessions');
+  assert.equal(blockers[0]?.session_id, 's1');
+  assert.equal(store.getSession('s1')?.status, 'failed');
+  const exited = bus.replay('s1').filter((row) => row.kind === 'session.exited');
+  assert.equal(exited.length, 1, 'the exit is written down once');
+  assert.equal(payloadOf(exited[0]!).code, SessionReason.Crashed);
+});

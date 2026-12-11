@@ -55,6 +55,27 @@ export class FakeHubAdapter implements AgentAdapter {
 
   /** The end of the turn that is held open. */
   private endOfTurn: (() => void) | null = null;
+  /** Where the events of the session go. */
+  private emitToSession: ((event: AdapterEvent) => void) | undefined;
+
+  /**
+   * Makes the harness fall over.
+   *
+   * A bridge that dies on its own says so: the hub writes the evidence of
+   * the exit down and blocks the new sessions until the person says it is
+   * handled.
+   */
+  crash(exitCode: number | null = 1, signal: string | null = null): void {
+    this.emitToSession?.({
+      kind: 'session.exited',
+      payload: {
+        sessionId: 'agent-session-1',
+        reason: 'crashed',
+        exitCode,
+        signal,
+      },
+    });
+  }
 
   /** Ends the turn that is held open, if there is one. */
   endTurn(): void {
@@ -84,6 +105,7 @@ export class FakeHubAdapter implements AgentAdapter {
     const emit = (event: AdapterEvent): void => {
       options.onEvent?.(event);
     };
+    this.emitToSession = emit;
     this.onStart?.(emit);
     return {
       sessionId: 'agent-session-1',

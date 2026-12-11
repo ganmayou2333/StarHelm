@@ -75,6 +75,16 @@ const QUOTED_VALUE = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/;
 /** A value without quotes. */
 const PLAIN_VALUE = /^[^\s,;)}\]]+/;
 
+/**
+ * A pair of an array: the name of the secret first, its value after it.
+ *
+ * An array carries a secret the way an object does - ["GITHUB_TOKEN",
+ * "ghp_..."] is the same secret as {"GITHUB_TOKEN":"ghp_..."}. The name
+ * may be quoted or not, and so may the value.
+ */
+const ARRAY_PAIR =
+  /\[\s*(["']?)([A-Za-z0-9_.\[\]-]+)\1(\s*,\s*)(["']?)([^"'\]\s]+)\4/g;
+
 /** The values that are a secret by their own shape. */
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{8,}/g,
@@ -152,7 +162,7 @@ export function isSecretName(name: string): boolean {
  * second pass.
  */
 export function redact(text: string): string {
-  let masked = maskNamedValues(text);
+  let masked = maskArrayValues(maskNamedValues(text));
   for (const pattern of SECRET_VALUE_PATTERNS) {
     masked = masked.replace(pattern, REDACTED);
   }
@@ -228,6 +238,24 @@ function maskNamedValues(text: string): string {
 }
 
 /**
+ * Masks the value of every array that carries a secret by name.
+ *
+ * The name comes first, the value after it: ["GITHUB_TOKEN","ghp_..."].
+ * The text path cannot see that the name is a name and the value is a
+ * value, so the pair is looked for as a whole.
+ */
+function maskArrayValues(text: string): string {
+  return text.replace(
+    ARRAY_PAIR,
+    (match, openName: string, name: string, separator: string, openValue: string, value: string) => {
+      if (!isSecretName(name)) return match;
+      if (value === REDACTED) return match;
+      return '[' + openName + name + openName + separator + openValue + REDACTED + openValue;
+    },
+  );
+}
+
+/**
  * Masks every secret in a value that is not text.
  *
  * A value that is too deep to be looked at is not returned as it is: what
@@ -237,7 +265,7 @@ function maskNamedValues(text: string): string {
 export function redactValue(value: unknown, depth = 0): unknown {
   if (depth > MAX_DEPTH) return TRUNCATED;
   if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
+  if (Array.isArray(value)) return redactArray(value, depth);
   if (value === null || typeof value !== 'object') return value;
   const source = value as Record<string, unknown>;
   const result: Record<string, unknown> = {};
@@ -249,4 +277,23 @@ export function redactValue(value: unknown, depth = 0): unknown {
     result[key] = redactValue(entry, depth + 1);
   }
   return result;
+}
+
+/**
+ * Masks every secret in an array.
+ *
+ * An array may carry a secret the way an object does: the name of the
+ * secret first, its value after it. ["GITHUB_TOKEN","ghp_..."] is the
+ * same secret as {"GITHUB_TOKEN":"ghp_..."} and is masked the same way.
+ */
+function redactArray(value: unknown[], depth: number): unknown[] {
+  const masked = value.map((entry) => redactValue(entry, depth + 1));
+  for (let index = 0; index < value.length - 1; index += 1) {
+    const name = value[index];
+    if (typeof name !== 'string' || !isSecretName(name)) continue;
+    const next = value[index + 1];
+    if (typeof next !== 'string') continue;
+    masked[index + 1] = REDACTED;
+  }
+  return masked;
 }

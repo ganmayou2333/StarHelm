@@ -18,6 +18,7 @@ import {
   type WorkspaceView,
 } from '../api';
 import {
+  describeExitConfirmation,
   describeExitMode,
   describeReason,
   isAliveStatus,
@@ -354,7 +355,7 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
             </div>
             <div>
               <dt>进程退出</dt>
-              <dd>{exit.processTreeConfirmed ? '已确认' : '未确认'}</dd>
+              <dd>{describeExitConfirmation(exit.confirmedScope, exit.processTreeConfirmed)}</dd>
             </div>
           </dl>
           {!exit.processTreeConfirmed && !exit.acknowledged && (

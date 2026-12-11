@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline';
  *   authenticated   the bridge answers auth/status with an identity
  *   unauthenticated the bridge answers auth/status without an identity
  *   unknown        the bridge answers auth/status with "unknown"
+ *   lastingpermission the bridge only offers a lasting permission
  *   noauth         the bridge does not know auth/status at all
  *   noanswer       the bridge never answers auth/status
  *   pushonly       the bridge only pushes _auth/status_update
@@ -95,10 +96,16 @@ async function runPrompt(id: unknown, params: any): Promise<void> {
   const permission = await ask('session/request_permission', {
     sessionId: params?.sessionId,
     toolCall: { toolCallId: 'call-1', title: 'write the file' },
-    options: [
-      { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-      { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-    ],
+    options:
+      mode === 'lastingpermission'
+        ? [
+            { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ]
+        : [
+            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
   });
   const terminal =
     mode === 'terminal'

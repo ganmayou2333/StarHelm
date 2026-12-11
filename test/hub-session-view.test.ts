@@ -5,6 +5,7 @@ import {
   workspaceFormValues,
 } from '../web/src/workspace-form.js';
 import {
+  describeExitConfirmation,
   describeExitMode,
   describeReason,
   exitDetail,
@@ -262,4 +263,35 @@ test('an empty path is not sent to the hub', () => {
   assert.equal(canSwitchWorkspace('worktree', ''), false);
   assert.equal(canSwitchWorkspace('worktree', 'C:\\repo'), true);
   assert.equal(canSwitchWorkspace('directory', 'C:\\work'), true);
+});
+
+test('a crash of the harness is told apart from a stop', () => {
+  assert.equal(describeExitMode('crashed'), '崩溃退出');
+  assert.equal(describeReason('CRASHED'), '执行代理崩溃了。');
+});
+
+test('the exit of the process and the exit of the tree are told apart', () => {
+  assert.equal(describeExitConfirmation('harness-process-tree', true), '已确认（进程树）');
+  assert.equal(describeExitConfirmation('harness-process', false), '已确认（仅进程）');
+  assert.equal(describeExitConfirmation('none', false), '未确认');
+});
+
+test('the decision of a permission request is shown', () => {
+  const allowed = toStreamItem(
+    event('permission.requested', {
+      toolCall: { toolCallId: 'call-1', title: '写文件' },
+      options: [{ optionId: 'allow-once', name: '允许一次', kind: 'allow_once' }],
+      decision: { outcome: 'selected', optionId: 'allow-once', kind: 'allow_once' },
+    }),
+  );
+  assert.match(allowed.text, /一次性放行/);
+
+  const refused = toStreamItem(
+    event('permission.requested', {
+      toolCall: { toolCallId: 'call-1', title: '写文件' },
+      options: [{ optionId: 'always', name: '总是允许', kind: 'allow_always' }],
+      decision: { outcome: 'cancelled', reason: 'the harness only offered a lasting permission' },
+    }),
+  );
+  assert.match(refused.text, /没有放行/);
 });

@@ -72,6 +72,7 @@ export interface StreamItem {
 const REASON_TEXT: Readonly<Record<string, string>> = {
   STOPPED: '会话被手动停止。',
   EXITED: '执行代理结束了会话。',
+  CRASHED: '执行代理崩溃了。',
   LAUNCH_FAILED: '执行代理没有启动起来。',
   AUTH_REQUIRED: '执行代理没有可用身份，请先登录。',
   TRANSPORT_FAILED: '与执行代理的连接中断。',
@@ -90,7 +91,24 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
 export function describeExitMode(mode: string | undefined): string {
   if (mode === 'terminated') return '超时终止';
   if (mode === 'graceful') return '正常停止';
+  if (mode === 'crashed') return '崩溃退出';
   return '未知';
+}
+
+/**
+ * What can be said about the exit of the process.
+ *
+ * The exit of the harness process and the exit of the tree around it are
+ * two different things: only the second one means that nothing is left
+ * behind in the workspace of the session.
+ */
+export function describeExitConfirmation(
+  scope: string | undefined,
+  confirmed: boolean,
+): string {
+  if (scope === 'harness-process-tree') return '已确认（进程树）';
+  if (scope === 'harness-process') return '已确认（仅进程）';
+  return confirmed ? '已确认' : '未确认';
 }
 
 /** The text of a reason code. */
@@ -165,6 +183,8 @@ export function statusAfterEvent(event: SessionEvent): string | null {
     const reason = typeof payload.reason === 'string' ? payload.reason : 'exited';
     if (reason === 'stopped') return 'stopped';
     if (reason === 'failed') return 'failed';
+    // A harness that fell over leaves the session in the failed state.
+    if (reason === 'crashed') return 'failed';
     return 'exited';
   }
   return null;
@@ -371,7 +391,11 @@ export function exitDetail(evidence: Record<string, unknown>): string {
   const duration = evidence.durationMs;
   if (typeof duration === 'number') parts.push('耗时 ' + (duration / 1000).toFixed(1) + ' 秒');
   parts.push(
-    evidence.processTreeConfirmed === true ? '进程退出：已确认' : '进程退出：未确认',
+    '进程退出：' +
+      describeExitConfirmation(
+        textOf(evidence.confirmedScope),
+        evidence.processTreeConfirmed === true,
+      ),
   );
   return parts.join(' · ');
 }
@@ -396,7 +420,29 @@ function permissionText(payload: Record<string, unknown>): string {
     })
     .filter((entry) => entry !== '');
   const head = title === '' ? '执行代理请求一次权限。' : '执行代理请求：' + title;
-  return names.length === 0 ? head : head + ' 可选：' + names.join('、');
+  const offered = names.length === 0 ? head : head + ' 可选：' + names.join('、');
+  return offered + ' · ' + permissionDecisionText(payload);
+}
+
+/**
+ * What the host answered to a permission request.
+ *
+ * The decision belongs to the entry: the person in front of the screen
+ * has to see that the request was allowed once, and that it was not
+ * allowed at all.
+ */
+function permissionDecisionText(payload: Record<string, unknown>): string {
+  const decision = asRecord(payload.decision);
+  const outcome = textOf(decision.outcome);
+  if (outcome === 'selected') {
+    const kind = textOf(decision.kind);
+    return kind === 'allow_always' ? '中枢已按持久授权放行。' : '中枢已按一次性放行。';
+  }
+  if (outcome === 'cancelled') {
+    const reason = textOf(decision.reason);
+    return reason === '' ? '中枢没有放行这次请求。' : '中枢没有放行这次请求（' + reason + '）。';
+  }
+  return '中枢还没有回答这次请求。';
 }
 
 /** The text of a tool call: what it did, or what it was asked to do. */

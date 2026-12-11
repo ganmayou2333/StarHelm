@@ -689,3 +689,52 @@ test('a JSON credential of the bridge output reaches neither the log nor the err
   assert.doesNotMatch(written, /ghp_crjsonsecretvalue/);
   assert.match(written, /\[redacted\]/);
 });
+
+test('a request that only offers a lasting permission is refused', async (t) => {
+  const h = harness(t);
+  const { session, events } = await startSession(h, { mode: 'lastingpermission' });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  const echo = (turn.raw as {
+    echo: { permission: { result: { outcome: { outcome: string } } } };
+  }).echo;
+  assert.equal(
+    echo.permission.result.outcome.outcome,
+    'cancelled',
+    'the host does not hand out a lasting permission',
+  );
+  const requested = events.find((event) => event.kind === 'permission.requested');
+  assert.ok(requested, 'the permission request was reported');
+  const decision = (requested.payload as { decision?: { outcome?: string; reason?: string } })
+    .decision;
+  assert.equal(decision?.outcome, 'cancelled', 'the decision is in the stream');
+  assert.ok(
+    (decision?.reason ?? '').length > 0,
+    'the refusal says why it refused',
+  );
+});
+
+test('a credential in an array of a structured value is masked', () => {
+  const masked = redactValue({
+    env: ['GITHUB_TOKEN', 'ordinary-value'],
+    mode: 'normal',
+  }) as { env: unknown };
+
+  assert.deepEqual(masked.env, ['GITHUB_TOKEN', '[redacted]']);
+});
+
+test('a credential in an array of a text is masked', () => {
+  const masked = redact('{"env":["GITHUB_TOKEN","ordinary-value"],"mode":"normal"}');
+
+  assert.match(masked, /"GITHUB_TOKEN","\[redacted\]"/);
+  assert.doesNotMatch(masked, /ordinary-value/);
+});
+
+test('a credential in an array of a log line is masked', () => {
+  const masked = redact('the env is ["GITHUB_TOKEN", "ordinary-value"] here');
+
+  assert.match(masked, /\[redacted\]/);
+  assert.doesNotMatch(masked, /ordinary-value/);
+});
