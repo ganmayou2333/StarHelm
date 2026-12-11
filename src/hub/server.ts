@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import { errorResponse, handleApi, type ApiDeps, type ApiResponse, type HubWorkspaces } from './api.js';
 import type { HubAuth } from './auth.js';
 import { EventBus } from './events.js';
+import type { SessionRuntime } from './session-runtime.js';
 import { StaticHost, type StaticResponse } from './static.js';
 import { handleUpgrade } from './ws.js';
 import type { HubStore } from './store.js';
@@ -19,6 +20,20 @@ export interface HubServerOptions {
   staticHost?: StaticHost;
   /** Where the sessions get their workspaces. */
   workspaces?: HubWorkspaces;
+  /**
+   * The runtime that starts, prompts and stops the sessions.
+   *
+   * The host builds one with the adapters it knows. A hub that only serves
+   * the api does not need one.
+   */
+  runtime?: SessionRuntime;
+  /**
+   * Opens a directory in the file manager of the machine.
+   *
+   * The default opens the file manager of the platform; a host that hands
+   * in its own keeps the window off the screen.
+   */
+  openDirectory?: (directoryPath: string) => Promise<boolean>;
   /** The host only ever answers to loopback. */
   host?: string;
   now?: () => Date;
@@ -93,6 +108,8 @@ async function handleRequest(
       bus,
       ...(options.now ? { now: options.now } : {}),
       ...(options.workspaces ? { workspaces: options.workspaces } : {}),
+      ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.openDirectory ? { openDirectory: options.openDirectory } : {}),
     };
     result = await handleApi(
       {

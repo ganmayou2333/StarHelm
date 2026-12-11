@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  EventBus,
+  HubAuth,
+  HubStore,
+  SessionRuntime,
+  createHubServer,
+} from '../src/hub/index.js';
+import { createGitRepository } from './helpers.js';
+import { FakeHubAdapter } from './support/fake-hub-adapter.js';
+
+/**
+ * The api of the session detail page (M1-5).
+ *
+ * The page of a session needs four things from the hub: a way to start the
+ * session, a way to send it a message, a way to stop it and a way to open
+ * the work tree of the session. These cases check them over real http.
+ */
+
+interface Hub {
+  readonly url: string;
+  readonly token: string;
+  readonly adapter: FakeHubAdapter;
+  readonly opened: string[];
+}
+
+async function startHub(t: { after(fn: () => void | Promise<void>): void }): Promise<Hub> {
+  const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-session-api-'));
+  const auth = new HubAuth({ home });
+  const store = new HubStore(path.join(home, 'hub.db'));
+  const bus = new EventBus(store);
+  const adapter = new FakeHubAdapter();
+  const runtime = new SessionRuntime({
+    store,
+    bus,
+    adapters: { [adapter.id]: adapter },
+  });
+  const repo = createGitRepository(t);
+  // The opener of the work tree is handed in, so the case does not open a
+  // window on the machine of the person who runs the tests.
+  const opened: string[] = [];
+  const handle = await createHubServer({
+    store,
+    auth,
+    port: 0,
+    bus,
+    runtime,
+    openDirectory: async (directoryPath: string) => {
+      opened.push(directoryPath);
+      return true;
+    },
+    workspaces: { root: path.join(home, 'workspaces'), repoPath: repo.repoPath },
+  });
+  t.after(async () => {
+    await handle.close();
+    store.close();
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      // Best effort on Windows: a lingering handle must not fail the case.
+    }
+  });
+  return { url: handle.url, token: auth.ensureToken(), adapter, opened };
+}
+
+function headers(token: string): Record<string, string> {
+  return { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+}
+
+async function createSession(hub: Hub): Promise<string> {
+  const created = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: JSON.stringify({ title: 'detail session', harness: 'fake-harness' }),
+  });
+  assert.equal(created.status, 201);
+  const body = (await created.json()) as { session: { id: string } };
+  return body.session.id;
+}
+
+test('a session is started, prompted and stopped over http', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+
+  const started = await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(started.status, 200);
+  assert.equal(hub.adapter.startCalls, 1);
+  const startedBody = (await started.json()) as { session: { status: string } };
+  assert.equal(startedBody.session.status, 'running');
+
+  const prompted = await fetch(hub.url + '/api/sessions/' + id + '/prompt', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: JSON.stringify({ text: '把文件改一下' }),
+  });
+  assert.equal(prompted.status, 202);
+  await waitUntil(() => hub.adapter.promptCalls.length > 0);
+  assert.deepEqual(hub.adapter.promptCalls, ['把文件改一下']);
+
+  const stopped = await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(stopped.status, 200);
+  const stoppedBody = (await stopped.json()) as { code: string; session: { status: string } };
+  assert.equal(stoppedBody.code, 'STOPPED');
+  assert.equal(stoppedBody.session.status, 'stopped');
+  assert.equal(hub.adapter.stopCalls, 1);
+});
+
+test('a second stop is refused and does not reach the harness again', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const first = await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(first.status, 200);
+
+  const second = await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(second.status, 409, 'a stop that already happened is refused');
+  const body = (await second.json()) as { code: string };
+  assert.equal(body.code, 'TASK_WRONG_STATE');
+  assert.equal(hub.adapter.stopCalls, 1, 'the harness is stopped once');
+});
+
+test('a running session is not deleted', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const removed = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: headers(hub.token),
+  });
+  assert.equal(removed.status, 409, 'a session that runs is not deleted');
+  const body = (await removed.json()) as { code: string };
+  assert.equal(body.code, 'TASK_WRONG_STATE');
+
+  await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  const afterStop = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: headers(hub.token),
+  });
+  assert.equal(afterStop.status, 200, 'a stopped session is deleted');
+});
+
+test('the work tree of a session can be opened', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+
+  const opened = await fetch(hub.url + '/api/sessions/' + id + '/workspace/open', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(opened.status, 200);
+  const body = (await opened.json()) as { path: string; opened: boolean };
+  assert.equal(body.opened, true);
+  assert.equal(hub.opened.length, 1);
+  assert.equal(body.path, hub.opened[0]);
+});
+
+test('the event replay hands the body of an event as a value', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const replayed = await fetch(hub.url + '/api/sessions/' + id + '/events', {
+    headers: headers(hub.token),
+  });
+  assert.equal(replayed.status, 200);
+  const body = (await replayed.json()) as { events: Array<{ seq: number; payload: unknown }> };
+  assert.ok(body.events.length >= 2);
+  for (const event of body.events) {
+    assert.equal(typeof event.payload, 'object', 'the body of an event is a value');
+    assert.notEqual(typeof event.payload, 'string');
+  }
+  const created = body.events.find((event) => event.seq === 1);
+  assert.ok(created, 'the creation of the session is the first event');
+  assert.equal(typeof (created!.payload as { title?: unknown }).title, 'string');
+});
+
+test('a prompt for a session that does not run is refused', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+
+  const prompted = await fetch(hub.url + '/api/sessions/' + id + '/prompt', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: JSON.stringify({ text: '你好' }),
+  });
+  assert.equal(prompted.status, 409);
+  const body = (await prompted.json()) as { code: string };
+  assert.equal(body.code, 'TASK_WRONG_STATE');
+});
+
+/** Waits until the predicate is true. */
+async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('timed out waiting for the condition');
+}

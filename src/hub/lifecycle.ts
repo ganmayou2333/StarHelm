@@ -6,7 +6,9 @@ import path from 'node:path';
 import { ErrorCode, fail } from '../errors.js';
 import { InstanceLock } from '../lock.js';
 import { HubAuth } from './auth.js';
+import { CLAUDE_CODE_HARNESS, ClaudeCodeAdapter } from './adapters/claude-code/adapter.js';
 import { EventBus } from './events.js';
+import { SessionRuntime } from './session-runtime.js';
 import type { HubConfig } from './config.js';
 import type { HubWorkspaces } from './api.js';
 import { createHubServer, type HubServerHandle } from './server.js';
@@ -124,6 +126,7 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
   let store: HubStore | undefined;
   let bus: EventBus | undefined;
   let server: HubServerHandle | undefined;
+  let runtime: SessionRuntime | undefined;
   let token = '';
   try {
     const auth = new HubAuth({ home: options.home, rotateToken: options.config.rotateToken });
@@ -141,7 +144,18 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
       root: options.config.workspacesRoot,
       ...(options.config.repoPath ? { repoPath: options.config.repoPath } : {}),
     };
-    server = await listen(store, auth, options.config.port, log, staticHost, bus, workspaces);
+    // The runtime is the bridge between the sessions of the database and
+    // the harnesses that work in them. It is built here, so the host owns
+    // the harnesses it starts.
+    runtime = new SessionRuntime({
+      store,
+      bus,
+      adapters: {
+        [CLAUDE_CODE_HARNESS]: new ClaudeCodeAdapter({ logger: log }),
+      },
+      logger: log,
+    });
+    server = await listen(store, auth, options.config.port, log, staticHost, bus, workspaces, runtime);
   } catch (error) {
     server?.close().catch(() => {});
     store?.close();
@@ -164,6 +178,9 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
     process.removeListener('SIGINT', onSigint);
     process.removeListener('SIGTERM', onSigterm);
     try {
+      // The harnesses are stopped first: a harness that keeps running would
+      // work in a workspace whose hub is gone.
+      await runtime?.stopAll();
       // The websocket sockets are destroyed by the server, then the database is
       // closed, and only then the lock is handed back.
       await active.close();
@@ -231,18 +248,27 @@ async function listen(
   staticHost: StaticHost,
   bus: EventBus,
   workspaces: HubWorkspaces,
+  runtime: SessionRuntime,
 ): Promise<HubServerHandle> {
   if (preferred > 0 && !(await isPortAvailable(preferred))) {
-    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces });
+    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces, runtime });
   }
   try {
-    return await createHubServer({ store, auth, port: preferred, staticHost, bus, workspaces });
+    return await createHubServer({
+      store,
+      auth,
+      port: preferred,
+      staticHost,
+      bus,
+      workspaces,
+      runtime,
+    });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
     log('端口 ' + preferred + ' 在探测之后被占用，改用随机端口。');
     // The bus is handed over here as well: every way the host starts ends
     // up with one bus, so the api and the websocket clients never see two
     // streams of the same session.
-    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces });
+    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces, runtime });
   }
 }

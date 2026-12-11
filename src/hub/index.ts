@@ -40,6 +40,7 @@ export type { ApiDeps, ApiErrorBody, ApiRequest, ApiResponse, HubWorkspaces } fr
 export {
   createSessionWorkspace,
   describeSessionWorkspace,
+  openWorkspaceDirectory,
   recycleSessionWorkspace,
   sessionBranchName,
   sessionWorktreePath,
@@ -56,6 +57,12 @@ export type {
 } from './workspace.js';
 export { EventBus } from './events.js';
 export type { EventBusOptions, EventListener, HubEvent, HubEventStore } from './events.js';
+export { SessionReason, SessionRuntime } from './session-runtime.js';
+export type {
+  SessionReasonCode,
+  SessionRuntimeOptions,
+  SessionRuntimeState,
+} from './session-runtime.js';
 export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws.js';
 export type { Frame, WsDeps } from './ws.js';
 export {
