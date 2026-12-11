@@ -248,6 +248,11 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
     });
   };
 
+  // A session that is starting can be stopped: the hub waits for the
+  // harness and takes it down as soon as it is up. The button must not
+  // be greyed out while the start is on its way.
+  const starting = busy === 'start';
+
   const send = (event: FormEvent): void => {
     event.preventDefault();
     const text = promptText.trim();
@@ -304,7 +309,11 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
             className="button"
             type="button"
             data-testid="stop-session"
-            disabled={busy !== '' || !isAliveStatus(status) || stopping}
+            disabled={
+              stopping ||
+              (busy !== '' && !starting) ||
+              (!isAliveStatus(status) && !starting)
+            }
             onClick={() => void stop()}
           >
             {stopping ? '停止中…' : '停止'}
@@ -320,7 +329,12 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
           <DeleteSession
             token={token}
             sessionId={sessionId}
-            onDeleted={() => navigate('/', { replace: true })}
+            onDeleted={() => {
+              // The wall has to be read again: a session that was deleted
+              // must not stay on it until the page is reloaded.
+              onChanged?.();
+              navigate('/', { replace: true });
+            }}
           />
         </div>
       </header>

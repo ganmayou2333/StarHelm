@@ -738,3 +738,63 @@ test('a credential in an array of a log line is masked', () => {
   assert.match(masked, /\[redacted\]/);
   assert.doesNotMatch(masked, /ordinary-value/);
 });
+
+test('two sessions of one adapter do not see the events of each other', async (t) => {
+  const h = harness(t);
+  const first = mkdtempSync(path.join(tmpdir(), 'starhelm-claude-first-'));
+  const second = mkdtempSync(path.join(tmpdir(), 'starhelm-claude-second-'));
+  const eventsFirst: AdapterEvent[] = [];
+  const eventsSecond: AdapterEvent[] = [];
+
+  const sessionFirst = await h.adapter.start({
+    cwd: first,
+    onEvent: (event) => eventsFirst.push(event),
+  });
+  const sessionSecond = await h.adapter.start({
+    cwd: second,
+    onEvent: (event) => eventsSecond.push(event),
+  });
+  t.after(async () => {
+    await sessionFirst.stop();
+    await sessionSecond.stop();
+  });
+
+  await sessionFirst.prompt('write the file');
+
+  assert.equal(
+    eventsFirst.filter((event) => event.kind === 'session.created').length,
+    1,
+    'the first session hears its own creation',
+  );
+  assert.equal(
+    eventsSecond.filter((event) => event.kind === 'session.created').length,
+    1,
+    'the second session hears its own creation',
+  );
+  assert.ok(
+    eventsFirst.some((event) => event.kind === 'session.update'),
+    'the first session hears its own updates',
+  );
+  assert.equal(
+    eventsSecond.filter((event) => event.kind === 'session.update').length,
+    0,
+    'the updates of the first session do not land in the second one',
+  );
+});
+
+test('a bridge that refuses the start says that its exit was confirmed', async (t) => {
+  const h = harness(t);
+
+  await assert.rejects(
+    () => startSession(h, { mode: 'unauthenticated' }),
+    (error: any) => {
+      assert.equal(error.code, 'ADAPTER_AUTH_REQUIRED');
+      assert.equal(
+        error.details.harnessExitConfirmed,
+        true,
+        'the bridge was taken down and its exit was seen',
+      );
+      return true;
+    },
+  );
+});

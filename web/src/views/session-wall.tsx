@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { ExitEvidence, SessionRow } from '../api';
-import { describeExitMode, statusText } from '../session-events';
+import { acknowledgeExit, type ExitEvidence, type SessionRow } from '../api';
+import { describeBlockerSession, describeExitMode, statusText } from '../session-events';
 import { DeleteSession } from './delete-session';
 
 /**
@@ -56,6 +56,9 @@ export function SessionWall({
   const [repoPath, setRepoPath] = useState('');
   const [directoryPath, setDirectoryPath] = useState('');
   const [notice, setNotice] = useState('');
+  // The blocker that is being handled right now, and what went wrong.
+  const [handling, setHandling] = useState('');
+  const [blockerNotice, setBlockerNotice] = useState('');
 
   useEffect(() => {
     // The repository of the hub is only a suggestion: a path that was typed
@@ -98,6 +101,27 @@ export function SessionWall({
     }
   }
 
+  /**
+   * Marks the exit of a session as handled.
+   *
+   * The gate is lifted by the person and not by the hub: an exit that was
+   * never confirmed may only be taken away when somebody says that the
+   * harness is gone. The blocker of a session that was deleted is handled
+   * here as well - the evidence is what is acknowledged, not the session.
+   */
+  async function handle(sessionId: string): Promise<void> {
+    setHandling(sessionId);
+    setBlockerNotice('');
+    try {
+      await acknowledgeExit(token, sessionId);
+      onChanged();
+    } catch (error) {
+      setBlockerNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setHandling('');
+    }
+  }
+
   return (
     <>
       <header className="content-header">
@@ -121,15 +145,32 @@ export function SessionWall({
             有 {blockers.length} 个会话的退出没有确认。harness 可能还在它的工作区里，处理完之前不能新建会话。
           </p>
           <ul>
-            {blockers.map((blocker) => (
-              <li key={blocker.sessionId}>
-                <Link to={'/sessions/' + blocker.sessionId}>{blocker.sessionId}</Link>
-                <span className="muted">
-                  {describeExitMode(blocker.mode)} · {blocker.reason}
-                </span>
-              </li>
-            ))}
+            {blockers.map((blocker) => {
+              const exists = sessions.some((session) => session.id === blocker.sessionId);
+              return (
+                <li key={blocker.sessionId}>
+                  {exists ? (
+                    <Link to={'/sessions/' + blocker.sessionId}>{blocker.sessionId}</Link>
+                  ) : (
+                    <span>{blocker.sessionId}</span>
+                  )}
+                  <span className="muted">
+                    {describeExitMode(blocker.mode)} · {blocker.reason}
+                    {describeBlockerSession(exists)}
+                  </span>
+                  <button
+                    className="button button-quiet"
+                    type="button"
+                    disabled={handling !== ''}
+                    onClick={() => void handle(blocker.sessionId)}
+                  >
+                    {handling === blocker.sessionId ? '处理中…' : '标记为已处理'}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
+          {blockerNotice && <p className="error">{blockerNotice}</p>}
         </div>
       )}
 
