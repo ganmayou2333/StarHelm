@@ -279,14 +279,17 @@ class HubSocket {
       }
       if (event.seq > this.boundary) this.sendEvent(event);
     });
-    this.boundary = this.deps.store.maxEventSeq(sessionId);
-
     // The whole stream is replayed, not just the first page: a client that
     // reconnects with a cursor must not miss the events behind it. The
-    // boundary keeps the replay and the live events apart, so an event is
-    // never delivered twice.
-    for (const row of this.deps.store.replayEvents(sessionId, 500)) {
-      if (row.seq > cursor && row.seq <= this.boundary) this.sendEvent(toHubEvent(row));
+    // replay comes from the bus, so the events the database refused are in
+    // it too: a client must not miss an event because of a write error.
+    //
+    // The boundary is the last number of the replay. It keeps the replay
+    // and the live events apart, so an event is never delivered twice.
+    const rows = this.deps.bus.replay(sessionId);
+    this.boundary = rows.length > 0 ? rows[rows.length - 1]!.seq : 0;
+    for (const row of rows) {
+      if (row.seq > cursor) this.sendEvent(toHubEvent(row));
     }
 
     // The events that arrived during the replay go out now, unless the

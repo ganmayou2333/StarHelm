@@ -106,10 +106,13 @@ function route(request: ApiRequest, deps: ApiDeps): ApiResponse {
       if (method !== 'GET') throw methodNotAllowed(method);
       const cursor = parseCursor(request.query.get('cursor'));
       // The whole stream is answered, not only the first page: a client that
-      // replays a session must not miss the events behind it.
-      const events = deps.store
-        .replayEvents(id, 500)
-        .filter((row) => cursor === undefined || row.seq > cursor);
+      // replays a session must not miss the events behind it. The bus is
+      // asked first, because it also knows the events the database refused.
+      const events = deps.bus
+        ? deps.bus.replay(id, cursor)
+        : deps.store
+            .replayEvents(id, 500)
+            .filter((row) => cursor === undefined || row.seq > cursor);
       return { status: 200, body: { events } };
     }
     if (method === 'GET') {

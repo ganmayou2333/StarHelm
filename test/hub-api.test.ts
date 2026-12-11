@@ -75,15 +75,39 @@ test('the event endpoint honours the cursor', async (t) => {
   hub.store.appendEvent(id, 'session.update', { n: 2 }, '2026-12-07T00:00:02.000Z');
   hub.store.appendEvent(id, 'turn.finished', { n: 3 }, '2026-12-07T00:00:03.000Z');
 
+  // The creation of the session is an event of the session as well, so the
+  // stream starts with it.
   const all = await fetch(hub.url + '/api/sessions/' + id + '/events', { headers: authHeaders(hub.token) });
   const allEvents = ((await all.json()) as any).events as Array<{ seq: number }>;
-  assert.equal(allEvents.length, 3);
+  assert.equal(allEvents.length, 4);
+  assert.deepEqual(
+    allEvents.map((event) => event.seq),
+    [1, 2, 3, 4],
+    'the numbers of the session are continuous',
+  );
 
   const after = await fetch(hub.url + '/api/sessions/' + id + '/events?cursor=1', {
     headers: authHeaders(hub.token),
   });
   const tail = ((await after.json()) as any).events as Array<{ seq: number }>;
-  assert.deepEqual(tail.map((event) => event.seq), [2, 3]);
+  assert.deepEqual(tail.map((event) => event.seq), [2, 3, 4]);
+});
+
+test('the api records the creation of a session even without a given bus', async (t) => {
+  const hub = await startHub(t);
+  const created = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: authHeaders(hub.token),
+    body: '{}',
+  });
+  assert.equal(created.status, 201);
+  const id = ((await created.json()) as any).session.id as string;
+
+  // The host made a bus of its own: the api must still land its events.
+  const events = hub.store.replayEvents(id);
+  assert.equal(events.length, 1, 'the creation is in the event stream');
+  assert.equal(events[0]?.kind, 'session.created');
+  assert.equal(events[0]?.seq, 1);
 });
 
 test('a request without a token is refused with 401', async (t) => {

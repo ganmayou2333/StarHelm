@@ -86,7 +86,9 @@ async function handleRequest(
     const deps: ApiDeps = {
       store: options.store,
       auth: options.auth,
-      bus: options.bus,
+      // The bus that was resolved here, not the one of the options: the api
+      // and the websocket clients must share one stream of a session.
+      bus,
       ...(options.now ? { now: options.now } : {}),
     };
     result = handleApi(

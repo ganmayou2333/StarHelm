@@ -116,6 +116,32 @@ test('a busy port falls back to a random port and the printed URL matches', asyn
   assert.match(printed, /令牌已脱敏/);
 });
 
+test('a hub that fell back to a random port still records the api events', async (t) => {
+  const firstHome = tempHome('starhelm-hub-life-');
+  const first = await startHub(t, firstHome, 0);
+
+  // The second host asks for the port of the first one, so it falls back to
+  // a random port. The events of the api must still be recorded.
+  const secondHome = tempHome('starhelm-hub-life-');
+  const second = await startHub(t, secondHome, first.port);
+  assert.notEqual(second.port, first.port, 'the busy port was not reused');
+
+  const created = await fetch(second.url + '/api/sessions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + second.token },
+    body: '{}',
+  });
+  assert.equal(created.status, 201);
+  const id = ((await created.json()) as any).session.id as string;
+
+  const events = await fetch(second.url + '/api/sessions/' + id + '/events', {
+    headers: { authorization: 'Bearer ' + second.token },
+  });
+  const body = (await events.json()) as any;
+  assert.equal(body.events.length, 1, 'the creation is in the event stream');
+  assert.equal(body.events[0].kind, 'session.created');
+});
+
 test('a stopped hub gives the port and the lock back', async (t) => {
   const home = tempHome('starhelm-hub-life-');
   const port = await freePort();

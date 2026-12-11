@@ -68,17 +68,20 @@ export function isHubEventKind(value: string): value is HubEventKind {
 }
 
 /**
- * Normalises one event into the unified model.
+ * Normalises one source event into the unified model.
  *
  * A known kind is kept as it is. A source name that maps onto a unified kind
  * is mapped. Everything else goes into the `raw` bucket with the original
  * name and body preserved, so nothing is lost on the way to the database.
+ *
+ * The name `raw` is not a kind of its own: a source that calls its event
+ * `raw` is an unknown source like any other, and its name is kept in the
+ * payload together with its body.
  */
 export function normalizeEvent(source: SourceEvent): NormalizedEvent {
   const payload = source.payload === undefined ? null : source.payload;
   const kind = source.kind;
   if (isHubEventKind(kind)) return { kind, payload };
-  if (kind === RAW_EVENT_KIND) return { kind: RAW_EVENT_KIND, payload };
   const alias = KIND_ALIASES[kind];
   if (alias) return { kind: alias, payload };
   return {

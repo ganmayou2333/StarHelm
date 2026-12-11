@@ -27,7 +27,7 @@ export type {
   NormalizedEvent,
   SourceEvent,
 } from './event-model.js';
-export { HubStore } from './store.js';
+export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
   HubProfileRow,

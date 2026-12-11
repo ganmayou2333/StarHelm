@@ -232,6 +232,9 @@ async function listen(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
     log('端口 ' + preferred + ' 在探测之后被占用，改用随机端口。');
-    return createHubServer({ store, auth, port: 0, staticHost });
+    // The bus is handed over here as well: every way the host starts ends
+    // up with one bus, so the api and the websocket clients never see two
+    // streams of the same session.
+    return createHubServer({ store, auth, port: 0, staticHost, bus });
   }
 }

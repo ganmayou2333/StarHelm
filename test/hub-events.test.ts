@@ -10,7 +10,12 @@ import {
   RAW_EVENT_KIND,
   normalizeEvent,
 } from '../src/hub/index.js';
-import type { HubEventStore, HubSessionRow } from '../src/hub/index.js';
+import type {
+  HubEventKindOrRaw,
+  HubEventRow,
+  HubEventStore,
+  HubSessionRow,
+} from '../src/hub/index.js';
 
 /**
  * The M1-2 event normalisation and persistence.
@@ -47,20 +52,53 @@ function sessionRow(id: string): HubSessionRow {
   };
 }
 
-/** A store that refuses every write, so the degraded path can be seen. */
+/** A store that refuses the writes it is told to refuse. */
 class RefusingStore implements HubEventStore {
-  written: Array<{ sessionId: string; seq: number; kind: string; payload: unknown }> = [];
+  written: Array<{
+    sessionId: string;
+    seq: number;
+    kind: string;
+    payload: unknown;
+    createdAt: string;
+  }> = [];
+  /** Every write is refused while this is on. */
   fail = true;
+  /** Only the writes of this sequence number are refused. */
+  failSeq: number | null = null;
+  private readonly reserved = new Map<string, number>();
 
-  maxEventSeq(sessionId: string): number {
-    return this.written
-      .filter((row) => row.sessionId === sessionId)
-      .reduce((highest, row) => Math.max(highest, row.seq), 0);
+  reserveEventSeq(sessionId: string): number {
+    const reserved = this.reserved.get(sessionId) ?? 0;
+    const next = reserved + 1;
+    this.reserved.set(sessionId, next);
+    return next;
   }
 
-  appendEventAt(sessionId: string, seq: number, kind: string, payload: unknown): void {
-    if (this.fail) throw new Error('the database refused the write');
-    this.written.push({ sessionId, seq, kind, payload });
+  appendEventAt(
+    sessionId: string,
+    seq: number,
+    kind: string,
+    payload: unknown,
+    createdAt: string,
+  ): void {
+    if (this.fail || this.failSeq === seq) {
+      throw new Error('the database refused the write');
+    }
+    this.written.push({ sessionId, seq, kind, payload, createdAt });
+  }
+
+  replayEvents(sessionId: string): HubEventRow[] {
+    return this.written
+      .filter((row) => row.sessionId === sessionId)
+      .sort((left, right) => left.seq - right.seq)
+      .map((row) => ({
+        seq: row.seq,
+        session_id: row.sessionId,
+        kind: row.kind as HubEventKindOrRaw,
+        payload: JSON.stringify(row.payload),
+        created_at: row.createdAt,
+        expires_at: null,
+      }));
   }
 }
 
@@ -105,6 +143,17 @@ test('an unknown kind goes into the raw bucket and is not dropped', () => {
     rawKind: 'agent.something_new',
     data: { text: 'hello' },
   });
+});
+
+test('a source name that is raw keeps its own name', () => {
+  const normalized = normalizeEvent({ kind: 'raw', payload: { text: 'hello' } });
+
+  assert.equal(normalized.kind, RAW_EVENT_KIND);
+  assert.deepEqual(
+    normalized.payload,
+    { rawKind: 'raw', data: { text: 'hello' } },
+    'the name of the source is kept inside the raw bucket',
+  );
 });
 
 test('the events of a session are replayed completely, in order', (t) => {
@@ -154,6 +203,47 @@ test('the sequence numbers of one session do not disturb another', (t) => {
   );
 });
 
+test('the store hands out every sequence number only once', (t) => {
+  const { store } = tempStore(t);
+  store.createSession(sessionRow('s1'));
+
+  const bus = new EventBus(store);
+  bus.append('s1', 'session.created', {}, '2026-12-11T00:00:01.000Z');
+  const second = store.appendEvent('s1', 'session.update', {}, '2026-12-11T00:00:02.000Z');
+
+  assert.equal(second, 2, 'the direct write did not pick a number that was taken');
+  assert.deepEqual(
+    store.replayEvents('s1').map((row) => row.seq),
+    [1, 2],
+  );
+});
+
+test('a sequence number that is taken is not overwritten', (t) => {
+  const { store } = tempStore(t);
+  store.createSession(sessionRow('s1'));
+
+  store.appendEventAt('s1', 1, 'session.created', { n: 1 }, '2026-12-11T00:00:01.000Z');
+  assert.throws(
+    () => store.appendEventAt('s1', 1, 'session.update', { n: 2 }, '2026-12-11T00:00:02.000Z'),
+    /序号/,
+    'the collision is refused',
+  );
+
+  const rows = store.replayEvents('s1');
+  assert.equal(rows.length, 1, 'nothing was added');
+  assert.equal(rows[0]?.kind, 'session.created', 'the event that was there is untouched');
+});
+
+test('writing the same event twice does not fail', (t) => {
+  const { store } = tempStore(t);
+  store.createSession(sessionRow('s1'));
+
+  store.appendEventAt('s1', 1, 'session.created', { n: 1 }, '2026-12-11T00:00:01.000Z');
+  store.appendEventAt('s1', 1, 'session.created', { n: 1 }, '2026-12-11T00:00:01.000Z');
+
+  assert.equal(store.replayEvents('s1').length, 1, 'the retried write is a no-op');
+});
+
 test('an unknown kind is stored as raw and is still replayed', (t) => {
   const { store } = tempStore(t);
   store.createSession(sessionRow('s1'));
@@ -166,6 +256,21 @@ test('an unknown kind is stored as raw and is still replayed', (t) => {
   assert.equal(events[0]?.kind, RAW_EVENT_KIND);
   assert.deepEqual(JSON.parse(events[0]?.payload ?? '{}'), {
     rawKind: 'agent.something_new',
+    data: { text: 'hello' },
+  });
+});
+
+test('a source name that is raw is stored without a second wrapping', (t) => {
+  const { store } = tempStore(t);
+  store.createSession(sessionRow('s1'));
+
+  const bus = new EventBus(store);
+  bus.append('s1', 'raw', { text: 'hello' }, '2026-12-11T00:00:01.000Z');
+
+  const events = store.replayEvents('s1');
+  assert.equal(events[0]?.kind, RAW_EVENT_KIND);
+  assert.deepEqual(JSON.parse(events[0]?.payload ?? '{}'), {
+    rawKind: 'raw',
     data: { text: 'hello' },
   });
 });
@@ -212,15 +317,82 @@ test('a refused write is retried before the event degrades', () => {
   const store = new RefusingStore();
   let attempts = 0;
   const counting: HubEventStore = {
-    maxEventSeq: (sessionId) => store.maxEventSeq(sessionId),
-    appendEventAt: (sessionId, seq, kind, payload) => {
+    reserveEventSeq: (sessionId) => store.reserveEventSeq(sessionId),
+    appendEventAt: (sessionId, seq, kind, payload, createdAt) => {
       attempts += 1;
-      store.appendEventAt(sessionId, seq, kind, payload);
+      store.appendEventAt(sessionId, seq, kind, payload, createdAt);
     },
+    replayEvents: (sessionId) => store.replayEvents(sessionId),
   };
 
   const bus = new EventBus(counting, { maxAttempts: 3 });
   bus.append('s1', 'session.update', {}, '2026-12-11T00:00:01.000Z');
 
   assert.equal(attempts, 3, 'the write is tried three times');
+});
+
+test('a refused event is part of the replay while it waits', () => {
+  const store = new RefusingStore();
+  const bus = new EventBus(store, { maxAttempts: 1 });
+
+  bus.append('s1', 'session.created', { title: 'one' }, '2026-12-11T00:00:01.000Z');
+
+  const replayed = bus.replay('s1');
+  assert.equal(replayed.length, 1, 'the client sees the event that was refused');
+  assert.equal(replayed[0]?.seq, 1, 'the number it was given is kept');
+  assert.equal(replayed[0]?.kind, 'session.created');
+  assert.deepEqual(JSON.parse(replayed[0]?.payload ?? '{}'), { title: 'one' });
+});
+
+test('a refused event is replayed after the next write succeeds', () => {
+  const store = new RefusingStore();
+  const bus = new EventBus(store, { maxAttempts: 1 });
+
+  // The first write is refused for good, the second one goes through: the
+  // database is left with a hole, and the reader must not see it.
+  store.fail = false;
+  store.failSeq = 1;
+
+  const first = bus.append('s1', 'session.created', { title: 'one' }, '2026-12-11T00:00:01.000Z');
+  assert.equal(first.degraded, true);
+  const second = bus.append('s1', 'session.update', { text: 'two' }, '2026-12-11T00:00:02.000Z');
+  assert.equal(second.degraded, undefined, 'the second event reached the database');
+
+  assert.deepEqual(
+    store.replayEvents('s1').map((row) => row.seq),
+    [2],
+    'the database alone has the hole',
+  );
+
+  const replayed = bus.replay('s1');
+  assert.deepEqual(
+    replayed.map((row) => row.seq),
+    [1, 2],
+    'the reader gets both events, in order and without a gap',
+  );
+  assert.deepEqual(
+    replayed.map((row) => row.kind),
+    ['session.created', 'session.update'],
+  );
+  assert.deepEqual(
+    replayed.map((row) => JSON.parse(row.payload ?? '{}')),
+    [{ title: 'one' }, { text: 'two' }],
+    'the refused event keeps its body',
+  );
+});
+
+test('the replay honours the cursor when an event waits', () => {
+  const store = new RefusingStore();
+  const bus = new EventBus(store, { maxAttempts: 1 });
+
+  store.fail = false;
+  store.failSeq = 1;
+  bus.append('s1', 'session.created', { title: 'one' }, '2026-12-11T00:00:01.000Z');
+  bus.append('s1', 'session.update', { text: 'two' }, '2026-12-11T00:00:02.000Z');
+
+  assert.deepEqual(
+    bus.replay('s1', 1).map((row) => row.seq),
+    [2],
+    'the client that already has the first event is not sent it again',
+  );
 });
