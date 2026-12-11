@@ -118,7 +118,20 @@ test('the built application marks the workspace mode of a session', () => {
   assert.match(text, /普通目录/, 'the built application names the plain directory mode');
 });
 
-test('the hub opens on the empty session wall and a deep link renders it too', { timeout: 180000 }, async (t) => {
+test('the built application carries the actions of the session detail page', () => {
+  const root = defaultWebRoot();
+  if (!existsSync(path.join(root, 'index.html'))) {
+    return;
+  }
+  const assets = path.join(root, 'assets');
+  const files = existsSync(assets) ? readdirSync(assets).filter((name) => name.endsWith('.js')) : [];
+  const text = files.map((name) => readFileSync(path.join(assets, name), 'utf8')).join('\n');
+  assert.match(text, /事件流/, 'the detail page names the event stream');
+  assert.match(text, /打开工作区/, 'the detail page can open the workspace of a session');
+  assert.match(text, /切换工作区/, 'the detail page can point a session at another workspace');
+});
+
+test('the hub opens on the empty session wall and a deep link opens the detail page', { timeout: 180000 }, async (t) => {
   const binary = findChromium();
   if (!binary) {
     t.skip('no chromium binary was found; set CHROMIUM_PATH to run the render check');
@@ -151,6 +164,10 @@ test('the hub opens on the empty session wall and a deep link renders it too', {
   // The token prompt is shown because the API refused the request.
   assert.match(dom, /hub\.token/);
 
+  // Since M1-5 a deep link opens the detail page of a session instead of
+  // the wall: the wall is the way in, the detail page is where a session
+  // is read.
   const deep = await dumpDom(binary, url + '/sessions/abc', profileDir);
-  assert.match(deep, /data-testid="empty-session-wall"/, 'a deep link renders the same wall');
+  assert.match(deep, /data-testid="session-detail"/, 'a deep link opens the session detail page');
+  assert.match(deep, /事件流/, 'the detail page shows the event stream');
 });

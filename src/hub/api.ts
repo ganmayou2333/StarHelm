@@ -4,9 +4,11 @@ import { checkLocalRequest } from './auth.js';
 import type { HubAuth } from './auth.js';
 import type { EventBus } from './events.js';
 import type { HubSessionRow, HubStore } from './store.js';
+import type { SessionRuntime } from './session-runtime.js';
 import {
   createSessionWorkspace,
   describeSessionWorkspace,
+  openWorkspaceDirectory,
   recycleSessionWorkspace,
   workspaceChanges,
   type SessionWorkspace,
@@ -50,6 +52,20 @@ export interface ApiDeps {
   now?: () => Date;
   /** The workspace settings of the hub; without them no work tree can be made. */
   workspaces?: HubWorkspaces;
+  /**
+   * The runtime that starts, prompts and stops the sessions.
+   *
+   * The host builds one; a hub that only serves the api does not need one,
+   * and the endpoints that need it say so when it is missing.
+   */
+  runtime?: SessionRuntime;
+  /**
+   * Opens a directory in the file manager of the machine.
+   *
+   * The default opens the file manager of the platform. A host that does
+   * not want a window on the screen hands in its own.
+   */
+  openDirectory?: (directoryPath: string) => Promise<boolean>;
 }
 
 /** The error shape every refused request answers with. */
@@ -145,7 +161,9 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
     throw methodNotAllowed(method);
   }
 
-  const match = /^\/api\/sessions\/([^/]+)(\/events|\/workspace)?$/.exec(path);
+  const match = /^\/api\/sessions\/([^/]+)(\/events|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(
+    path,
+  );
   if (match) {
     const id = decodeURIComponent(match[1]);
     if (match[2] === '/events') {
@@ -159,11 +177,30 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
         : deps.store
             .replayEvents(id, 500)
             .filter((row) => cursor === undefined || row.seq > cursor);
-      return { status: 200, body: { events } };
+      // The body of an event is handed out as a value, not as the text the
+      // database keeps it in: the websocket protocol already sends it that
+      // way, and one event must look the same wherever it comes from.
+      return { status: 200, body: { events: events.map(parseEventRow) } };
     }
     if (match[2] === '/workspace') {
       if (method !== 'POST') throw methodNotAllowed(method);
       return await switchWorkspace(id, request, deps);
+    }
+    if (match[2] === '/workspace/open') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await openWorkspace(id, deps);
+    }
+    if (match[2] === '/start') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await startSession(id, deps);
+    }
+    if (match[2] === '/prompt') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await promptSession(id, request, deps);
+    }
+    if (match[2] === '/stop') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await stopSession(id, deps);
     }
     if (method === 'GET') {
       const session = deps.store.getSession(id);
@@ -315,6 +352,108 @@ async function switchWorkspace(
 }
 
 /**
+ * Starts the harness of a session.
+ *
+ * The session must exist and must not run already: two harnesses in one
+ * workspace would fight over the same files.
+ */
+async function startSession(id: string, deps: ApiDeps): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  const runtime = requireRuntime(deps);
+  await runtime.start(id);
+  const updated = deps.store.getSession(id);
+  return {
+    status: 200,
+    body: {
+      session: updated,
+      runtime: { state: runtime.state(id) },
+    },
+  };
+}
+
+/**
+ * Hands a prompt to a running session.
+ *
+ * The turn runs on: a turn of a real harness takes minutes and the request
+ * that asks for it must not wait for the answer. The turn is written into
+ * the event stream, and so is its failure.
+ */
+async function promptSession(
+  id: string,
+  request: ApiRequest,
+  deps: ApiDeps,
+): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  const runtime = requireRuntime(deps);
+  const payload = parseJsonObject(request.body);
+  const text = typeof payload.text === 'string' ? payload.text : '';
+  if (text.trim() === '') {
+    fail(ErrorCode.InvalidInput, 'the prompt is empty', { sessionId: id });
+  }
+  // The turn is started before the answer is written: a session that is not
+  // running refuses the prompt right here.
+  runtime.submitPrompt(id, text);
+  return {
+    status: 202,
+    body: {
+      session,
+      turn: { accepted: true },
+    },
+  };
+}
+
+/**
+ * Stops a running session.
+ *
+ * A session that is not running refuses the stop: the button in the ui is
+ * for a session that is alive, and a second stop must not reach the
+ * harness again.
+ */
+async function stopSession(id: string, deps: ApiDeps): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  const runtime = requireRuntime(deps);
+  const reason = await runtime.stop(id);
+  const updated = deps.store.getSession(id);
+  return {
+    status: 200,
+    body: {
+      session: updated,
+      reason: 'stopped',
+      code: reason,
+    },
+  };
+}
+
+/**
+ * Opens the workspace of a session in the file manager of the machine.
+ *
+ * The path belongs to the session, so the hub may show it to the person in
+ * front of the screen. A workspace that is gone is reported as such.
+ */
+async function openWorkspace(id: string, deps: ApiDeps): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  const workspace = workspaceOf(session);
+  if (!workspace) {
+    fail(ErrorCode.InvalidInput, 'the session has no workspace to open', { sessionId: id });
+  }
+  const opened = deps.openDirectory
+    ? await deps.openDirectory(workspace.path)
+    : await openWorkspaceDirectory(workspace.path);
+  return {
+    status: 200,
+    body: {
+      sessionId: id,
+      path: workspace.path,
+      opened,
+    },
+  };
+}
+
+/**
  * Removes a session and decides what happens to its work tree.
  *
  * The delete is confirmed by the caller, and the work tree policy is
@@ -329,6 +468,14 @@ async function deleteSession(
 ): Promise<ApiResponse> {
   const session = deps.store.getSession(id);
   if (!session) throw notFound('session', id);
+  // A session that is alive is not deleted: the harness would keep running
+  // in a workspace that no longer belongs to it.
+  if (session.status === 'running' || session.status === 'waiting_approval') {
+    fail(ErrorCode.TaskWrongState, 'the session is running; stop it before deleting it', {
+      sessionId: id,
+      status: session.status,
+    });
+  }
   if (request.query.get('confirm') !== 'true') {
     fail(ErrorCode.InvalidInput, 'deleting a session needs confirm=true', { sessionId: id });
   }
@@ -390,6 +537,47 @@ async function recycleQuietly(workspace: SessionWorkspace): Promise<void> {
     // The caller is already failing; the work tree that stayed behind is
     // visible in the workspace root.
   }
+}
+
+/** The runtime of the sessions; a hub without one cannot run a session. */
+function requireRuntime(deps: ApiDeps): SessionRuntime {
+  const runtime = deps.runtime;
+  if (!runtime) {
+    fail(
+      ErrorCode.InvalidInput,
+      'this hub has no session runtime; it cannot start, prompt or stop a session',
+      {},
+    );
+  }
+  return runtime;
+}
+
+/** One event of a session, with its body as a value instead of as text. */
+function parseEventRow(row: {
+  seq: number;
+  session_id: string;
+  kind: string;
+  payload: string | null;
+  created_at: string;
+  expires_at: string | null;
+}): Record<string, unknown> {
+  let payload: unknown = null;
+  if (row.payload !== null) {
+    try {
+      payload = JSON.parse(row.payload);
+    } catch {
+      // A body the hub cannot read is shown as it was written.
+      payload = row.payload;
+    }
+  }
+  return {
+    seq: row.seq,
+    session_id: row.session_id,
+    kind: row.kind,
+    payload,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+  };
 }
 
 function requireWorkspaces(deps: ApiDeps): HubWorkspaces {

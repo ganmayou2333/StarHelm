@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -206,6 +207,44 @@ export async function workspaceChanges(workspace: SessionWorkspace): Promise<Sta
     });
   }
   return statusEntries(workspace.path);
+}
+
+/**
+ * Opens a directory in the file manager of the machine.
+ *
+ * The path is the workspace of a session, so the person in front of the
+ * screen is the one who asked for it. A directory that is gone is refused
+ * with a readable error instead of opening something else.
+ *
+ * The opener is a convenience, never a requirement: a machine without a
+ * file manager still answers with the path that was asked for.
+ */
+export async function openWorkspaceDirectory(directoryPath: string): Promise<boolean> {
+  const resolved = path.resolve(directoryPath);
+  if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+    fail(ErrorCode.WorktreeMissing, 'the workspace directory is gone: ' + resolved, {
+      path: resolved,
+    });
+  }
+  const command =
+    process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', resolved] : [resolved];
+  try {
+    const child = spawn(command, args, {
+      stdio: 'ignore',
+      detached: true,
+      windowsHide: true,
+    });
+    await new Promise<void>((resolve) => {
+      child.once('error', () => resolve());
+      child.once('spawn', () => resolve());
+    });
+    child.unref();
+    return true;
+  } catch {
+    // A machine without a file manager still shows the path.
+    return false;
+  }
 }
 
 /**
