@@ -42,6 +42,16 @@ export class FakeHubAdapter implements AgentAdapter {
     exitCode: 0,
     signal: null,
   };
+  /** How long the harness takes to come up. */
+  startDelayMs = 0;
+  /**
+   * True when the harness says goodbye after it was stopped.
+   *
+   * A real harness does: the bridge reports the exit of its process when
+   * the process is gone, and that message arrives after the hub has
+   * written the exit down.
+   */
+  emitExitOnStop = true;
 
   /** The end of the turn that is held open. */
   private endOfTurn: (() => void) | null = null;
@@ -70,6 +80,7 @@ export class FakeHubAdapter implements AgentAdapter {
   async start(options: AdapterStartOptions): Promise<AdapterSession> {
     this.startCalls += 1;
     if (this.failWith) throw this.failWith;
+    if (this.startDelayMs > 0) await delay(this.startDelayMs);
     const emit = (event: AdapterEvent): void => {
       options.onEvent?.(event);
     };
@@ -107,8 +118,27 @@ export class FakeHubAdapter implements AgentAdapter {
       stop: async (): Promise<AdapterStopResult> => {
         this.stopCalls += 1;
         this.endTurn();
-        return this.stopResult;
+        const result = this.stopResult;
+        if (this.emitExitOnStop) {
+          // The harness says goodbye after the stop: the message arrives
+          // when the hub has written the exit down already.
+          setTimeout(() => {
+            emit({
+              kind: 'session.exited',
+              payload: { sessionId: 'agent-session-1', reason: 'stopped' },
+            });
+          }, 0);
+        }
+        return result;
       },
     };
   }
+}
+
+
+/** Waits for the given number of milliseconds. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }

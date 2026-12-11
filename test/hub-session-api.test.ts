@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { ErrorCode, StarHelmError } from '../src/errors.js';
 import {
   EventBus,
   HubAuth,
@@ -137,6 +138,61 @@ test('a second stop is refused and does not reach the harness again', async (t) 
   const body = (await second.json()) as { code: string };
   assert.equal(body.code, 'TASK_WRONG_STATE');
   assert.equal(hub.adapter.stopCalls, 1, 'the harness is stopped once');
+});
+
+test('a start that fails because the harness is not there is refused with a 4xx', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  hub.adapter.failWith = new StarHelmError(
+    ErrorCode.AdapterLaunchFailed,
+    'the bridge of the harness is not there',
+    {},
+  );
+
+  const started = await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(started.status, 400, 'a harness that cannot be started is not a crash of the hub');
+  const body = (await started.json()) as { code: string };
+  assert.equal(body.code, 'ADAPTER_LAUNCH_FAILED');
+});
+
+test('a harness without an identity is refused with a 4xx', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  hub.adapter.failWith = new StarHelmError(ErrorCode.AdapterAuthRequired, 'the harness is not logged in', {});
+
+  const started = await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(started.status, 403, 'a harness without an identity is refused, not a crash');
+  const body = (await started.json()) as { code: string };
+  assert.equal(body.code, 'ADAPTER_AUTH_REQUIRED');
+});
+
+test('a session that is still starting is not deleted', async (t) => {
+  const hub = await startHub(t);
+  hub.adapter.startDelayMs = 200;
+  const id = await createSession(hub);
+
+  // The start is on its way: the row of the session does not say that it
+  // runs yet, but the harness is already coming up.
+  const starting = fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  await waitUntil(() => hub.adapter.startCalls > 0);
+
+  const removed = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: headers(hub.token),
+  });
+  assert.equal(removed.status, 409, 'a session that is starting is not deleted');
+  const body = (await removed.json()) as { code: string };
+  assert.equal(body.code, 'TASK_WRONG_STATE');
+  await starting;
 });
 
 test('a running session is not deleted', async (t) => {
