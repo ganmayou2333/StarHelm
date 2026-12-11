@@ -1,5 +1,6 @@
 import { ErrorCode, fail, isStarHelmError, messageOf } from '../errors.js';
 import { CLAUDE_CODE_HARNESS } from './adapters/claude-code/adapter.js';
+import { harnessExitConfirmed } from './adapters/types.js';
 import type {
   AdapterEvent,
   AdapterSession,
@@ -82,7 +83,7 @@ export type SessionStopInitiator = 'user' | 'host';
  * "terminated" means the hub had to take the process down, because the
  * harness did not listen in time.
  */
-export type SessionStopMode = 'graceful' | 'terminated' | 'crashed';
+export type SessionStopMode = 'graceful' | 'terminated' | 'crashed' | 'failed';
 
 /**
  * The evidence of the exit of a session (M1-6).
@@ -285,8 +286,23 @@ export class SessionRuntime {
         code: reason,
         message: messageOf(error),
       });
-      this.reportExit(sessionId, { reason: 'failed', code: reason });
+      // A harness that was up and whose exit could not be confirmed may
+      // still be working in the workspace of the session. The evidence
+      // of the exit is written down, and the new sessions wait for the
+      // person - the same way a harness that fell over is handled.
+      const evidence = harnessExitConfirmed(error)
+        ? null
+        : this.failedExitEvidence(sessionId, reason);
+      if (evidence) this.recordEvidence(evidence);
+      this.reportExit(sessionId, {
+        reason: 'failed',
+        code: reason,
+        ...(evidence ? { exit: evidence } : {}),
+      });
       this.logger('会话 ' + sessionId + ' 启动失败：' + reason + '。');
+      if (evidence) {
+        this.logger('会话 ' + sessionId + ' 的执行代理没有确认退出，新会话被阻止。');
+      }
       throw error;
     }
 
@@ -349,12 +365,17 @@ export class SessionRuntime {
     // harness to end it first.
     entry.turn = turn;
     // The failure of a turn is written into the event stream by the
-    // adapter; it must not become an unhandled rejection here.
-    turn.catch(() => {});
-    turn.finally(() => {
+    // adapter; it must not become an unhandled rejection. A rejected
+    // promise that nobody waits for takes the hub down with it, and the
+    // exit evidence that comes after it would never be written down.
+    // The promise that is handed on never rejects: the answer of the
+    // caller is about the handover, the outcome of the turn is in the
+    // stream.
+    const settled = turn.catch(() => {});
+    settled.finally(() => {
       if (entry.turn === turn) entry.turn = null;
     });
-    return turn;
+    return settled;
   }
 
   /**
@@ -484,6 +505,33 @@ export class SessionRuntime {
   }
 
   /**
+   * The evidence of a harness that did not come up.
+   *
+   * The harness was there and is not confirmed gone: the tree of its
+   * processes may still be working in the workspace of the session. The
+   * evidence says so, and the barrier it raises is the same one a harness
+   * that fell over raises.
+   */
+  private failedExitEvidence(
+    sessionId: string,
+    reason: SessionReasonCode,
+  ): SessionExitEvidence {
+    return {
+      sessionId,
+      initiator: 'host',
+      reason,
+      mode: 'failed',
+      durationMs: 0,
+      processTreeConfirmed: false,
+      confirmedScope: 'none',
+      exitCode: null,
+      signal: null,
+      recordedAt: this.now().toISOString(),
+      acknowledged: false,
+    };
+  }
+
+  /**
    * Writes the evidence of an exit down.
    *
    * The evidence is kept in the database as well: it outlives the process
@@ -552,6 +600,20 @@ export class SessionRuntime {
    */
   private onAdapterEvent(sessionId: string, event: AdapterEvent): void {
     const entry = this.running.get(sessionId);
+    // An event belongs to the session of the harness that sent it. The
+    // adapter of the hub is shared by every session, so an event of
+    // another session must not land in this one: it would show the work
+    // of somebody else and change the state of a session that the event
+    // is not about.
+    const harnessSessionId = entry?.adapterSession?.sessionId;
+    const eventSessionId = sessionIdOf(event.payload);
+    if (
+      harnessSessionId !== undefined &&
+      eventSessionId !== undefined &&
+      eventSessionId !== harnessSessionId
+    ) {
+      return;
+    }
     if (event.kind === 'session.exited') {
       // The exit of a session is reported once. A late event of the
       // harness - the one that arrives after the stop is over - finds the
@@ -573,8 +635,13 @@ export class SessionRuntime {
       this.setStatus(sessionId, 'waiting_approval');
     }
     if (event.kind === 'turn.finished') {
-      if (entry && entry.state !== 'stopping') entry.state = 'running';
-      this.setStatus(sessionId, 'running');
+      // A turn that ends while the session is stopping does not make it
+      // run again: the stop is on its way and the state of the session
+      // stays what the stop says it is.
+      if (entry && entry.state !== 'stopping') {
+        entry.state = 'running';
+        this.setStatus(sessionId, 'running');
+      }
     }
     this.bus.append(sessionId, event.kind, event.payload);
   }
@@ -709,4 +776,16 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+/**
+ * The session of the harness that an event belongs to.
+ *
+ * The events of the harness carry the session they are about. An event
+ * without one belongs to no session in particular.
+ */
+function sessionIdOf(payload: unknown): string | undefined {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const value = (payload as { sessionId?: unknown }).sessionId;
+  return typeof value === 'string' && value !== '' ? value : undefined;
 }

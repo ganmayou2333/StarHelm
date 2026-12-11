@@ -1,3 +1,4 @@
+import { StarHelmError } from '../../src/errors.js';
 import type {
   AdapterCapabilities,
   AdapterEvent,
@@ -15,6 +16,15 @@ import type {
  * no account is touched, no model is asked. The tests can see how often it
  * was started and stopped, they can push events into the stream of a
  * session, and they can hold a turn open to see what a stop does to it.
+ *
+ * Two things of the fake are there because the hub has to survive them:
+ *
+ * - a turn that is refused when the harness is stopped. A real bridge
+ *   answers a request that is on its way with an error when its client
+ *   is stopped, and the hub must not take a rejected promise for an
+ *   answer nobody waits for;
+ * - a start that fails while the harness is up. The hub has to know that
+ *   the exit of the process was not confirmed.
  */
 export class FakeHubAdapter implements AgentAdapter {
   readonly id = 'fake-harness';
@@ -29,6 +39,13 @@ export class FakeHubAdapter implements AgentAdapter {
   promptCalls: string[] = [];
   /** The failure the harness answers a start with. */
   failWith: Error | undefined;
+  /**
+   * True when the harness leaves a process behind when the start fails.
+   *
+   * The exit of that process is not confirmed, and the hub has to raise
+   * the gate for it.
+   */
+  failLeavesHarnessAlive = false;
   /** The events the harness sends when a session starts. */
   onStart: ((emit: (event: AdapterEvent) => void) => void) | undefined;
   /** True while the harness holds the running turn open. */
@@ -52,11 +69,24 @@ export class FakeHubAdapter implements AgentAdapter {
    * written the exit down.
    */
   emitExitOnStop = true;
+  /**
+   * True when the events of a session are sent to every session.
+   *
+   * A broken adapter does that; the hub has to keep the streams apart
+   * even then.
+   */
+  broadcast = false;
 
   /** The end of the turn that is held open. */
   private endOfTurn: (() => void) | null = null;
+  /** The refusal of the turn that is held open. */
+  private refuseOfTurn: ((error: Error) => void) | null = null;
   /** Where the events of the session go. */
   private emitToSession: ((event: AdapterEvent) => void) | undefined;
+  /** The emitters of the sessions that are running. */
+  private readonly emitters = new Map<string, (event: AdapterEvent) => void>();
+  /** How many sessions were started; every session gets its own name. */
+  private sessionCounter = 0;
 
   /**
    * Makes the harness fall over.
@@ -69,7 +99,7 @@ export class FakeHubAdapter implements AgentAdapter {
     this.emitToSession?.({
       kind: 'session.exited',
       payload: {
-        sessionId: 'agent-session-1',
+        sessionId: this.currentSessionId(),
         reason: 'crashed',
         exitCode,
         signal,
@@ -81,6 +111,7 @@ export class FakeHubAdapter implements AgentAdapter {
   endTurn(): void {
     const done = this.endOfTurn;
     this.endOfTurn = null;
+    this.refuseOfTurn = null;
     done?.();
   }
 
@@ -100,27 +131,58 @@ export class FakeHubAdapter implements AgentAdapter {
 
   async start(options: AdapterStartOptions): Promise<AdapterSession> {
     this.startCalls += 1;
-    if (this.failWith) throw this.failWith;
+    if (this.failWith) {
+      if (this.failLeavesHarnessAlive && this.failWith instanceof StarHelmError) {
+        throw new StarHelmError(this.failWith.code, this.failWith.message, {
+          ...this.failWith.details,
+          harnessExitConfirmed: false,
+        });
+      }
+      throw this.failWith;
+    }
     if (this.startDelayMs > 0) await delay(this.startDelayMs);
+    const sessionId = 'agent-session-' + String(++this.sessionCounter);
     const emit = (event: AdapterEvent): void => {
-      options.onEvent?.(event);
+      // A real bridge says which session an event is about; the fake
+      // does the same, so the hub can keep the streams apart.
+      const payload =
+        event.payload !== null &&
+        typeof event.payload === 'object' &&
+        !Array.isArray(event.payload) &&
+        (event.payload as { sessionId?: unknown }).sessionId === undefined
+          ? { ...(event.payload as Record<string, unknown>), sessionId }
+          : event.payload;
+      const withSession: AdapterEvent = { kind: event.kind, payload };
+      if (this.broadcast) {
+        // A broken adapter sends the events of every session to every
+        // session; the hub has to keep the streams apart anyway.
+        for (const send of this.emitters.values()) send(withSession);
+        return;
+      }
+      options.onEvent?.(withSession);
     };
+    // The emitter of the session hands the events to its own listener;
+    // the map holds the listeners, so a broken adapter that sends the
+    // events of every session to every session does not call itself.
+    this.emitters.set(sessionId, (event) => options.onEvent?.(event));
     this.emitToSession = emit;
     this.onStart?.(emit);
     return {
-      sessionId: 'agent-session-1',
+      sessionId,
       prompt: async (text: string): Promise<AdapterPromptResult> => {
         this.promptCalls.push(text);
         if (this.holdTurn) {
-          // The turn waits until the harness is told to end it.
-          await new Promise<void>((resolve) => {
+          // The turn waits until the harness is told to end it - or until
+          // it is refused, which is what a stopped bridge does.
+          await new Promise<void>((resolve, reject) => {
             this.endOfTurn = resolve;
+            this.refuseOfTurn = reject;
           });
         }
         emit({
           kind: 'session.update',
           payload: {
-            sessionId: 'agent-session-1',
+            sessionId,
             update: {
               sessionUpdate: 'agent_message_chunk',
               content: { type: 'text', text: '答案：' + text },
@@ -129,7 +191,7 @@ export class FakeHubAdapter implements AgentAdapter {
         });
         emit({
           kind: 'turn.finished',
-          payload: { sessionId: 'agent-session-1', stopReason: 'end_turn' },
+          payload: { sessionId, stopReason: 'end_turn' },
         });
         return { stopReason: 'end_turn', raw: { echo: text } };
       },
@@ -139,7 +201,12 @@ export class FakeHubAdapter implements AgentAdapter {
       },
       stop: async (): Promise<AdapterStopResult> => {
         this.stopCalls += 1;
-        this.endTurn();
+        // The request that was on its way is refused: a bridge whose
+        // client was stopped does not answer it.
+        const refuse = this.refuseOfTurn;
+        this.refuseOfTurn = null;
+        this.endOfTurn = null;
+        refuse?.(new Error('the client was stopped'));
         const result = this.stopResult;
         if (this.emitExitOnStop) {
           // The harness says goodbye after the stop: the message arrives
@@ -147,7 +214,7 @@ export class FakeHubAdapter implements AgentAdapter {
           setTimeout(() => {
             emit({
               kind: 'session.exited',
-              payload: { sessionId: 'agent-session-1', reason: 'stopped' },
+              payload: { sessionId, reason: 'stopped' },
             });
           }, 0);
         }
@@ -155,8 +222,12 @@ export class FakeHubAdapter implements AgentAdapter {
       },
     };
   }
-}
 
+  /** The name of the session that runs right now. */
+  private currentSessionId(): string {
+    return 'agent-session-' + String(this.sessionCounter);
+  }
+}
 
 /** Waits for the given number of milliseconds. */
 function delay(ms: number): Promise<void> {

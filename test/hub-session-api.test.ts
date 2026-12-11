@@ -362,7 +362,7 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<vo
   throw new Error('timed out waiting for the condition');
 }
 
-test('deleting a session takes its unconfirmed exit with it', async (t) => {
+test('deleting a session does not lift the gate of an unconfirmed exit', async (t) => {
   const hub = await startHub(t);
   const id = await createSession(hub);
   await fetch(hub.url + '/api/sessions/' + id + '/start', {
@@ -386,14 +386,64 @@ test('deleting a session takes its unconfirmed exit with it', async (t) => {
   });
   assert.equal(removed.status, 200, 'a session that is over can be deleted');
 
-  const allowed = await fetch(hub.url + '/api/sessions', {
+  const stillBlocked = await fetch(hub.url + '/api/sessions', {
     method: 'POST',
     headers: headers(hub.token),
     body: '{}',
   });
   assert.equal(
-    allowed.status,
-    201,
-    'the blocker is gone with the session: the hub is not locked',
+    stillBlocked.status,
+    409,
+    'the gate is still there: deleting a session does not lift it',
   );
+  const blockedBody = (await stillBlocked.json()) as { code: string; details: { blockers: unknown[] } };
+  assert.equal(blockedBody.code, 'PROCESS_UNCONFIRMED');
+  assert.equal(blockedBody.details.blockers.length, 1);
+
+  // The person says that the exit is handled. The session is gone, the
+  // evidence is not: the acknowledge answers on the evidence.
+  const handled = await fetch(hub.url + '/api/sessions/' + id + '/exit/acknowledge', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(handled.status, 200, 'the exit of a session that is gone can be handled');
+  const handledBody = (await handled.json()) as { exit: { acknowledged: boolean } };
+  assert.equal(handledBody.exit.acknowledged, true);
+
+  const allowed = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: '{}',
+  });
+  assert.equal(allowed.status, 201, 'the barrier is lifted by the person, not by the delete');
+});
+
+test('a confirmed exit leaves no residue when the session is deleted', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  // The harness reports its exit: the exit is confirmed.
+  await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const removed = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: headers(hub.token),
+  });
+  assert.equal(removed.status, 200);
+
+  const listed = await fetch(hub.url + '/api/sessions', { headers: headers(hub.token) });
+  const listedBody = (await listed.json()) as { blockers: unknown[] };
+  assert.equal(listedBody.blockers.length, 0, 'a confirmed exit does not block anything');
+  const allowed = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: '{}',
+  });
+  assert.equal(allowed.status, 201);
 });

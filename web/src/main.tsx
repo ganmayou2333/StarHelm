@@ -44,8 +44,8 @@ function App() {
   const [defaultRepo, setDefaultRepo] = useState<string>('');
   const [blockers, setBlockers] = useState<ExitEvidence[]>([]);
 
-  const load = useCallback(async (value: string) => {
-    setState('loading');
+  const load = useCallback(async (value: string, silent = false) => {
+    if (!silent) setState('loading');
     try {
       const body = await listSessions(value);
       setSessions(body.sessions);
@@ -64,6 +64,17 @@ function App() {
 
   useEffect(() => {
     void load(token);
+  }, [load, token]);
+
+  // The wall is read again every few seconds: a gate that is raised
+  // while the page is open has to show up without a reload, or the
+  // person does not know that the hub is blocked.
+  useEffect(() => {
+    if (token === '') return;
+    const timer = setInterval(() => {
+      void load(token, true);
+    }, 2500);
+    return () => clearInterval(timer);
   }, [load, token]);
 
   function connect(event: FormEvent) {

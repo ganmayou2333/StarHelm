@@ -344,6 +344,110 @@ test('a late exit event of the harness does not write a second exit down', async
   assert.equal(store.getSession('s1')?.status, 'stopped', 'the state of the session is not overwritten');
 });
 
+
+test('a turn that is refused while the session is stopped does not take the hub down', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t, { cancelTimeoutMs: 50 });
+  adapter.holdTurn = true;
+  adapter.endsOnCancel = false;
+  addSession(store, 's1');
+  await runtime.start('s1');
+  void runtime.submitPrompt('s1', '做点事');
+  await waitUntil(() => adapter.promptCalls.length > 0);
+
+  // The stop refuses the turn that was on its way: a rejected promise
+  // that nobody waits for would take the hub down with it, and the exit
+  // evidence would never be written down.
+  const evidence = await runtime.stop('s1');
+
+  assert.equal(evidence.mode, 'terminated', 'the turn that did not end was taken down');
+  assert.ok(store.getExitEvidence('s1'), 'the evidence of the exit is written down');
+  assert.equal(store.getSession('s1')?.status, 'stopped');
+});
+
+test('the state of a session is not set back to running while it is stopping', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t, { cancelTimeoutMs: 1000 });
+  adapter.holdTurn = true;
+  adapter.endsOnCancel = false;
+  addSession(store, 's1');
+  await runtime.start('s1');
+  void runtime.submitPrompt('s1', '做点事');
+  await waitUntil(() => adapter.promptCalls.length > 0);
+
+  const stopping = runtime.stop('s1');
+  await waitUntil(() => adapter.cancelCalls > 0);
+  // The turn ends while the session is stopping: the state must not go
+  // back to running.
+  adapter.endTurn();
+  await stopping;
+
+  assert.equal(store.getSession('s1')?.status, 'stopped');
+});
+
+test('a start that fails while the harness is up leaves the evidence down', async (t) => {
+  const { store, bus, adapter, runtime } = makeFixture(t);
+  adapter.failLeavesHarnessAlive = true;
+  adapter.failWith = new StarHelmError(ErrorCode.AdapterAuthRequired, 'Claude Code 未登录', {});
+  addSession(store, 's1');
+
+  await assert.rejects(() => runtime.start('s1'));
+
+  const evidence = store.getExitEvidence('s1');
+  assert.ok(evidence, 'the evidence of the exit is written down');
+  assert.equal(evidence.reason, SessionReason.AuthRequired);
+  assert.equal(evidence.mode, 'failed');
+  assert.equal(evidence.process_tree_confirmed, 0, 'the tree of the harness is not confirmed');
+  assert.equal(store.listUnconfirmedExits().length, 1, 'the new sessions are blocked');
+  const exited = bus.replay('s1').filter((row) => row.kind === 'session.exited');
+  assert.equal(exited.length, 1, 'the exit is written down once');
+});
+
+test('a start that fails with a confirmed exit leaves no barrier behind', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t);
+  adapter.failWith = new StarHelmError(ErrorCode.AdapterAuthRequired, 'Claude Code 未登录', {});
+  addSession(store, 's1');
+
+  await assert.rejects(() => runtime.start('s1'));
+
+  assert.equal(store.getExitEvidence('s1'), null, 'nothing is left behind');
+  assert.equal(store.listUnconfirmedExits().length, 0, 'the new sessions are not blocked');
+});
+
+test('two sessions that run at the same time do not see the events of each other', async (t) => {
+  const { store, bus, adapter, runtime } = makeFixture(t);
+  // A broken adapter sends the events of every session to every session.
+  adapter.broadcast = true;
+  adapter.onStart = (emit) => {
+    emit({
+      kind: 'permission.requested',
+      payload: {
+        toolCall: { toolCallId: 'call-1', title: '写文件' },
+        options: [{ optionId: 'allow-once', name: '允许一次', kind: 'allow_once' }],
+      },
+    });
+  };
+  addSession(store, 's1');
+  addSession(store, 's2');
+  await runtime.start('s1');
+  await runtime.start('s2');
+
+  // The second session runs a turn: the events of the turn belong to it.
+  await runtime.prompt('s2', '第二个会话做事');
+
+  const first = bus.replay('s1');
+  const second = bus.replay('s2');
+  const requests = (rows: HubEventRow[]) =>
+    rows.filter((row) => row.kind === 'permission.requested');
+  assert.equal(requests(first).length, 1, 'the first session hears its own request only');
+  assert.equal(requests(second).length, 1);
+  assert.equal(payloadOf(requests(first)[0]!).sessionId, 'agent-session-1');
+  assert.equal(payloadOf(requests(second)[0]!).sessionId, 'agent-session-2');
+  assert.equal(
+    store.getSession('s1')?.status,
+    'waiting_approval',
+    'the state of the first session is its own',
+  );
+  assert.equal(store.getSession('s2')?.status, 'running');
+});
 /** Waits until the predicate is true. */
 /** Waits for the given number of milliseconds. */
 async function delay(ms: number): Promise<void> {

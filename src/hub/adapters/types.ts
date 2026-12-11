@@ -1,3 +1,5 @@
+import { isStarHelmError } from '../../errors.js';
+
 /**
  * The adapter contract of the hub (M1-3).
  *
@@ -122,6 +124,32 @@ export interface AdapterStopResult {
   readonly exitCode: number | null;
   /** The signal that ended the process, when there was one. */
   readonly signal: string | null;
+}
+
+/**
+ * The key in the details of an error that says whether the harness
+ * process is really gone.
+ *
+ * A start that fails after the harness was up may leave a process behind
+ * that still works in the workspace of the session. The hub has to know:
+ * an exit that was not confirmed is a barrier, and a barrier is not
+ * lifted by guessing.
+ *
+ * An adapter that starts no process at all has nothing to confirm, and
+ * says so by leaving the key out.
+ */
+export const HARNESS_EXIT_CONFIRMED = 'harnessExitConfirmed';
+
+/**
+ * True when nothing of the harness is running any more.
+ *
+ * An adapter that starts a process has to say whether the exit of that
+ * process was confirmed. An adapter that starts no process has nothing
+ * to confirm, and the answer is yes.
+ */
+export function harnessExitConfirmed(error: unknown): boolean {
+  if (!isStarHelmError(error)) return true;
+  return error.details[HARNESS_EXIT_CONFIRMED] !== false;
 }
 
 /** One open session of a harness. */

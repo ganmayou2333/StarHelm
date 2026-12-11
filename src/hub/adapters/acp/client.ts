@@ -172,6 +172,8 @@ export class AcpClient {
   private treeKillWaiters: Array<(confirmed: boolean) => void> = [];
   /** The listeners that are told when the agent process is gone. */
   private exitListeners: Array<(info: { code: number | null; signal: string | null }) => void> = [];
+  /** True when the agent process was really started. */
+  private started = false;
 
   private constructor(child: ChildProcessWithoutNullStreams, options: AcpClientOptions) {
     this.child = child;
@@ -195,6 +197,9 @@ export class AcpClient {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       client.stderrText = (client.stderrText + chunk).slice(-STDERR_LIMIT);
+    });
+    child.on('spawn', () => {
+      client.started = true;
     });
     child.on('exit', (code, signal) => client.onExit(code, signal));
     child.on('error', (error) => client.onError(error));
@@ -387,6 +392,16 @@ export class AcpClient {
    */
   get treeKilled(): boolean {
     return this.treeKillConfirmed;
+  }
+
+  /**
+   * True when the agent process was really started.
+   *
+   * A process that could not be started is not a process that can stay
+   * behind: there is nothing to confirm and nothing to wait for.
+   */
+  get processStarted(): boolean {
+    return this.started;
   }
 
   /**

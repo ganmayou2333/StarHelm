@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ApiError, deleteSession, type RecyclePolicy } from '../api';
+import { useEffect, useState } from 'react';
+import { ApiError, deleteSession, getSession, type RecyclePolicy } from '../api';
+import { describeUnconfirmedExit } from '../session-events';
 
 /**
  * The delete of a session (M1-5).
@@ -31,6 +32,28 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [changes, setChanges] = useState<ReadonlyArray<{ status: string; path: string }>>([]);
+  // What the delete does to the gate of the hub.
+  const [warning, setWarning] = useState('');
+
+  // The evidence of the exit is read when the panel opens: the delete
+  // does not lift the gate, and the person has to know that before the
+  // session is gone.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const body = await getSession(token, sessionId);
+        if (cancelled) return;
+        setWarning(describeUnconfirmedExit(body.exit));
+      } catch {
+        // A session that cannot be read cannot warn about anything.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, token, sessionId]);
 
   async function remove(): Promise<void> {
     setBusy(true);
@@ -73,6 +96,7 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
     <div className="delete-panel" data-testid="delete-session-panel">
       <p className="delete-title">删除这个会话？</p>
       <p className="muted">工作树里有没提交的东西时，删除会被拒绝。</p>
+      {warning && <p className="error">{warning}</p>}
       <label className="radio">
         <input
           type="radio"

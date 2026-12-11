@@ -92,7 +92,36 @@ export function describeExitMode(mode: string | undefined): string {
   if (mode === 'terminated') return '超时终止';
   if (mode === 'graceful') return '正常停止';
   if (mode === 'crashed') return '崩溃退出';
+  if (mode === 'failed') return '启动失败';
   return '未知';
+}
+
+/**
+ * The warning of a delete that does not lift the gate.
+ *
+ * Deleting a session takes its row and its work away; it does not take
+ * the exit of its harness with it. A harness that did not go away may
+ * still be working in the workspace, so the gate stays until the person
+ * says that the exit is handled.
+ */
+export function describeUnconfirmedExit(
+  exit: { readonly processTreeConfirmed?: boolean; readonly acknowledged?: boolean } | null | undefined,
+): string {
+  if (!exit) return '';
+  if (exit.processTreeConfirmed === true) return '';
+  if (exit.acknowledged === true) return '';
+  return '这个会话的退出没有确认：harness 可能还在它的工作区里。删除会话不会解除这道闸门，删除后仍要在会话墙把这次退出标记为已处理，才能新建会话。';
+}
+
+/**
+ * The note of a blocker whose session is gone.
+ *
+ * The exit of a session that was deleted may still be unconfirmed: the
+ * gate stays, and the person has to know that the session behind it is
+ * not there any more.
+ */
+export function describeBlockerSession(sessionExists: boolean): string {
+  return sessionExists ? '' : '（会话已删除，退出仍未确认）';
 }
 
 /**
@@ -216,7 +245,10 @@ export function toStreamItem(event: SessionEvent): StreamItem {
         return item(event, role, role === 'user-message' ? '你' : '执行代理', textOf(message.text));
       }
       if (typeof payload.status === 'string') {
-        return item(event, 'status', '会话状态', payload.status, payload.status);
+        // The state of a session is not a reason code: showing it as one
+        // makes the stream say that the hub does not know a code it
+        // knows very well.
+        return item(event, 'status', '会话状态', statusText(payload.status));
       }
       if (Object.keys(asRecord(payload.workspace)).length > 0) {
         return item(event, 'workspace', '工作区已切换', textOf(asRecord(payload.workspace).path));

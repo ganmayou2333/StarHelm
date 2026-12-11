@@ -219,11 +219,18 @@ export class HubStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM session_events WHERE session_id = ?').run(id);
-      // The exit evidence goes with the session. A session that is gone
-      // cannot be asked about its exit any more, and an evidence that
-      // stays behind would block the new sessions for ever: nobody could
-      // take it away, because the session it belongs to is not there.
-      this.db.prepare('DELETE FROM session_exit_evidence WHERE session_id = ?').run(id);
+      // The exit evidence of a session that is gone: an exit that was
+      // confirmed may go with it. An exit that was never confirmed may
+      // not: the harness may still be working in the workspace, and the
+      // gate is there for exactly that. Deleting a session does not lift
+      // the gate - only a confirmed exit or the person saying that the
+      // exit is handled does.
+      this.db
+        .prepare(
+          'DELETE FROM session_exit_evidence WHERE session_id = ?'
+            + ' AND (process_tree_confirmed = 1 OR acknowledged = 1)',
+        )
+        .run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       this.db.exec('COMMIT');
       this.reservedSeq.delete(id);

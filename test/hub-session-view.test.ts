@@ -5,9 +5,11 @@ import {
   workspaceFormValues,
 } from '../web/src/workspace-form.js';
 import {
+  describeBlockerSession,
   describeExitConfirmation,
   describeExitMode,
   describeReason,
+  describeUnconfirmedExit,
   exitDetail,
   isAliveStatus,
   mergeStreamItems,
@@ -294,4 +296,30 @@ test('the decision of a permission request is shown', () => {
     }),
   );
   assert.match(refused.text, /没有放行/);
+});
+
+test('a delete that does not lift the gate says so', () => {
+  assert.equal(describeUnconfirmedExit(null), '');
+  assert.equal(describeUnconfirmedExit({ processTreeConfirmed: true }), '');
+  assert.equal(describeUnconfirmedExit({ processTreeConfirmed: false, acknowledged: true }), '');
+  const warning = describeUnconfirmedExit({ processTreeConfirmed: false, acknowledged: false });
+  assert.match(warning, /不会解除/);
+  assert.match(warning, /标记为已处理/);
+});
+
+test('a blocker whose session is gone says so', () => {
+  assert.equal(describeBlockerSession(true), '');
+  assert.match(describeBlockerSession(false), /会话已删除/);
+});
+
+test('a start that failed is told apart from a stop', () => {
+  assert.equal(describeExitMode('failed'), '启动失败');
+});
+
+test('the state of a session is not shown as a reason code', () => {
+  const item = toStreamItem(event('session.update', { status: 'running' }));
+
+  assert.equal(item.kind, 'status');
+  assert.equal(item.code, undefined, 'a state is not a reason code');
+  assert.equal(item.text, '运行中');
 });

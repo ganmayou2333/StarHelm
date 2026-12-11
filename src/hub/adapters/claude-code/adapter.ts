@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { ErrorCode, StarHelmError, fail, messageOf } from '../../../errors.js';
 import { normalizeEvent } from '../../event-model.js';
+import { HARNESS_EXIT_CONFIRMED } from '../types.js';
 import { ACP_PROTOCOL_VERSION, AcpClient, DEFAULT_ENV_ALLOW_LIST } from '../acp/client.js';
 import { authMethodIds, loginStateFromAcpStatus, loginStateFromAuthStatus } from './auth.js';
 import { redact, redactValue } from './redact.js';
@@ -452,6 +453,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           ...(options.env ? { env: options.env } : {}),
         })
       : undefined;
+    // The emitter of this session. The handlers of the client are built
+    // before the session has a name, so the emitter is filled in after
+    // the client is there.
+    let emit: (kind: string, payload: unknown) => void = () => {};
     const client = AcpClient.start({
       command: target.command,
       args: target.args,
@@ -468,15 +473,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         fs: { readTextFile: true, writeTextFile: true },
         terminal: terminal !== undefined,
       },
-      handlers: this.buildHandlers(workspace, terminal),
+      handlers: this.buildHandlers(workspace, terminal, (kind, payload) => emit(kind, payload)),
     });
 
-    const unsubscribe = client.onNotification((method, params) => {
-      this.onNotification(method, params);
-    });
     // The events of this session go to the caller of start, and to the
-    // listeners of the adapter itself.
-    const unsubscribeEvents = options.onEvent ? this.onEvent(options.onEvent) : undefined;
+    // listeners of the adapter itself. They belong to this session only:
+    // the adapter is shared by every session of the hub, and an event of
+    // one session must not show up in the stream of another one.
+    emit = (kind: string, payload: unknown): void => {
+      this.emitTo(options.onEvent, kind, payload);
+    };
+    const unsubscribe = client.onNotification((method, params) => {
+      this.onNotification(method, params, emit);
+    });
     // Whether the session is on its way out. A bridge that is taken down
     // on purpose is not a bridge that crashed.
     let stopping = false;
@@ -487,7 +496,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const unsubscribeExit = client.onProcessExit((info) => {
       if (stopping) return;
       stopping = true;
-      this.emit('session.exited', {
+      emit('session.exited', {
         sessionId: crashSessionId,
         reason: 'crashed',
         exitCode: info.code,
@@ -528,7 +537,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       const sessionId = await client.newSession({ cwd });
       this.observed.add('session.new');
-      this.emit('session.created', { sessionId, cwd, harness: CLAUDE_CODE_HARNESS });
+      emit('session.created', { sessionId, cwd, harness: CLAUDE_CODE_HARNESS });
       this.log('会话已建立：' + sessionId + '（工作目录 ' + cwd + '）。');
       // The crash of the bridge is reported with the session it belongs
       // to: the session that is left behind in the wall is the one that
@@ -537,7 +546,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
       return {
         sessionId,
-        prompt: (text: string) => this.prompt(client, sessionId, text),
+        prompt: (text: string) => this.prompt(client, sessionId, text, emit),
         cancel: async () => {
           client.cancel({ sessionId });
           this.observed.add('session.cancel');
@@ -545,7 +554,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         stop: async (): Promise<AdapterStopResult> => {
           stopping = true;
           unsubscribe();
-          unsubscribeEvents?.();
           unsubscribeExit();
           terminal?.close();
           // The tree of the bridge goes down first, then the exit of the
@@ -553,7 +561,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           // claimed - the process, or the whole tree, or nothing.
           client.stop();
           const confirmation = await client.confirmExit(this.options.exitTimeoutMs ?? 5000);
-          this.emit('session.exited', { sessionId, reason: 'stopped' });
+          emit('session.exited', { sessionId, reason: 'stopped' });
           return {
             exited: confirmation.exited,
             scope: confirmation.exited
@@ -569,14 +577,24 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     } catch (error) {
       stopping = true;
       unsubscribe();
-      unsubscribeEvents?.();
       unsubscribeExit();
       terminal?.close();
       client.stop();
+      // The exit of the bridge is waited for: a bridge that was up and
+      // whose tree is not confirmed gone may still be working in the
+      // workspace of the session, and the hub has to know that.
+      const confirmation = client.processStarted
+        ? await client.confirmExit(this.options.exitTimeoutMs ?? 5000)
+        : null;
       // The diagnostics of the bridge are kept for the operator, but masked:
       // a bridge that prints its own environment must not print a key.
       if (client.stderr !== '') this.log('桥接诊断：' + client.stderr);
-      throw this.toReadableError(error);
+      throw this.toReadableError(error, {
+        [HARNESS_EXIT_CONFIRMED]:
+          confirmation === null
+            ? true
+            : confirmation.exited && confirmation.treeConfirmed,
+      });
     }
   }
 
@@ -587,6 +605,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     client: AcpClient,
     sessionId: string,
     text: string,
+    emit: (kind: string, payload: unknown) => void,
   ): Promise<AdapterPromptResult> {
     try {
       const turn = await client.prompt({
@@ -594,12 +613,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         prompt: [{ type: 'text', text }],
       });
       this.observed.add('session.prompt');
-      this.emit('turn.finished', { sessionId, stopReason: turn.stopReason });
+      emit('turn.finished', { sessionId, stopReason: turn.stopReason });
       // The answer of the harness is masked like everything else: it is
       // carried into the event stream by the caller.
       return { stopReason: turn.stopReason, raw: redactValue(turn.raw) };
     } catch (error) {
-      this.emit('error', {
+      emit('error', {
         sessionId,
         message: redact(messageOf(error)),
         code: error instanceof StarHelmError ? error.code : ErrorCode.Internal,
@@ -656,7 +675,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** One notification of the agent. */
-  private onNotification(method: string, params: unknown): void {
+  private onNotification(
+    method: string,
+    params: unknown,
+    emit: (kind: string, payload: unknown) => void,
+  ): void {
     // The identity of the harness comes in two spellings: the extension of
     // the bridge names the kind of the account, the ACP request answers with
     // the state and the accounts. Both are read, and neither is an event of
@@ -671,7 +694,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       this.takeLoginState(loginStateFromAcpStatus(params));
       return;
     }
-    this.emit(method, params);
+    emit(method, params);
   }
 
   /** Takes the identity the harness reported. */
@@ -688,11 +711,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * it did into the event stream, and that includes the contents of a file
    * and the output of a command.
    */
-  private emit(kind: string, payload: unknown): void {
+  /**
+   * Reports one event of one session.
+   *
+   * The listener of the session hears the event; the listeners of the
+   * adapter hear it as well, because they watch the whole adapter. The
+   * listener of another session does not: an event of one session must
+   * not show up in the stream of another one.
+   */
+  private emitTo(
+    listener: ((event: AdapterEvent) => void) | undefined,
+    kind: string,
+    payload: unknown,
+  ): void {
     const normalized = normalizeEvent({ kind, payload: redactValue(payload) });
-    for (const listener of this.listeners) {
-      listener({ kind: normalized.kind, payload: normalized.payload });
-    }
+    const event: AdapterEvent = { kind: normalized.kind, payload: normalized.payload };
+    listener?.(event);
+    for (const entry of this.listeners) entry(event);
   }
 
   /** Where the events of the session are reported. */
@@ -705,7 +740,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** The handlers the agent may ask for. */
-  private buildHandlers(workspace: string, terminal: TerminalService | undefined): AcpHandlersShape {
+  private buildHandlers(
+    workspace: string,
+    terminal: TerminalService | undefined,
+    emit: (kind: string, payload: unknown) => void,
+  ): AcpHandlersShape {
     return {
       readTextFile: async (params: unknown) => {
         const request = (params ?? {}) as { path?: string; line?: number; limit?: number };
@@ -735,7 +774,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         const decision = decidePermission(params);
         // The decision goes into the stream: what was answered to the
         // harness is a fact the person in front of the screen can see.
-        this.emit('permission.requested', withDecision(params, decision));
+        emit('permission.requested', withDecision(params, decision));
         if (this.options.permissionPolicy) return this.options.permissionPolicy(params);
         return {
           outcome: {
@@ -787,16 +826,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * Every error that leaves the adapter is masked, whatever it is about: the
    * message of the agent may carry the very secret the session was about.
    */
-  private toReadableError(error: unknown): unknown {
+  private toReadableError(
+    error: unknown,
+    extra: Record<string, unknown> = {},
+  ): unknown {
     if (!(error instanceof StarHelmError)) {
       if (error instanceof Error) {
         return new StarHelmError(ErrorCode.Internal, redact(error.message), {
           cause: redact(String(error.stack ?? error.message)),
+          ...extra,
         });
       }
       return error;
     }
-    const details = redactValue(error.details) as Record<string, unknown>;
+    const details = {
+      ...(redactValue(error.details) as Record<string, unknown>),
+      ...extra,
+    };
     if (error.code === ErrorCode.AcpTransport) {
       return new StarHelmError(
         ErrorCode.AdapterLaunchFailed,
