@@ -1,0 +1,694 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { ErrorCode, StarHelmError, fail, messageOf } from '../../../errors.js';
+import { normalizeEvent } from '../../event-model.js';
+import { ACP_PROTOCOL_VERSION, AcpClient, DEFAULT_ENV_ALLOW_LIST } from '../acp/client.js';
+import { authMethodIds, loginStateFromAcpStatus, loginStateFromAuthStatus } from './auth.js';
+import { redact, redactValue } from './redact.js';
+import { TerminalService } from './terminal.js';
+import type {
+  AdapterCapabilities,
+  AdapterEvent,
+  AdapterLoginState,
+  AdapterPromptResult,
+  AdapterSession,
+  AdapterStartOptions,
+  AgentAdapter,
+} from '../types.js';
+
+/**
+ * The Claude Code adapter (M1-3).
+ *
+ * Claude Code is reached through the `claude-agent-acp` bridge: the bridge
+ * speaks ACP on one side and drives the Claude Agent SDK on the other. The
+ * adapter owns the bridge, not Claude Code: it starts it, speaks to it, asks
+ * it who it is and tears it down again.
+ *
+ * Three things are probed instead of assumed:
+ *
+ * - the command that starts the bridge. A local install is preferred over
+ *   `npx`, because a session must not wait for a download, and the version of
+ *   the bridge is pinned so two machines do not speak different dialects;
+ * - the protocol version, which comes out of the handshake;
+ * - the login state, which the bridge answers for the identity Claude Code
+ *   uses. An identity that is missing is a readable error, never a crash.
+ *
+ * Everything the harness says is turned into the unified event model of the
+ * hub, so a session can be replayed the same way no matter which harness
+ * produced it.
+ */
+
+/** The harness this adapter speaks to. */
+export const CLAUDE_CODE_HARNESS = 'claude-code';
+
+/** The npm package of the ACP bridge for Claude Code. */
+export const CLAUDE_CODE_ACP_PACKAGE = '@agentclientprotocol/claude-agent-acp';
+
+/** The version of the bridge this adapter was calibrated against. */
+export const CLAUDE_CODE_ACP_VERSION = '0.117.0';
+
+/**
+ * The process variables the bridge may see on top of the base allow list.
+ *
+ * The list names the variables of the Claude Code installation itself, not
+ * the secrets of the machine: the bridge needs to find the Claude CLI and the
+ * settings of the account, and nothing else.
+ */
+export const CLAUDE_CODE_ENV_ALLOW_LIST: readonly string[] = [
+  'CLAUDE_CODE_EXECUTABLE',
+  'CLAUDE_CONFIG_DIR',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+];
+
+/** The command that starts the bridge. */
+export interface ClaudeCodeBridge {
+  readonly command: string;
+  readonly args: readonly string[];
+  /** How the command was found. */
+  readonly source: 'explicit' | 'local' | 'installed' | 'npx';
+  /** The version of the bridge, when it is known without asking. */
+  readonly version: string;
+}
+
+export interface ClaudeCodeAdapterOptions {
+  /** The command that starts the bridge; the default probes the machine. */
+  readonly command?: string;
+  /** The arguments of that command. */
+  readonly args?: readonly string[];
+  /** The timeout of one request to the bridge. */
+  readonly timeoutMs?: number;
+  /** How long the login state is waited for when the bridge does not answer. */
+  readonly authProbeTimeoutMs?: number;
+  /** Whether the version of the bridge is read before the first session. */
+  readonly probeVersion?: boolean;
+  /** The timeout of the version probe. */
+  readonly versionProbeTimeoutMs?: number;
+  /** The variables the bridge may see on top of the built-in list. */
+  readonly envAllowList?: readonly string[];
+  /** Prints one line about the session. Every line is masked first. */
+  readonly logger?: (line: string) => void;
+  /**
+   * Answers the permission requests of the harness.
+   *
+   * The default lets the harness decide, as a plain session does: the request
+   * is recorded as an event and the write inside the workspace is allowed.
+   */
+  readonly permissionPolicy?: (params: unknown) => Promise<unknown>;
+}
+
+/** The versions that were already read, keyed by the bridge command. */
+const versionCache = new Map<string, string>();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Finds an executable on the PATH.
+ *
+ * The Windows spellings are tried as well: an npm install writes a `.cmd`
+ * shim next to the real program.
+ */
+function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const directories = (env.PATH ?? '').split(path.delimiter).filter((entry) => entry !== '');
+  const extensions =
+    process.platform === 'win32'
+      ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter((entry) => entry !== '')
+      : [''];
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, name + extension);
+      try {
+        if (existsSync(candidate)) return candidate;
+      } catch {
+        // A directory that cannot be read is simply not on the path.
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Finds the bridge in the packages next to the hub.
+ *
+ * A bridge that is installed with the hub is started with node, so the
+ * session does not depend on a shim of the command interpreter and the
+ * version is known without asking.
+ */
+function findInstalledBridge(): { entry: string; version: string } | undefined {
+  try {
+    const require = createRequire(import.meta.url);
+    const manifest = require.resolve(CLAUDE_CODE_ACP_PACKAGE + '/package.json');
+    const root = path.dirname(manifest);
+    const entry = path.join(root, 'dist', 'index.js');
+    if (!existsSync(entry)) return undefined;
+    const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { version?: unknown };
+    return {
+      entry,
+      version: typeof parsed.version === 'string' ? parsed.version : 'unknown',
+    };
+  } catch {
+    // The bridge is not installed with the hub; another way to start it.
+    return undefined;
+  }
+}
+
+/**
+ * Decides how the bridge is started.
+ *
+ * An explicit command wins. A local install comes next: it starts in a
+ * moment, while `npx` may have to fetch the package first. A bridge that is
+ * installed with the hub comes after that, because it needs no network at
+ * all. The pinned `npx` call is the last resort, so a machine without the
+ * bridge still runs the same version as everyone else.
+ */
+export function resolveClaudeCodeBridge(
+  options: { command?: string; args?: readonly string[] } = {},
+): ClaudeCodeBridge {
+  if (options.command !== undefined && options.command !== '') {
+    return {
+      command: options.command,
+      args: options.args ?? [],
+      source: 'explicit',
+      version: 'unknown',
+    };
+  }
+  const local = findOnPath('claude-agent-acp');
+  if (local) return { command: local, args: [], source: 'local', version: 'unknown' };
+  const installed = findInstalledBridge();
+  if (installed) {
+    return {
+      command: process.execPath,
+      args: [installed.entry],
+      source: 'installed',
+      version: installed.version,
+    };
+  }
+  return {
+    command: 'npx',
+    args: ['-y', CLAUDE_CODE_ACP_PACKAGE + '@' + CLAUDE_CODE_ACP_VERSION],
+    source: 'npx',
+    version: CLAUDE_CODE_ACP_VERSION,
+  };
+}
+
+/**
+ * Turns the command into something that can be spawned.
+ *
+ * On Windows a `.cmd` shim cannot be spawned directly; it is run through the
+ * command interpreter of the system instead.
+ */
+export function spawnTarget(command: string, args: readonly string[]): { command: string; args: string[] } {
+  if (process.platform !== 'win32') {
+    return { command, args: [...args] };
+  }
+  // On Windows a program is often a shim of the command interpreter: npm
+  // writes npx.cmd and claude-agent-acp.cmd. Such a shim cannot be spawned
+  // directly, so the interpreter runs it instead.
+  const resolved = /[\\/]/.test(command) ? command : findOnPath(command) ?? command;
+  if (!/\.(cmd|bat)$/i.test(resolved)) {
+    return { command: resolved, args: [...args] };
+  }
+  const comspec = process.env.ComSpec ?? 'cmd.exe';
+  const line = [resolved, ...args]
+    .map((entry) => (/[\s"&|<>^]/.test(entry) ? '"' + entry.replace(/"/g, '""') + '"' : entry))
+    .join(' ');
+  return { command: comspec, args: ['/d', '/c', line] };
+}
+
+/**
+ * Reads the version of the bridge.
+ *
+ * The bridge answers `--version` and exits. A bridge that cannot be asked is
+ * not a reason to refuse a session: the version stays unknown and the
+ * session starts anyway.
+ */
+export async function probeBridgeVersion(
+  bridge: ClaudeCodeBridge,
+  timeoutMs: number,
+): Promise<string> {
+  const key = bridge.command + ' ' + bridge.args.join(' ');
+  const cached = versionCache.get(key);
+  if (cached !== undefined) return cached;
+  const target = spawnTarget(bridge.command, bridge.args);
+  const version = await new Promise<string>((resolve) => {
+    let output = '';
+    let settled = false;
+    const finish = (value: string): void => {
+      if (settled) return;
+      settled = true;
+      versionCache.set(key, value);
+      resolve(value);
+    };
+    let child: ChildProcess;
+    try {
+      child = spawn(target.command, [...target.args, '--version'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch {
+      finish('unknown');
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // The probe is best effort.
+      }
+      finish('unknown');
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      output += chunk.toString();
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      finish('unknown');
+    });
+    child.on('exit', () => {
+      clearTimeout(timer);
+      const match = output.match(/\d+\.\d+\.\d+[A-Za-z0-9.\-+]*/);
+      finish(match ? match[0] : 'unknown');
+    });
+  });
+  return version;
+}
+
+/** Reads the features out of what the agent announced. */
+function readFeatures(capabilities: Record<string, unknown>): Record<string, boolean> {
+  const meta = isRecord(capabilities._meta) ? capabilities._meta : {};
+  const auth = isRecord(capabilities.auth) ? capabilities.auth : {};
+  return {
+    'session.new': true,
+    'session.prompt': true,
+    'session.cancel': true,
+    'session.load': capabilities.loadSession === true,
+    'fs.readTextFile': true,
+    'fs.writeTextFile': true,
+    'terminal': true,
+    'permission.request': true,
+    'auth.status': auth.status === true || meta.authStatus !== undefined,
+    'auth.push': meta.authStatus !== undefined,
+  };
+}
+
+/** The handlers the ACP client calls. */
+interface AcpHandlersShape {
+  readTextFile?: (params: unknown) => Promise<unknown>;
+  writeTextFile?: (params: unknown) => Promise<unknown>;
+  terminal?: (method: string, params: unknown) => Promise<unknown>;
+  requestPermission?: (params: unknown) => Promise<unknown>;
+}
+
+/** The Claude Code adapter. */
+export class ClaudeCodeAdapter implements AgentAdapter {
+  readonly id = CLAUDE_CODE_HARNESS;
+  private readonly options: ClaudeCodeAdapterOptions;
+  private readonly bridge: ClaudeCodeBridge;
+  private readonly logger: (line: string) => void;
+  private protocolVersion = ACP_PROTOCOL_VERSION;
+  private agentCapabilities: Record<string, unknown> = {};
+  private features: Record<string, boolean> = readFeatures({});
+  private methods: string[] = [];
+  private login: AdapterLoginState = { state: 'unknown' };
+  private version = 'unknown';
+  private pushedLogin: AdapterLoginState | undefined;
+  private authWaiter: ((state: AdapterLoginState) => void) | undefined;
+  private readonly listeners: Array<(event: AdapterEvent) => void> = [];
+
+  constructor(options: ClaudeCodeAdapterOptions = {}) {
+    this.options = options;
+    this.bridge = resolveClaudeCodeBridge({
+      ...(options.command !== undefined ? { command: options.command } : {}),
+      ...(options.args !== undefined ? { args: options.args } : {}),
+    });
+    this.logger = options.logger ?? (() => {});
+    // A bridge that is installed with the hub, or a pinned npx call, knows its
+    // own version; only the other ways have to ask.
+    this.version = this.bridge.version;
+  }
+
+  /** The capability declaration of this adapter. */
+  capabilities(): AdapterCapabilities {
+    return {
+      harness: CLAUDE_CODE_HARNESS,
+      transport: 'acp',
+      protocolVersion: this.protocolVersion,
+      features: { ...this.features },
+      authMethods: [...this.methods],
+      loginState: this.login,
+      command: { command: this.bridge.command, args: [...this.bridge.args] },
+      version: this.version,
+    };
+  }
+
+  /**
+   * Reads what can be read without a session: the version of the bridge.
+   *
+   * The login state is read when a session starts, because only a running
+   * bridge can answer for the identity of Claude Code.
+   */
+  async probe(): Promise<AdapterCapabilities> {
+    if (this.version === 'unknown' && this.options.probeVersion !== false) {
+      this.version = await probeBridgeVersion(
+        this.bridge,
+        this.options.versionProbeTimeoutMs ?? 30_000,
+      );
+    }
+    return this.capabilities();
+  }
+
+  /**
+   * Starts the bridge and opens one session in the given working directory.
+   */
+  async start(options: AdapterStartOptions): Promise<AdapterSession> {
+    const cwd = path.resolve(options.cwd);
+    if (!existsSync(cwd)) {
+      fail(ErrorCode.AdapterLaunchFailed, '工作目录不存在：' + cwd, { cwd });
+    }
+    if (this.version === 'unknown' && this.options.probeVersion !== false) {
+      await this.probe();
+    }
+
+    const target = spawnTarget(this.bridge.command, this.bridge.args);
+    const terminal = new TerminalService({
+      cwd,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    const client = AcpClient.start({
+      command: target.command,
+      args: target.args,
+      cwd,
+      env: this.buildEnv(options.env),
+      envAllowList: [
+        ...DEFAULT_ENV_ALLOW_LIST,
+        ...(this.options.envAllowList ?? CLAUDE_CODE_ENV_ALLOW_LIST),
+      ],
+      timeoutMs: this.options.timeoutMs ?? 120_000,
+      handlers: this.buildHandlers(cwd, terminal),
+    });
+
+    const unsubscribe = client.onNotification((method, params) => {
+      this.onNotification(method, params);
+    });
+    // The events of this session go to the caller of start, and to the
+    // listeners of the adapter itself.
+    const unsubscribeEvents = options.onEvent ? this.onEvent(options.onEvent) : undefined;
+
+    try {
+      const init = await client.initialize();
+      this.protocolVersion = init.protocolVersion;
+      this.agentCapabilities = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
+      this.features = readFeatures(this.agentCapabilities);
+      this.methods = authMethodIds(init.authMethods);
+      this.login = await this.probeLogin(client);
+      this.log(
+        '桥接握手完成：协议版本 ' +
+          this.protocolVersion +
+          '，桥接 ' +
+          this.bridge.source +
+          '（' +
+          this.bridge.command +
+          '），登录状态 ' +
+          this.login.state +
+          '。',
+      );
+
+      if (this.login.state === 'unauthenticated') {
+        throw new StarHelmError(
+          ErrorCode.AdapterAuthRequired,
+          'Claude Code 未登录：桥接进程没有可用的身份。请先运行 claude /login 完成登录，' +
+            '或设置 ANTHROPIC_API_KEY 后重试。',
+          {
+            harness: CLAUDE_CODE_HARNESS,
+            authMethods: this.methods,
+            command: this.bridge.command,
+          },
+        );
+      }
+
+      const sessionId = await client.newSession({ cwd });
+      this.emit('session.created', { sessionId, cwd, harness: CLAUDE_CODE_HARNESS });
+      this.log('会话已建立：' + sessionId + '（工作目录 ' + cwd + '）。');
+
+      return {
+        sessionId,
+        prompt: (text: string) => this.prompt(client, sessionId, text),
+        cancel: async () => {
+          client.cancel({ sessionId });
+        },
+        stop: async () => {
+          unsubscribe();
+          unsubscribeEvents?.();
+          terminal.close();
+          client.stop();
+          this.emit('session.exited', { sessionId, reason: 'stopped' });
+        },
+      };
+    } catch (error) {
+      unsubscribe();
+      unsubscribeEvents?.();
+      terminal.close();
+      client.stop();
+      // The diagnostics of the bridge are kept for the operator, but masked:
+      // a bridge that prints its own environment must not print a key.
+      if (client.stderr !== '') this.log('桥接诊断：' + client.stderr);
+      throw this.toReadableError(error);
+    }
+  }
+
+  /**
+   * Submits one turn.
+   */
+  private async prompt(
+    client: AcpClient,
+    sessionId: string,
+    text: string,
+  ): Promise<AdapterPromptResult> {
+    try {
+      const turn = await client.prompt({
+        sessionId,
+        prompt: [{ type: 'text', text }],
+      });
+      this.emit('turn.finished', { sessionId, stopReason: turn.stopReason });
+      return { stopReason: turn.stopReason, raw: turn.raw };
+    } catch (error) {
+      this.emit('error', {
+        sessionId,
+        message: redact(messageOf(error)),
+        code: error instanceof StarHelmError ? error.code : ErrorCode.Internal,
+      });
+      throw this.toReadableError(error);
+    }
+  }
+
+  /**
+   * Asks the bridge who it is.
+   *
+   * The request comes first; the push is the second way in, for a bridge that
+   * does not answer the request. A bridge that says nothing leaves the state
+   * unknown, which is not a refusal.
+   */
+  private async probeLogin(client: AcpClient): Promise<AdapterLoginState> {
+    try {
+      const raw = await client.request('auth/status', {});
+      const state = loginStateFromAcpStatus(raw);
+      if (state.state !== 'unknown') return state;
+    } catch (error) {
+      if (!(error instanceof StarHelmError) || error.code !== ErrorCode.AcpMethodNotFound) {
+        this.log('登录状态探测未得到回答：' + redact(messageOf(error)));
+      }
+    }
+    const pushed = await this.waitForAuthPush(this.options.authProbeTimeoutMs ?? 2000);
+    return pushed ?? { state: 'unknown' };
+  }
+
+  /** Waits for the identity the bridge pushes. */
+  private waitForAuthPush(timeoutMs: number): Promise<AdapterLoginState | undefined> {
+    if (this.pushedLogin !== undefined) return Promise.resolve(this.pushedLogin);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.authWaiter = undefined;
+        resolve(this.pushedLogin);
+      }, timeoutMs);
+      timer.unref?.();
+      this.authWaiter = (state: AdapterLoginState) => {
+        clearTimeout(timer);
+        this.authWaiter = undefined;
+        resolve(state);
+      };
+    });
+  }
+
+  /** One notification of the agent. */
+  private onNotification(method: string, params: unknown): void {
+    // The identity of the harness comes in two spellings: the extension of
+    // the bridge names the kind of the account, the ACP request answers with
+    // the state and the accounts. Both are read, and neither is an event of
+    // the session.
+    if (method === '_auth/status_update') {
+      this.takeLoginState(loginStateFromAuthStatus(params));
+      return;
+    }
+    if (method === 'auth/status_update') {
+      this.takeLoginState(loginStateFromAcpStatus(params));
+      return;
+    }
+    this.emit(method, params);
+  }
+
+  /** Takes the identity the harness reported. */
+  private takeLoginState(state: AdapterLoginState): void {
+    this.pushedLogin = state;
+    this.login = state;
+    this.authWaiter?.(state);
+  }
+
+  /** Reports one event of the session. */
+  private emit(kind: string, payload: unknown): void {
+    const normalized = normalizeEvent({ kind, payload });
+    for (const listener of this.listeners) {
+      listener({ kind: normalized.kind, payload: normalized.payload });
+    }
+  }
+
+  /** Where the events of the session are reported. */
+  onEvent(listener: (event: AdapterEvent) => void): () => void {
+    this.listeners.push(listener);
+    return () => {
+      const index = this.listeners.indexOf(listener);
+      if (index >= 0) this.listeners.splice(index, 1);
+    };
+  }
+
+  /** The handlers the agent may ask for. */
+  private buildHandlers(cwd: string, terminal: TerminalService): AcpHandlersShape {
+    return {
+      readTextFile: async (params: unknown) => {
+        const request = (params ?? {}) as { path?: string; line?: number; limit?: number };
+        const file = this.resolveInWorkspace(cwd, request.path);
+        const content = await readFileText(file);
+        if (request.line === undefined) return { content };
+        const lines = content.split('\n');
+        const start = Math.max(0, request.line - 1);
+        const end = request.limit === undefined ? lines.length : start + request.limit;
+        return { content: lines.slice(start, end).join('\n') };
+      },
+      writeTextFile: async (params: unknown) => {
+        const request = (params ?? {}) as { path?: string; content?: string };
+        const file = this.resolveInWorkspace(cwd, request.path);
+        await writeFileText(file, request.content ?? '');
+        return {};
+      },
+      terminal: async (method: string, params: unknown) => terminal.handle(method, params),
+      requestPermission: async (params: unknown) => {
+        this.emit('permission.requested', params);
+        if (this.options.permissionPolicy) return this.options.permissionPolicy(params);
+        return allowOnce(params);
+      },
+    };
+  }
+
+  /**
+   * Resolves a path of the agent inside the workspace of the session.
+   *
+   * The agent may not leave the workspace: a path that points outside is
+   * refused before anything is read or written.
+   */
+  private resolveInWorkspace(cwd: string, requested: string | undefined): string {
+    if (requested === undefined || requested === '') {
+      fail(ErrorCode.InvalidInput, '文件请求没有路径', {});
+    }
+    const root = path.resolve(cwd);
+    const target = path.resolve(root, requested);
+    if (target !== root && !target.startsWith(root + path.sep)) {
+      fail(ErrorCode.InvalidInput, '文件请求指向工作目录之外：' + requested, {
+        path: requested,
+        cwd: root,
+      });
+    }
+    return target;
+  }
+
+  /** The environment the bridge is started with. */
+  private buildEnv(extra?: Readonly<Record<string, string>>): Record<string, string> {
+    return {
+      // The hub speaks ACP v1; the bridge is told so, so the negotiation does
+      // not depend on the default of the bridge.
+      CLAUDE_AGENT_ACP_PROTOCOL: 'v1',
+      ...(extra ?? {}),
+    };
+  }
+
+  /** Turns a failure into one the user can read. */
+  private toReadableError(error: unknown): unknown {
+    if (!(error instanceof StarHelmError)) return error;
+    if (error.code === ErrorCode.AcpTransport) {
+      return new StarHelmError(
+        ErrorCode.AdapterLaunchFailed,
+        'Claude Code 桥接进程不可用（' +
+          this.bridge.command +
+          '）：' +
+          error.message +
+          '。请确认已安装 ' +
+          CLAUDE_CODE_ACP_PACKAGE +
+          '，且网络可用。',
+        redactValue(error.details) as Record<string, unknown>,
+      );
+    }
+    return error;
+  }
+
+  /** Prints one line, masked. */
+  private log(line: string): void {
+    this.logger(redact(line));
+  }
+}
+
+/**
+ * Answers a permission request with the first allowance the agent offered.
+ *
+ * A plain session lets the harness decide, as the permission model of the hub
+ * says: the request is recorded, and the write inside the workspace is
+ * allowed. A session that wants to ask the user passes a policy of its own.
+ */
+function allowOnce(params: unknown): unknown {
+  const options = (params ?? {}) as { options?: Array<{ optionId?: string; kind?: string }> };
+  const offered = Array.isArray(options.options) ? options.options : [];
+  const preferred =
+    offered.find((entry) => entry.kind === 'allow_once' && entry.optionId) ??
+    offered.find((entry) => entry.kind === 'allow_always' && entry.optionId) ??
+    offered.find((entry) => entry.optionId);
+  if (!preferred?.optionId) return { outcome: { outcome: 'cancelled' } };
+  return { outcome: { outcome: 'selected', optionId: preferred.optionId } };
+}
+
+/** Reads a file of the workspace. */
+async function readFileText(file: string): Promise<string> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    fail(ErrorCode.InvalidInput, '文件读取失败：' + file, { file, cause: String(error) });
+  }
+}
+
+/** Writes a file of the workspace. */
+async function writeFileText(file: string, content: string): Promise<void> {
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, content, 'utf8');
+  } catch (error) {
+    fail(ErrorCode.InvalidInput, '文件写入失败：' + file, { file, cause: String(error) });
+  }
+}

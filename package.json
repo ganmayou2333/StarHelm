@@ -24,5 +24,8 @@
   "devDependencies": {
     "@types/node": "^24.10.1",
     "typescript": "^5.9.3"
+  },
+  "optionalDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.0"
   }
 }

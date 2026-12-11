@@ -22,6 +22,10 @@ export const ErrorCode = {
   AcpMethodNotFound: 'ACP_METHOD_NOT_FOUND',
   AcpTransport: 'ACP_TRANSPORT',
 
+  // The v1 adapters reach a harness through a bridge and probe what it can do.
+  AdapterLaunchFailed: 'ADAPTER_LAUNCH_FAILED',
+  AdapterAuthRequired: 'ADAPTER_AUTH_REQUIRED',
+
   RepoNotFound: 'REPO_NOT_FOUND',
   RepoNotGit: 'REPO_NOT_GIT',
   RepoDirty: 'REPO_DIRTY',
