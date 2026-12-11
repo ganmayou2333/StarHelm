@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { SessionRow } from '../api';
-import { statusText } from '../session-events';
+import type { ExitEvidence, SessionRow } from '../api';
+import { describeExitMode, statusText } from '../session-events';
 import { DeleteSession } from './delete-session';
 
 /**
@@ -29,6 +29,13 @@ export interface SessionWallProps {
   readonly loading: boolean;
   /** True when the hub refused the token. */
   readonly unauthorized: boolean;
+  /**
+   * The exits that were never confirmed.
+   *
+   * They block the new sessions: a harness that did not go away may still
+   * be working in the workspace of a session that is over.
+   */
+  readonly blockers: readonly ExitEvidence[];
 }
 
 /** The two workspace modes of the hub (M1-4). */
@@ -41,6 +48,7 @@ export function SessionWall({
   onChanged,
   loading,
   unauthorized,
+  blockers,
 }: SessionWallProps) {
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
@@ -98,7 +106,7 @@ export function SessionWall({
           className="button"
           type="button"
           onClick={() => setCreating((open) => !open)}
-          disabled={loading || unauthorized}
+          disabled={loading || unauthorized || blockers.length > 0}
         >
           新建会话
         </button>
@@ -106,6 +114,24 @@ export function SessionWall({
       <p className="hint">
         新建会话默认在自己的工作树里开始；要让它在一个已有目录里工作，可以改用普通目录模式。
       </p>
+
+      {blockers.length > 0 && (
+        <div className="blocker" data-testid="exit-blocker">
+          <p>
+            有 {blockers.length} 个会话的退出没有确认。harness 可能还在它的工作区里，处理完之前不能新建会话。
+          </p>
+          <ul>
+            {blockers.map((blocker) => (
+              <li key={blocker.sessionId}>
+                <Link to={'/sessions/' + blocker.sessionId}>{blocker.sessionId}</Link>
+                <span className="muted">
+                  {describeExitMode(blocker.mode)} · {blocker.reason}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {creating && (
         <form className="create-form" onSubmit={(event) => void create(event)}>

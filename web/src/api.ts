@@ -22,6 +22,21 @@ export interface SessionRow {
   readonly updated_at: string;
 }
 
+/** The evidence of the exit of a session, as the api hands it out. */
+export interface ExitEvidence {
+  readonly sessionId: string;
+  readonly initiator: string;
+  readonly reason: string;
+  readonly mode: string;
+  readonly durationMs: number;
+  readonly processTreeConfirmed: boolean;
+  readonly confirmedScope: string;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly recordedAt: string;
+  readonly acknowledged: boolean;
+}
+
 /** The workspace of a session as the api hands it out. */
 export interface WorkspaceView {
   readonly mode: string | null;
@@ -112,14 +127,20 @@ export async function apiRequest<T>(
 /** The sessions of the hub and the repository it cuts its work trees from. */
 export async function listSessions(
   token: string,
-): Promise<{ sessions: SessionRow[]; defaults: { repoPath: string | null } }> {
+): Promise<{
+  sessions: SessionRow[];
+  defaults: { repoPath: string | null };
+  blockers: ExitEvidence[];
+}> {
   const body = await apiRequest<{
     sessions?: SessionRow[];
     defaults?: { repoPath?: string | null };
+    blockers?: ExitEvidence[];
   }>(token, '/api/sessions');
   return {
     sessions: Array.isArray(body.sessions) ? body.sessions : [],
     defaults: { repoPath: body.defaults?.repoPath ?? null },
+    blockers: Array.isArray(body.blockers) ? body.blockers : [],
   };
 }
 
@@ -127,10 +148,24 @@ export async function listSessions(
 export async function getSession(
   token: string,
   sessionId: string,
-): Promise<{ session: SessionRow; workspace: WorkspaceView | null }> {
-  return apiRequest<{ session: SessionRow; workspace: WorkspaceView | null }>(
+): Promise<{ session: SessionRow; workspace: WorkspaceView | null; exit: ExitEvidence | null }> {
+  const body = await apiRequest<{
+    session: SessionRow;
+    workspace: WorkspaceView | null;
+    exit?: ExitEvidence | null;
+  }>(token, '/api/sessions/' + encodeURIComponent(sessionId));
+  return { session: body.session, workspace: body.workspace, exit: body.exit ?? null };
+}
+
+/** Marks the exit of a session as handled by the person. */
+export async function acknowledgeExit(
+  token: string,
+  sessionId: string,
+): Promise<{ exit: ExitEvidence | null }> {
+  return apiRequest<{ exit: ExitEvidence | null }>(
     token,
-    '/api/sessions/' + encodeURIComponent(sessionId),
+    '/api/sessions/' + encodeURIComponent(sessionId) + '/exit/acknowledge',
+    { method: 'POST' },
   );
 }
 

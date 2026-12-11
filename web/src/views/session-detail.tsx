@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  acknowledgeExit,
   getSession,
   getSessionEvents,
   openWorkspace,
@@ -10,12 +11,14 @@ import {
   startSession,
   stopSession,
   switchWorkspace,
+  type ExitEvidence,
   type RecyclePolicy,
   type SessionRow,
   type WorkspaceMode,
   type WorkspaceView,
 } from '../api';
 import {
+  describeExitMode,
   describeReason,
   isAliveStatus,
   mergeStreamItems,
@@ -48,15 +51,18 @@ const POLL_MS = 2500;
 export interface SessionDetailProps {
   /** The bearer token of the local hub. */
   readonly token: string;
+  /** Called when the hub has to be read again. */
+  readonly onChanged?: () => void;
 }
 
-export function SessionDetail({ token }: SessionDetailProps) {
+export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   const params = useParams();
   const sessionId = params.sessionId ?? '';
   const navigate = useNavigate();
 
   const [session, setSession] = useState<SessionRow | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceView | null>(null);
+  const [exit, setExit] = useState<ExitEvidence | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState('');
@@ -90,6 +96,7 @@ export function SessionDetail({ token }: SessionDetailProps) {
     const body = await getSession(token, sessionId);
     setSession(body.session);
     setWorkspace(body.workspace);
+    setExit(body.exit ?? null);
   }, [sessionId, token]);
 
   // The whole stream is read once when the page opens: a page that is
@@ -106,6 +113,7 @@ export function SessionDetail({ token }: SessionDetailProps) {
         if (cancelled) return;
         setSession(body.session);
         setWorkspace(body.workspace);
+        setExit(body.exit ?? null);
         append(history);
         setLoaded(true);
       } catch (error) {
@@ -258,6 +266,19 @@ export function SessionDetail({ token }: SessionDetailProps) {
       );
     });
 
+  /**
+   * Marks the exit of the session as handled.
+   *
+   * The barrier that blocks the new sessions is lifted; the evidence keeps
+   * saying that the exit was never confirmed.
+   */
+  const acknowledge = (): Promise<void> =>
+    run('acknowledge', async () => {
+      const result = await acknowledgeExit(token, sessionId);
+      setExit(result.exit);
+      onChanged?.();
+    });
+
   return (
     <section className="detail" data-testid="session-detail">
       <header className="detail-header">
@@ -309,6 +330,50 @@ export function SessionDetail({ token }: SessionDetailProps) {
 
       {notice && <p className="error">{notice}</p>}
       {info && <p className="ok">{info}</p>}
+
+      {exit && (
+        <section className="exit-card" data-testid="exit-evidence">
+          <h2>退出证据</h2>
+          <dl className="exit-facts">
+            <div>
+              <dt>方式</dt>
+              <dd>{describeExitMode(exit.mode)}</dd>
+            </div>
+            <div>
+              <dt>原因码</dt>
+              <dd>{exit.reason}</dd>
+            </div>
+            <div>
+              <dt>发起方</dt>
+              <dd>{exit.initiator === 'host' ? '中枢' : '人'}</dd>
+            </div>
+            <div>
+              <dt>耗时</dt>
+              <dd>{(exit.durationMs / 1000).toFixed(1)} 秒</dd>
+            </div>
+            <div>
+              <dt>进程退出</dt>
+              <dd>{exit.processTreeConfirmed ? '已确认' : '未确认'}</dd>
+            </div>
+          </dl>
+          {!exit.processTreeConfirmed && !exit.acknowledged && (
+            <>
+              <p className="error">
+                这个会话的退出没有确认：harness 可能还在它的工作区里。确认处理完之前不能新建会话。
+              </p>
+              <button
+                className="button"
+                type="button"
+                disabled={busy !== ''}
+                onClick={() => void acknowledge()}
+              >
+                标记为已处理
+              </button>
+            </>
+          )}
+          {exit.acknowledged && <p className="muted">这个退出已被标记为已处理。</p>}
+        </section>
+      )}
 
       <div className="detail-body">
         <div className="stream-panel">

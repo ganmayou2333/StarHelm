@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import './styles.css';
-import { ApiError, listSessions, type SessionRow } from './api';
+import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
 
@@ -42,6 +42,7 @@ function App() {
   const [detail, setDetail] = useState<string>('');
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [defaultRepo, setDefaultRepo] = useState<string>('');
+  const [blockers, setBlockers] = useState<ExitEvidence[]>([]);
 
   const load = useCallback(async (value: string) => {
     setState('loading');
@@ -49,6 +50,7 @@ function App() {
       const body = await listSessions(value);
       setSessions(body.sessions);
       setDefaultRepo(body.defaults.repoPath ?? '');
+      setBlockers(body.blockers);
       setState('ready');
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -128,10 +130,19 @@ function App() {
                   onChanged={() => void load(token)}
                   loading={state === 'loading'}
                   unauthorized={state === 'unauthorized'}
+                  blockers={blockers}
                 />
               }
             />
-            <Route path="/sessions/:sessionId" element={<SessionDetail token={token} />} />
+            <Route
+              path="/sessions/:sessionId"
+              element={
+                <SessionDetail
+                  token={token}
+                  onChanged={() => void load(token)}
+                />
+              }
+            />
           </Routes>
         </main>
       </div>

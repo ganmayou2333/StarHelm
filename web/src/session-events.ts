@@ -79,6 +79,20 @@ const REASON_TEXT: Readonly<Record<string, string>> = {
   UNKNOWN: '中枢不知道确切原因。',
 };
 
+/**
+ * The way a session ended, in the words of the person in front of the
+ * screen.
+ *
+ * A normal stop and a termination are told apart here: the first one is a
+ * harness that listened, the second one is a harness that had to be taken
+ * down.
+ */
+export function describeExitMode(mode: string | undefined): string {
+  if (mode === 'terminated') return '超时终止';
+  if (mode === 'graceful') return '正常停止';
+  return '未知';
+}
+
 /** The text of a reason code. */
 export function describeReason(code: string | undefined): string {
   if (!code) return '';
@@ -193,8 +207,19 @@ export function toStreamItem(event: SessionEvent): StreamItem {
       return item(event, 'permission', '权限请求', permissionText(payload));
     case 'turn.finished':
       return item(event, 'turn', '回合结束', textOf(payload.stopReason), undefined, textOf(payload.stopReason));
-    case 'session.exited':
-      return item(event, 'exit', '会话已退出', describeReason(codeOf(payload)), codeOf(payload));
+    case 'session.exited': {
+      const evidence = asRecord(payload.exit);
+      const mode = textOf(evidence.mode);
+      const detail = exitDetail(evidence);
+      return item(
+        event,
+        'exit',
+        mode === 'terminated' ? '会话被强制终止' : '会话已停止',
+        // An exit without evidence still says why it happened.
+        detail === '' ? describeReason(codeOf(payload)) : detail,
+        codeOf(payload),
+      );
+    }
     case 'error':
       return item(event, 'error', '错误', textOf(payload.message), codeOf(payload));
     default:
@@ -330,6 +355,25 @@ function item(
     at: event.createdAt,
     raw,
   };
+}
+
+/**
+ * The facts of an exit, in one line.
+ *
+ * Who asked, how long it took and whether the exit of the process was
+ * confirmed: the evidence is what a person needs to judge the session.
+ */
+export function exitDetail(evidence: Record<string, unknown>): string {
+  if (Object.keys(evidence).length === 0) return '';
+  const parts: string[] = [];
+  const initiator = textOf(evidence.initiator);
+  if (initiator !== '') parts.push(initiator === 'host' ? '发起方：中枢' : '发起方：人');
+  const duration = evidence.durationMs;
+  if (typeof duration === 'number') parts.push('耗时 ' + (duration / 1000).toFixed(1) + ' 秒');
+  parts.push(
+    evidence.processTreeConfirmed === true ? '进程退出：已确认' : '进程退出：未确认',
+  );
+  return parts.join(' · ');
 }
 
 /** The reason code of an event, when it carries one. */

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  describeExitMode,
   describeReason,
+  exitDetail,
   isAliveStatus,
   mergeStreamItems,
   parseEventRow,
@@ -176,4 +178,59 @@ test('the state of a session is shown in words', () => {
   assert.equal(statusText('waiting_approval'), '等待权限确认');
   assert.equal(statusText('failed'), '失败');
   assert.equal(statusText('something-new'), 'something-new');
+});
+
+test('a normal stop and a termination are told apart', () => {
+  const normal = toStreamItem(
+    event('session.exited', {
+      reason: 'stopped',
+      code: 'STOPPED',
+      exit: {
+        mode: 'graceful',
+        initiator: 'user',
+        durationMs: 1200,
+        processTreeConfirmed: true,
+      },
+    }),
+  );
+  assert.equal(normal.title, '会话已停止');
+  assert.match(normal.text, /发起方：人/);
+  assert.match(normal.text, /耗时 1.2 秒/);
+  assert.match(normal.text, /已确认/);
+
+  const enforced = toStreamItem(
+    event('session.exited', {
+      reason: 'stopped',
+      code: 'TERMINATED',
+      exit: {
+        mode: 'terminated',
+        initiator: 'host',
+        durationMs: 5000,
+        processTreeConfirmed: false,
+      },
+    }),
+  );
+  assert.equal(enforced.title, '会话被强制终止');
+  assert.match(enforced.text, /发起方：中枢/);
+  assert.match(enforced.text, /未确认/);
+  assert.equal(enforced.code, 'TERMINATED');
+});
+
+test('the way a session ended is told in words', () => {
+  assert.equal(describeExitMode('graceful'), '正常停止');
+  assert.equal(describeExitMode('terminated'), '超时终止');
+  assert.equal(describeExitMode(undefined), '未知');
+});
+
+test('the evidence of an exit is one line of facts', () => {
+  const detail = exitDetail({
+    mode: 'graceful',
+    initiator: 'user',
+    durationMs: 800,
+    processTreeConfirmed: true,
+  });
+  assert.match(detail, /发起方：人/);
+  assert.match(detail, /耗时 0.8 秒/);
+  assert.match(detail, /进程退出：已确认/);
+  assert.equal(exitDetail({}), '');
 });

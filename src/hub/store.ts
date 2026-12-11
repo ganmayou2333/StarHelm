@@ -34,6 +34,36 @@ export interface HubSessionRow {
   updated_at: string;
 }
 
+/**
+ * The evidence of the exit of a session (M1-6).
+ *
+ * One session has at most one exit: the evidence of the last one is the
+ * one that is kept.
+ */
+export interface HubExitEvidenceRow {
+  session_id: string;
+  /** Who asked for the stop: the person or the host. */
+  initiator: string;
+  /** Why the session ended. */
+  reason: string;
+  /** How the session ended: it listened, or it had to be taken down. */
+  mode: string;
+  /** How long the stop took. */
+  duration_ms: number;
+  /** 1 when the exit of the process was confirmed. */
+  process_tree_confirmed: number;
+  /** What was confirmed. */
+  confirmed_scope: string;
+  /** The exit code of the process, when it exited on its own. */
+  exit_code: number | null;
+  /** The signal that ended the process, when there was one. */
+  signal: string | null;
+  /** When the evidence was written. */
+  recorded_at: string;
+  /** 1 when the person says the exit is handled. */
+  acknowledged: number;
+}
+
 export interface HubEventRow {
   seq: number;
   session_id: string;
@@ -341,6 +371,81 @@ export class HubStore {
     return rows;
   }
 
+  // ---- exit evidence ----------------------------------------------------
+
+  /**
+   * Writes the evidence of the exit of a session down.
+   *
+   * The evidence of a session is replaced, not appended: a session that is
+   * stopped twice has one exit, and it is the last one.
+   */
+  recordExitEvidence(row: HubExitEvidenceRow): void {
+    this.db
+      .prepare(
+        'INSERT INTO session_exit_evidence (session_id, initiator, reason, mode, duration_ms,'
+          + ' process_tree_confirmed, confirmed_scope, exit_code, signal, recorded_at, acknowledged)'
+          + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          + ' ON CONFLICT(session_id) DO UPDATE SET initiator = excluded.initiator,'
+          + ' reason = excluded.reason, mode = excluded.mode, duration_ms = excluded.duration_ms,'
+          + ' process_tree_confirmed = excluded.process_tree_confirmed,'
+          + ' confirmed_scope = excluded.confirmed_scope, exit_code = excluded.exit_code,'
+          + ' signal = excluded.signal, recorded_at = excluded.recorded_at,'
+          + ' acknowledged = excluded.acknowledged',
+      )
+      .run(
+        row.session_id,
+        row.initiator,
+        row.reason,
+        row.mode,
+        row.duration_ms,
+        row.process_tree_confirmed,
+        row.confirmed_scope,
+        row.exit_code,
+        row.signal,
+        row.recorded_at,
+        row.acknowledged,
+      );
+  }
+
+  /** The evidence of the exit of a session, when there is one. */
+  getExitEvidence(sessionId: string): HubExitEvidenceRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM session_exit_evidence WHERE session_id = ?')
+      .get(sessionId) as Record<string, unknown> | undefined;
+    return row ? mapExitEvidence(row) : null;
+  }
+
+  /**
+   * The exits that were never confirmed and are not handled yet.
+   *
+   * These are the barriers of the hub: a harness that did not go away may
+   * still be working in a workspace, so no new session is started until the
+   * person says it is handled.
+   */
+  listUnconfirmedExits(): HubExitEvidenceRow[] {
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM session_exit_evidence'
+          + ' WHERE process_tree_confirmed = 0 AND acknowledged = 0'
+          + ' ORDER BY recorded_at ASC',
+      )
+      .all() as unknown as Array<Record<string, unknown>>;
+    return rows.map(mapExitEvidence);
+  }
+
+  /**
+   * Marks the exit of a session as handled by the person.
+   *
+   * The evidence keeps saying that the exit was not confirmed: only the
+   * barrier is lifted.
+   */
+  acknowledgeExit(sessionId: string): boolean {
+    const result = this.db
+      .prepare('UPDATE session_exit_evidence SET acknowledged = 1 WHERE session_id = ?')
+      .run(sessionId);
+    return Number(result.changes) > 0;
+  }
+
   // ---- profiles ---------------------------------------------------------
 
   upsertProfile(row: HubProfileRow): void {
@@ -412,6 +517,22 @@ function mapEvent(row: Record<string, unknown>): HubEventRow {
     payload: row.payload === null ? null : String(row.payload),
     created_at: String(row.created_at),
     expires_at: row.expires_at === null ? null : String(row.expires_at),
+  };
+}
+
+function mapExitEvidence(row: Record<string, unknown>): HubExitEvidenceRow {
+  return {
+    session_id: String(row.session_id),
+    initiator: String(row.initiator),
+    reason: String(row.reason),
+    mode: String(row.mode),
+    duration_ms: Number(row.duration_ms),
+    process_tree_confirmed: Number(row.process_tree_confirmed),
+    confirmed_scope: String(row.confirmed_scope),
+    exit_code: row.exit_code === null ? null : Number(row.exit_code),
+    signal: row.signal === null ? null : String(row.signal),
+    recorded_at: String(row.recorded_at),
+    acknowledged: Number(row.acknowledged),
   };
 }
 

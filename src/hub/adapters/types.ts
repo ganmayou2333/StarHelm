@@ -106,6 +106,24 @@ export interface AdapterPromptResult {
   readonly raw: unknown;
 }
 
+/**
+ * What the harness reported when it was stopped.
+ *
+ * The exit of the process is a fact that has to be confirmed, not assumed:
+ * a harness that does not go away keeps working in the workspace of a
+ * session that is over.
+ */
+export interface AdapterStopResult {
+  /** True when the exit of the harness process is confirmed. */
+  readonly exited: boolean;
+  /** What was confirmed; "none" when nothing could be confirmed. */
+  readonly scope: 'harness-process-tree' | 'harness-process' | 'none';
+  /** The exit code of the process, when it exited on its own. */
+  readonly exitCode: number | null;
+  /** The signal that ended the process, when there was one. */
+  readonly signal: string | null;
+}
+
 /** One open session of a harness. */
 export interface AdapterSession {
   /** The id the harness gave the session. */
@@ -114,8 +132,13 @@ export interface AdapterSession {
   prompt(text: string): Promise<AdapterPromptResult>;
   /** Interrupts the running turn. */
   cancel(): Promise<void>;
-  /** Stops the session and the harness process. */
-  stop(): Promise<void>;
+  /**
+   * Stops the session and the harness process.
+   *
+   * The answer says whether the exit of the process is confirmed, so the
+   * caller can write it down instead of assuming it.
+   */
+  stop(): Promise<AdapterStopResult>;
 }
 
 /** The adapter the hub talks to. */

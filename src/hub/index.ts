@@ -30,13 +30,21 @@ export type {
 export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
+  HubExitEvidenceRow,
   HubProfileRow,
   HubProviderSnapshotRow,
   HubSessionRow,
   HubSessionStatus,
 } from './store.js';
 export { errorResponse, handleApi } from './api.js';
-export type { ApiDeps, ApiErrorBody, ApiRequest, ApiResponse, HubWorkspaces } from './api.js';
+export type {
+  ApiDeps,
+  ApiErrorBody,
+  ApiRequest,
+  ApiResponse,
+  ExitEvidenceView,
+  HubWorkspaces,
+} from './api.js';
 export {
   createSessionWorkspace,
   describeSessionWorkspace,
@@ -59,9 +67,12 @@ export { EventBus } from './events.js';
 export type { EventBusOptions, EventListener, HubEvent, HubEventStore } from './events.js';
 export { SessionReason, SessionRuntime } from './session-runtime.js';
 export type {
+  SessionExitEvidence,
   SessionReasonCode,
   SessionRuntimeOptions,
   SessionRuntimeState,
+  SessionStopInitiator,
+  SessionStopMode,
 } from './session-runtime.js';
 export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws.js';
 export type { Frame, WsDeps } from './ws.js';
@@ -141,6 +152,7 @@ export type {
   AdapterPromptResult,
   AdapterSession,
   AdapterStartOptions,
+  AdapterStopResult,
   AdapterTransport,
   AgentAdapter,
 } from './adapters/types.js';

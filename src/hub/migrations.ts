@@ -7,7 +7,7 @@ export interface HubMigration {
   up(db: DatabaseSync): void;
 }
 
-export const HUB_SCHEMA_VERSION = 3;
+export const HUB_SCHEMA_VERSION = 4;
 
 const SCHEMA_VERSION_TABLE = [
   "CREATE TABLE IF NOT EXISTS schema_version (",
@@ -103,6 +103,30 @@ const M1_SESSION_WORKSPACES = [
   "ALTER TABLE sessions ADD COLUMN workspace_base_sha TEXT;",
 ].join('\n');
 
+/**
+ * The M1-6 step: the exit of a session becomes evidence.
+ *
+ * The evidence says who asked for the stop, why it happened, how long it
+ * took and whether the exit of the process was confirmed. An exit that is
+ * not confirmed blocks the new sessions: a harness that did not go away may
+ * still be working in the workspace of a session that is over.
+ */
+const M1_SESSION_EXIT_EVIDENCE = [
+  "CREATE TABLE IF NOT EXISTS session_exit_evidence (",
+  "  session_id TEXT PRIMARY KEY,",
+  "  initiator TEXT NOT NULL,",
+  "  reason TEXT NOT NULL,",
+  "  mode TEXT NOT NULL,",
+  "  duration_ms INTEGER NOT NULL,",
+  "  process_tree_confirmed INTEGER NOT NULL,",
+  "  confirmed_scope TEXT NOT NULL,",
+  "  exit_code INTEGER,",
+  "  signal TEXT,",
+  "  recorded_at TEXT NOT NULL,",
+  "  acknowledged INTEGER NOT NULL DEFAULT 0",
+  ")",
+].join('\n');
+
 export const HUB_MIGRATIONS: readonly HubMigration[] = [
   {
     version: 1,
@@ -123,6 +147,13 @@ export const HUB_MIGRATIONS: readonly HubMigration[] = [
     name: 'm1-session-workspaces',
     up(db) {
       db.exec(M1_SESSION_WORKSPACES);
+    },
+  },
+  {
+    version: 4,
+    name: 'm1-session-exit-evidence',
+    up(db) {
+      db.exec(M1_SESSION_EXIT_EVIDENCE);
     },
   },
 ];

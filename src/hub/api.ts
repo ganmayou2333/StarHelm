@@ -3,7 +3,7 @@ import { ErrorCode, fail, isStarHelmError } from '../errors.js';
 import { checkLocalRequest } from './auth.js';
 import type { HubAuth } from './auth.js';
 import type { EventBus } from './events.js';
-import type { HubSessionRow, HubStore } from './store.js';
+import type { HubExitEvidenceRow, HubSessionRow, HubStore } from './store.js';
 import type { SessionRuntime } from './session-runtime.js';
 import {
   createSessionWorkspace,
@@ -68,6 +68,21 @@ export interface ApiDeps {
   openDirectory?: (directoryPath: string) => Promise<boolean>;
 }
 
+/** The evidence of the exit of a session, as the api hands it out. */
+export interface ExitEvidenceView {
+  readonly sessionId: string;
+  readonly initiator: string;
+  readonly reason: string;
+  readonly mode: string;
+  readonly durationMs: number;
+  readonly processTreeConfirmed: boolean;
+  readonly confirmedScope: string;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly recordedAt: string;
+  readonly acknowledged: boolean;
+}
+
 /** The error shape every refused request answers with. */
 export interface ApiErrorBody {
   code: string;
@@ -118,6 +133,9 @@ function statusFor(code: string): number {
     case ErrorCode.WorktreeDirty:
     case ErrorCode.WorktreeMissing:
     case ErrorCode.TaskWrongState:
+    // A session whose exit was never confirmed blocks the new sessions:
+    // the request was understood, but the state of the hub says no.
+    case ErrorCode.ProcessUnconfirmed:
       return 409;
     default:
       return 500;
@@ -154,6 +172,9 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
           // The default repository is handed out with the list, so a client
           // does not have to know it to create the next session.
           defaults: { repoPath: deps.workspaces?.repoPath ?? null },
+          // The exits that were never confirmed: they block the new
+          // sessions until the person says they are handled.
+          blockers: blockersOf(deps),
         },
       };
     }
@@ -161,7 +182,7 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
     throw methodNotAllowed(method);
   }
 
-  const match = /^\/api\/sessions\/([^/]+)(\/events|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(
+  const match = /^\/api\/sessions\/([^/]+)(\/events|\/exit\/acknowledge|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(
     path,
   );
   if (match) {
@@ -186,6 +207,10 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       if (method !== 'POST') throw methodNotAllowed(method);
       return await switchWorkspace(id, request, deps);
     }
+    if (match[2] === '/exit/acknowledge') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await acknowledgeExit(id, deps);
+    }
     if (match[2] === '/workspace/open') {
       if (method !== 'POST') throw methodNotAllowed(method);
       return await openWorkspace(id, deps);
@@ -205,7 +230,15 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
     if (method === 'GET') {
       const session = deps.store.getSession(id);
       if (!session) throw notFound('session', id);
-      return { status: 200, body: { session, workspace: await workspaceViewOf(session) } };
+      const evidence = deps.store.getExitEvidence(id);
+      return {
+        status: 200,
+        body: {
+          session,
+          workspace: await workspaceViewOf(session),
+          exit: evidence ? exitViewOf(evidence) : null,
+        },
+      };
     }
     if (method === 'DELETE') {
       return await deleteSession(id, request, deps);
@@ -237,6 +270,17 @@ function authorize(request: ApiRequest, deps: ApiDeps): void {
  * again - a failed session must not leave a directory behind.
  */
 async function createSession(request: ApiRequest, deps: ApiDeps): Promise<HubSessionRow> {
+  // A harness whose exit was never confirmed may still be working in the
+  // workspace of a session that is over. No new session is started until
+  // the person says the exit is handled.
+  const blockers = deps.store.listUnconfirmedExits();
+  if (blockers.length > 0) {
+    fail(
+      ErrorCode.ProcessUnconfirmed,
+      'a session ended without a confirmed exit; handle it before creating a new session',
+      { blockers: blockers.map((row) => exitViewOf(row)) },
+    );
+  }
   const payload = parseJsonObject(request.body);
   const mode = parseWorkspaceMode(payload.workspaceMode);
   const workspaces = requireWorkspaces(deps);
@@ -415,14 +459,40 @@ async function stopSession(id: string, deps: ApiDeps): Promise<ApiResponse> {
   const session = deps.store.getSession(id);
   if (!session) throw notFound('session', id);
   const runtime = requireRuntime(deps);
-  const reason = await runtime.stop(id);
+  const evidence = await runtime.stop(id);
   const updated = deps.store.getSession(id);
   return {
     status: 200,
     body: {
       session: updated,
       reason: 'stopped',
-      code: reason,
+      code: evidence.reason,
+      exit: evidence,
+    },
+  };
+}
+
+/**
+ * Marks the exit of a session as handled by the person.
+ *
+ * The evidence keeps saying that the exit was never confirmed; only the
+ * barrier that blocks the new sessions is lifted.
+ */
+async function acknowledgeExit(id: string, deps: ApiDeps): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  const evidence = deps.store.getExitEvidence(id);
+  if (!evidence) {
+    fail(ErrorCode.HubNotFound, 'the session has no exit evidence', { sessionId: id });
+  }
+  deps.store.acknowledgeExit(id);
+  const updated = deps.store.getExitEvidence(id);
+  deps.bus?.append(id, 'session.update', { exitAcknowledged: true });
+  return {
+    status: 200,
+    body: {
+      sessionId: id,
+      exit: updated ? exitViewOf(updated) : null,
     },
   };
 }
@@ -537,6 +607,33 @@ async function recycleQuietly(workspace: SessionWorkspace): Promise<void> {
     // The caller is already failing; the work tree that stayed behind is
     // visible in the workspace root.
   }
+}
+
+/**
+ * The evidence of an exit, as the api hands it out.
+ *
+ * The shape is the same as the shape of the event stream, so a client
+ * reads one exit the same way wherever it comes from.
+ */
+function exitViewOf(row: HubExitEvidenceRow): ExitEvidenceView {
+  return {
+    sessionId: row.session_id,
+    initiator: row.initiator,
+    reason: row.reason,
+    mode: row.mode,
+    durationMs: row.duration_ms,
+    processTreeConfirmed: row.process_tree_confirmed === 1,
+    confirmedScope: row.confirmed_scope,
+    exitCode: row.exit_code,
+    signal: row.signal,
+    recordedAt: row.recorded_at,
+    acknowledged: row.acknowledged === 1,
+  };
+}
+
+/** The exits that were never confirmed and are not handled yet. */
+function blockersOf(deps: ApiDeps): ExitEvidenceView[] {
+  return deps.store.listUnconfirmedExits().map((row) => exitViewOf(row));
 }
 
 /** The runtime of the sessions; a hub without one cannot run a session. */

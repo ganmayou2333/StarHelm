@@ -1,6 +1,11 @@
 import { ErrorCode, fail, isStarHelmError, messageOf } from '../errors.js';
 import { CLAUDE_CODE_HARNESS } from './adapters/claude-code/adapter.js';
-import type { AdapterEvent, AdapterSession, AgentAdapter } from './adapters/types.js';
+import type {
+  AdapterEvent,
+  AdapterSession,
+  AdapterStopResult,
+  AgentAdapter,
+} from './adapters/types.js';
 import type { EventBus } from './events.js';
 import type { HubStore } from './store.js';
 
@@ -45,12 +50,65 @@ export const SessionReason = {
   TransportFailed: 'TRANSPORT_FAILED',
   /** A turn of the session failed. */
   TurnFailed: 'TURN_FAILED',
+  /**
+   * The harness did not end the turn in time and had to be taken down.
+   *
+   * This is the difference between a stop that was heard and a stop that
+   * had to be enforced: the first one is a normal stop, the second one is
+   * a termination.
+   */
+  Terminated: 'TERMINATED',
   /** The hub does not know why the session ended. */
   Unknown: 'UNKNOWN',
 } as const;
 
 /** One of the reason codes. */
 export type SessionReasonCode = (typeof SessionReason)[keyof typeof SessionReason];
+
+/** Who asked for a session to stop. */
+export type SessionStopInitiator = 'user' | 'host';
+
+/**
+ * How a session ended.
+ *
+ * "graceful" means the harness ended the turn by itself, after the cancel.
+ * "terminated" means the hub had to take the process down, because the
+ * harness did not listen in time.
+ */
+export type SessionStopMode = 'graceful' | 'terminated';
+
+/**
+ * The evidence of the exit of a session (M1-6).
+ *
+ * The evidence is a record of facts: who asked, why, how long it took and
+ * whether the exit of the process was confirmed. An exit that was not
+ * confirmed is a barrier: the harness may still be working in the
+ * workspace of a session that is over.
+ */
+export interface SessionExitEvidence {
+  /** The session the evidence belongs to. */
+  sessionId: string;
+  /** Who asked for the stop. */
+  initiator: SessionStopInitiator;
+  /** Why the session ended. */
+  reason: SessionReasonCode;
+  /** How the session ended. */
+  mode: SessionStopMode;
+  /** How long the stop took. */
+  durationMs: number;
+  /** True when the exit of the process was confirmed. */
+  processTreeConfirmed: boolean;
+  /** What was confirmed; "none" when nothing could be confirmed. */
+  confirmedScope: 'harness-process-tree' | 'harness-process' | 'none';
+  /** The exit code of the process, when it exited on its own. */
+  exitCode: number | null;
+  /** The signal that ended the process, when there was one. */
+  signal: string | null;
+  /** When the evidence was written. */
+  recordedAt: string;
+  /** True when the person says the exit is handled. */
+  acknowledged: boolean;
+}
 
 /** The state of a session as the runtime knows it. */
 export type SessionRuntimeState = 'idle' | 'running' | 'waiting_approval' | 'stopping';
@@ -66,6 +124,8 @@ interface RunningSession {
   adapterSession: AdapterSession | null;
   /** Where the session is right now. */
   state: Exclude<SessionRuntimeState, 'idle'>;
+  /** The turn that is running right now, if there is one. */
+  turn: Promise<void> | null;
 }
 
 export interface SessionRuntimeOptions {
@@ -79,6 +139,12 @@ export interface SessionRuntimeOptions {
   now?: () => Date;
   /** Prints one line about a session. */
   logger?: (line: string) => void;
+  /**
+   * How long the harness may take to end the turn after the cancel.
+   *
+   * When the time is up, the hub stops waiting and takes the process down.
+   */
+  cancelTimeoutMs?: number;
 }
 
 /**
@@ -94,6 +160,7 @@ export class SessionRuntime {
   private readonly adapters: Readonly<Record<string, AgentAdapter>>;
   private readonly now: () => Date;
   private readonly logger: (line: string) => void;
+  private readonly cancelTimeoutMs: number;
   private readonly running = new Map<string, RunningSession>();
 
   constructor(options: SessionRuntimeOptions) {
@@ -102,6 +169,7 @@ export class SessionRuntime {
     this.adapters = options.adapters ?? {};
     this.now = options.now ?? (() => new Date());
     this.logger = options.logger ?? (() => {});
+    this.cancelTimeoutMs = Math.max(0, options.cancelTimeoutMs ?? 5000);
   }
 
   /** The state of a session, as the ui shows it. */
@@ -149,7 +217,7 @@ export class SessionRuntime {
 
     // The entry is there before the harness is started: the events of the
     // handshake must not find the session unknown.
-    const entry: RunningSession = { adapterSession: null, state: 'running' };
+    const entry: RunningSession = { adapterSession: null, state: 'running', turn: null };
     this.running.set(sessionId, entry);
     try {
       entry.adapterSession = await adapter.start({
@@ -211,20 +279,34 @@ export class SessionRuntime {
       message: { role: 'user', text: trimmed },
     });
     const turn = this.runTurn(sessionId, entry, trimmed);
+    // The turn is remembered: a stop that comes while it runs asks the
+    // harness to end it first.
+    entry.turn = turn;
     // The failure of a turn is written into the event stream by the
     // adapter; it must not become an unhandled rejection here.
     turn.catch(() => {});
+    turn.finally(() => {
+      if (entry.turn === turn) entry.turn = null;
+    });
     return turn;
   }
 
   /**
-   * Stops a running session.
+   * Stops a running session and writes the evidence of its exit down.
+   *
+   * The stop has two phases. First the harness is asked to end the turn
+   * (the graceful phase); when it does not do that in time, the hub takes
+   * the process down (the escalation). A normal stop and a termination are
+   * told apart by the mode of the evidence.
    *
    * The hub counts the session as stopped before the harness is asked to
    * stop, so a second stop is refused instead of reaching the harness a
    * second time.
    */
-  async stop(sessionId: string): Promise<SessionReasonCode> {
+  async stop(
+    sessionId: string,
+    options: { initiator?: SessionStopInitiator } = {},
+  ): Promise<SessionExitEvidence> {
     const entry = this.running.get(sessionId);
     if (!entry) {
       fail(ErrorCode.TaskWrongState, 'the session is not running', { sessionId });
@@ -234,9 +316,38 @@ export class SessionRuntime {
     }
     entry.state = 'stopping';
     this.setStatus(sessionId, 'stopped');
+    const startedAt = Date.now();
+    const initiator = options.initiator ?? 'user';
+
+    // The graceful phase: the harness is asked to end the turn that runs.
+    let mode: SessionStopMode = 'graceful';
+    let reason: SessionReasonCode = SessionReason.Stopped;
+    if (entry.turn) {
+      try {
+        await entry.adapterSession?.cancel();
+      } catch (error) {
+        this.logger('会话 ' + sessionId + ' 没有接受取消：' + messageOf(error));
+      }
+      const settled = await settlesWithin(entry.turn, this.cancelTimeoutMs);
+      if (!settled) {
+        // The harness did not end the turn in time: the hub stops waiting
+        // and takes the process down.
+        mode = 'terminated';
+        reason = SessionReason.Terminated;
+      }
+    }
+
+    // The escalation: the process of the harness goes down, and the answer
+    // says whether its exit was confirmed.
+    let result: AdapterStopResult = {
+      exited: false,
+      scope: 'none',
+      exitCode: null,
+      signal: null,
+    };
     try {
       // A session that is still starting has no harness to stop yet.
-      await entry.adapterSession?.stop();
+      result = (await entry.adapterSession?.stop()) ?? result;
     } catch (error) {
       // The harness did not go down as it was told. The session is stopped
       // for the hub, and the failure is written down so it is not silent.
@@ -246,19 +357,71 @@ export class SessionRuntime {
       });
       this.logger('会话 ' + sessionId + ' 停止时出错：' + messageOf(error));
     }
+
+    const evidence: SessionExitEvidence = {
+      sessionId,
+      initiator,
+      reason,
+      mode,
+      durationMs: Date.now() - startedAt,
+      processTreeConfirmed: result.exited,
+      confirmedScope: result.exited ? result.scope : 'none',
+      exitCode: result.exitCode,
+      signal: result.signal,
+      recordedAt: this.now().toISOString(),
+      acknowledged: false,
+    };
     this.running.delete(sessionId);
+    this.recordEvidence(evidence);
     this.bus.append(sessionId, 'session.exited', {
       reason: 'stopped',
-      code: SessionReason.Stopped,
+      code: reason,
+      exit: evidence,
     });
-    return SessionReason.Stopped;
+    if (!evidence.processTreeConfirmed) {
+      // The exit was not confirmed: the harness may still be working in
+      // the workspace, so the hub does not start a new session until the
+      // person says it is handled.
+      this.logger(
+        '会话 ' + sessionId + ' 的退出没有确认（' + evidence.mode + '），新会话被阻止。',
+      );
+    }
+    return evidence;
+  }
+
+  /**
+   * Writes the evidence of an exit down.
+   *
+   * The evidence is kept in the database as well: it outlives the process
+   * of the hub, and the barriers are read from there.
+   */
+  private recordEvidence(evidence: SessionExitEvidence): void {
+    try {
+      this.store.recordExitEvidence({
+        session_id: evidence.sessionId,
+        initiator: evidence.initiator,
+        reason: evidence.reason,
+        mode: evidence.mode,
+        duration_ms: evidence.durationMs,
+        process_tree_confirmed: evidence.processTreeConfirmed ? 1 : 0,
+        confirmed_scope: evidence.confirmedScope,
+        exit_code: evidence.exitCode,
+        signal: evidence.signal,
+        recorded_at: evidence.recordedAt,
+        acknowledged: evidence.acknowledged ? 1 : 0,
+      });
+    } catch (error) {
+      // The evidence that cannot be written down must not stop the session
+      // from ending; the event stream still carries it.
+      this.logger('退出证据没有写入数据库：' + messageOf(error));
+    }
   }
 
   /** Stops every session that is still running; used when the host stops. */
   async stopAll(): Promise<void> {
     for (const sessionId of [...this.running.keys()]) {
       try {
-        await this.stop(sessionId);
+        await this.stop(sessionId, { initiator: 'host' });
       } catch {
         // A session that cannot be stopped must not keep the host from
         // stopping; the harness is torn down with the process anyway.
@@ -334,6 +497,32 @@ export class SessionRuntime {
       return;
     }
     this.store.updateSession(sessionId, { updated_at: now });
+  }
+}
+
+/**
+ * Waits for a promise to settle, but not longer than the time given.
+ *
+ * The answer says whether it settled in time: a promise that is still
+ * running when the time is up was not heard.
+ */
+async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  if (timeoutMs <= 0) return false;
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([
+      promise.then(
+        () => true,
+        () => true,
+      ),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
