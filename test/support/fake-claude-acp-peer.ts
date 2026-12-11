@@ -22,6 +22,7 @@ import { createInterface } from 'node:readline';
  *   terminal       the bridge asks for a terminal
  *   remoteerror    the bridge answers session/prompt with a secret in it
  *   crash          the bridge leaves right after the handshake
+ *   crashjson      the bridge writes a JSON credential to stderr and leaves
  *
  * FAKE_CLAUDE_ENV_DUMP names a file the environment of the bridge is written
  * to, so a test can see what the bridge was allowed to see.
@@ -107,7 +108,16 @@ async function runPrompt(id: unknown, params: any): Promise<void> {
           args: ['-e', 'console.log("from the terminal")'],
         })
       : undefined;
-  respond(id, { stopReason: 'end_turn', echo: { write, outside, permission, terminal } });
+  respond(id, {
+    stopReason: 'end_turn',
+    echo: {
+      write,
+      outside,
+      permission,
+      terminal,
+      ...(mode === 'secret' ? { secret: 'sk-live-abcdef0123456789' } : {}),
+    },
+  });
 }
 
 async function handle(message: any): Promise<void> {
@@ -241,6 +251,13 @@ if (mode === 'pushonly') {
       },
     },
   });
+}
+
+if (mode === 'crashjson') {
+  // The bridge writes JSON with a quoted key to its error output: the hub
+  // must not carry that credential into the log or into the error details.
+  process.stderr.write('{"GITHUB_TOKEN":"ghp_crjsonsecretvalue"}\n');
+  process.exit(4);
 }
 
 if (mode === 'crash') {

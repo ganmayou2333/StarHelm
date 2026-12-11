@@ -97,7 +97,12 @@ export interface AdapterStartOptions {
 export interface AdapterPromptResult {
   /** Why the turn ended, in the harness's own words. */
   readonly stopReason: string;
-  /** The whole answer of the harness. */
+  /**
+   * The whole answer of the harness, masked.
+   *
+   * The answer is not the place where a secret may stay: the caller carries
+   * it into the event stream, so it is masked before it is handed over.
+   */
   readonly raw: unknown;
 }
 

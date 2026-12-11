@@ -10,6 +10,7 @@ import {
   ClaudeCodeAdapter,
   normalizeEvent,
   probeBridgeVersion,
+  isSecretName,
   redact,
   redactValue,
   resolveClaudeCodeBridge,
@@ -615,4 +616,76 @@ test('an ordinary name is not a secret', () => {
   const text = 'monkey: 1 public_key: abcdef tokens: 3 passwordless: true';
 
   assert.equal(redact(text), text);
+});
+
+test('a quoted JSON key in the text is masked', () => {
+  const masked = redact('{"env":{"GITHUB_TOKEN":"ordinary-value"},"mode":"normal"}');
+
+  assert.doesNotMatch(masked, /ordinary-value/);
+  assert.match(masked, /"GITHUB_TOKEN":"\[redacted\]"/);
+});
+
+test('an escaped JSON key in the text is masked', () => {
+  const masked = redact('{\\"GITHUB_TOKEN\\":\\"ordinary-value\\"}');
+
+  assert.doesNotMatch(masked, /ordinary-value/);
+});
+
+test('a key whose letters are escaped is masked', () => {
+  const masked = redact('{"\\u0047ITHUB_TOKEN":"ordinary-value"}');
+
+  assert.doesNotMatch(masked, /ordinary-value/);
+});
+
+test('a name with trailing noise is still a secret', () => {
+  assert.equal(isSecretName('auth[token]'), true);
+  assert.equal(isSecretName('token '), true);
+  assert.equal(isSecretName('GITHUB_TOKEN]'), true);
+
+  const masked = redactValue({
+    'auth[token]': 'ordinary',
+    'token ': 'ordinary',
+    'GITHUB_TOKEN]': 'ordinary',
+  }) as Record<string, string>;
+
+  assert.equal(masked['auth[token]'], '[redacted]');
+  assert.equal(masked['token '], '[redacted]');
+  assert.equal(masked['GITHUB_TOKEN]'], '[redacted]');
+});
+
+test('a value that is too deep is not handed over as it is', () => {
+  let deep: Record<string, unknown> = { secret: 'ordinary-value-at-the-bottom' };
+  for (let index = 0; index < 40; index += 1) deep = { level: deep };
+
+  const masked = JSON.stringify(redactValue(deep));
+
+  assert.doesNotMatch(masked, /ordinary-value-at-the-bottom/);
+  assert.match(masked, /\[truncated\]/);
+});
+
+test('the answer of a turn is masked', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'secret' });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  assert.doesNotMatch(JSON.stringify(turn.raw), /sk-live-abcdef0123456789/);
+});
+
+test('a JSON credential of the bridge output reaches neither the log nor the error', async (t) => {
+  const h = harness(t);
+
+  await assert.rejects(
+    () => startSession(h, { mode: 'crashjson' }),
+    (error: any) => {
+      assert.equal(error.code, 'ADAPTER_LAUNCH_FAILED');
+      assert.doesNotMatch(JSON.stringify(error.details), /ghp_crjsonsecretvalue/);
+      return true;
+    },
+  );
+
+  const written = h.logs.join('\n');
+  assert.doesNotMatch(written, /ghp_crjsonsecretvalue/);
+  assert.match(written, /\[redacted\]/);
 });
