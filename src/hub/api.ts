@@ -4,6 +4,16 @@ import { checkLocalRequest } from './auth.js';
 import type { HubAuth } from './auth.js';
 import type { EventBus } from './events.js';
 import type { HubSessionRow, HubStore } from './store.js';
+import {
+  createSessionWorkspace,
+  describeSessionWorkspace,
+  recycleSessionWorkspace,
+  workspaceChanges,
+  type SessionWorkspace,
+  type SessionWorkspaceMode,
+  type WorkspaceRecyclePolicy,
+  type WorkspaceView,
+} from './workspace.js';
 
 /** One inbound API request, already parsed out of the HTTP layer. */
 export interface ApiRequest {
@@ -19,11 +29,27 @@ export interface ApiResponse {
   body: unknown;
 }
 
+/**
+ * Where the sessions of the hub get their workspaces.
+ *
+ * The root is the directory under which the session work trees are created.
+ * The repository is the one a new work tree is cut from when the request
+ * does not name one itself.
+ */
+export interface HubWorkspaces {
+  /** The root under which the session work trees are created. */
+  root: string;
+  /** The repository new session work trees are cut from. */
+  repoPath?: string | undefined;
+}
+
 export interface ApiDeps {
   store: HubStore;
   auth: HubAuth;
   bus?: EventBus;
   now?: () => Date;
+  /** The workspace settings of the hub; without them no work tree can be made. */
+  workspaces?: HubWorkspaces;
 }
 
 /** The error shape every refused request answers with. */
@@ -66,22 +92,32 @@ function statusFor(code: string): number {
       return 503;
     case ErrorCode.InvalidInput:
     case ErrorCode.ConfigInvalid:
+    case ErrorCode.RepoNotGit:
+    case ErrorCode.RepoNotFound:
+    case ErrorCode.RepoNoCommit:
+    case ErrorCode.RepoBare:
       return 400;
+    // The request was understood but the state of the session says no: the
+    // work tree holds work that was not committed, or the session is busy.
+    case ErrorCode.WorktreeDirty:
+    case ErrorCode.WorktreeMissing:
+    case ErrorCode.TaskWrongState:
+      return 409;
     default:
       return 500;
   }
 }
 
 /** Routes one API request. It never throws: every refusal becomes a body. */
-export function handleApi(request: ApiRequest, deps: ApiDeps): ApiResponse {
+export async function handleApi(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
   try {
-    return route(request, deps);
+    return await route(request, deps);
   } catch (error) {
     return errorResponse(error);
   }
 }
 
-function route(request: ApiRequest, deps: ApiDeps): ApiResponse {
+async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
   const method = request.method.toUpperCase();
   const path = request.path;
 
@@ -94,15 +130,25 @@ function route(request: ApiRequest, deps: ApiDeps): ApiResponse {
   authorize(request, deps);
 
   if (path === '/api/sessions') {
-    if (method === 'GET') return { status: 200, body: { sessions: deps.store.listSessions() } };
-    if (method === 'POST') return { status: 201, body: { session: createSession(request, deps) } };
+    if (method === 'GET') {
+      return {
+        status: 200,
+        body: {
+          sessions: deps.store.listSessions(),
+          // The default repository is handed out with the list, so a client
+          // does not have to know it to create the next session.
+          defaults: { repoPath: deps.workspaces?.repoPath ?? null },
+        },
+      };
+    }
+    if (method === 'POST') return { status: 201, body: { session: await createSession(request, deps) } };
     throw methodNotAllowed(method);
   }
 
-  const match = /^\/api\/sessions\/([^/]+)(\/events)?$/.exec(path);
+  const match = /^\/api\/sessions\/([^/]+)(\/events|\/workspace)?$/.exec(path);
   if (match) {
     const id = decodeURIComponent(match[1]);
-    if (match[2]) {
+    if (match[2] === '/events') {
       if (method !== 'GET') throw methodNotAllowed(method);
       const cursor = parseCursor(request.query.get('cursor'));
       // The whole stream is answered, not only the first page: a client that
@@ -115,14 +161,17 @@ function route(request: ApiRequest, deps: ApiDeps): ApiResponse {
             .filter((row) => cursor === undefined || row.seq > cursor);
       return { status: 200, body: { events } };
     }
+    if (match[2] === '/workspace') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return await switchWorkspace(id, request, deps);
+    }
     if (method === 'GET') {
       const session = deps.store.getSession(id);
       if (!session) throw notFound('session', id);
-      return { status: 200, body: { session } };
+      return { status: 200, body: { session, workspace: await workspaceViewOf(session) } };
     }
     if (method === 'DELETE') {
-      if (!deps.store.deleteSession(id)) throw notFound('session', id);
-      return { status: 204, body: null };
+      return await deleteSession(id, request, deps);
     }
     throw methodNotAllowed(method);
   }
@@ -142,23 +191,217 @@ function authorize(request: ApiRequest, deps: ApiDeps): void {
   deps.auth.verifyBearer(request.headers.authorization);
 }
 
-function createSession(request: ApiRequest, deps: ApiDeps): HubSessionRow {
+/**
+ * Creates a session and the workspace it works in.
+ *
+ * The workspace comes first: a session that has no workspace cannot run an
+ * agent, so the work tree is cut before the session is written down. If the
+ * write fails afterwards, the work tree that was made for it is taken away
+ * again - a failed session must not leave a directory behind.
+ */
+async function createSession(request: ApiRequest, deps: ApiDeps): Promise<HubSessionRow> {
   const payload = parseJsonObject(request.body);
+  const mode = parseWorkspaceMode(payload.workspaceMode);
+  const workspaces = requireWorkspaces(deps);
+  const id = randomUUID();
+  const workspace = await createSessionWorkspace({
+    mode,
+    sessionId: id,
+    workspacesRoot: workspaces.root,
+    repoPath: optionalText(payload.repoPath) ?? workspaces.repoPath,
+    baseRef: optionalText(payload.baseRef),
+    directoryPath: optionalText(payload.directoryPath),
+  });
   const now = nowOf(deps).toISOString();
   const row: HubSessionRow = {
-    id: randomUUID(),
+    id,
     title: typeof payload.title === 'string' ? payload.title : '',
     harness: typeof payload.harness === 'string' ? payload.harness : null,
-    workspace_path: typeof payload.workspacePath === 'string' ? payload.workspacePath : null,
+    workspace_path: workspace.path,
+    workspace_mode: workspace.mode,
+    workspace_repo_path: workspace.repoPath,
+    workspace_branch: workspace.branch,
+    workspace_base_sha: workspace.baseSha,
     profile_id: null,
     provider_id: null,
     status: 'starting',
     created_at: now,
     updated_at: now,
   };
-  deps.store.createSession(row);
-  deps.bus?.append(row.id, 'session.created', { title: row.title }, now);
+  try {
+    deps.store.createSession(row);
+  } catch (error) {
+    await recycleQuietly(workspace);
+    throw error;
+  }
+  deps.bus?.append(
+    id,
+    'session.created',
+    { title: row.title, workspace: describeSessionWorkspace(workspace) },
+    now,
+  );
   return row;
+}
+
+/**
+ * Points the session at another workspace.
+ *
+ * The old workspace is not thrown away by the switch: the request says what
+ * happens to it. A work tree with uncommitted work is refused, so the switch
+ * does not leave a half moved session behind.
+ */
+async function switchWorkspace(
+  id: string,
+  request: ApiRequest,
+  deps: ApiDeps,
+): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  if (session.status === 'running' || session.status === 'waiting_approval') {
+    fail(
+      ErrorCode.TaskWrongState,
+      'the session is busy; stop it before switching its workspace',
+      { sessionId: id, status: session.status },
+    );
+  }
+  const workspaces = requireWorkspaces(deps);
+  const payload = parseJsonObject(request.body);
+  const mode = parseWorkspaceMode(payload.workspaceMode, true);
+  const policy = parseRecyclePolicy(payload.worktree);
+  const previous = workspaceOf(session);
+  const next = await createSessionWorkspace({
+    mode,
+    sessionId: id,
+    workspacesRoot: workspaces.root,
+    repoPath: optionalText(payload.repoPath) ?? workspaces.repoPath,
+    baseRef: optionalText(payload.baseRef),
+    directoryPath: optionalText(payload.directoryPath),
+  });
+  let previousOutcome: string | null = null;
+  if (previous) {
+    try {
+      previousOutcome = (await recycleSessionWorkspace(previous, { policy })).outcome;
+    } catch (error) {
+      // The new workspace was made but the old one could not be recycled: the
+      // session keeps its old workspace and the new one is taken away again.
+      await recycleQuietly(next);
+      throw error;
+    }
+  }
+  const now = nowOf(deps).toISOString();
+  deps.store.updateSession(id, {
+    workspace_path: next.path,
+    workspace_mode: next.mode,
+    workspace_repo_path: next.repoPath,
+    workspace_branch: next.branch,
+    workspace_base_sha: next.baseSha,
+    updated_at: now,
+  });
+  deps.bus?.append(id, 'session.update', { workspace: describeSessionWorkspace(next) }, now);
+  const updated = deps.store.getSession(id);
+  return {
+    status: 200,
+    body: {
+      session: updated,
+      workspace: updated ? await workspaceViewOf(updated) : null,
+      previous: {
+        mode: previous?.mode ?? null,
+        path: previous?.path ?? null,
+        branch: previous?.branch ?? null,
+        outcome: previousOutcome,
+      },
+    },
+  };
+}
+
+/**
+ * Removes a session and decides what happens to its work tree.
+ *
+ * The delete is confirmed by the caller, and the work tree policy is
+ * explicit. The work tree is recycled first: a work tree that holds
+ * uncommitted work refuses the whole delete, so the session and its work
+ * stay together and the person in front of the screen decides.
+ */
+async function deleteSession(
+  id: string,
+  request: ApiRequest,
+  deps: ApiDeps,
+): Promise<ApiResponse> {
+  const session = deps.store.getSession(id);
+  if (!session) throw notFound('session', id);
+  if (request.query.get('confirm') !== 'true') {
+    fail(ErrorCode.InvalidInput, 'deleting a session needs confirm=true', { sessionId: id });
+  }
+  const policy = parseRecyclePolicy(request.query.get('worktree'));
+  const workspace = workspaceOf(session);
+  const recycle = workspace
+    ? await recycleSessionWorkspace(workspace, { policy })
+    : { policy, outcome: 'not-owned' as const, removed: false };
+  deps.store.deleteSession(id);
+  return {
+    status: 200,
+    body: {
+      sessionId: id,
+      workspace: {
+        mode: workspace?.mode ?? null,
+        path: workspace?.path ?? null,
+        branch: workspace?.branch ?? null,
+        outcome: recycle.outcome,
+        removed: recycle.removed,
+      },
+    },
+  };
+}
+
+/** The workspace of a session row, or null when it has none. */
+function workspaceOf(session: HubSessionRow): SessionWorkspace | null {
+  if (!session.workspace_path || !session.workspace_mode) return null;
+  return {
+    mode: session.workspace_mode,
+    path: session.workspace_path,
+    repoPath: session.workspace_repo_path,
+    branch: session.workspace_branch,
+    baseSha: session.workspace_base_sha,
+  };
+}
+
+/** The workspace of a session as the client sees it. */
+async function workspaceViewOf(session: HubSessionRow): Promise<WorkspaceView | null> {
+  const workspace = workspaceOf(session);
+  if (!workspace) return null;
+  let changes: Array<{ status: string; path: string }> = [];
+  try {
+    changes = (await workspaceChanges(workspace)).map((entry) => ({
+      status: entry.status,
+      path: entry.path,
+    }));
+  } catch {
+    // A work tree that is gone is reported by its path; the changes of a
+    // directory that does not exist are simply none.
+  }
+  return { ...describeSessionWorkspace(workspace), changes };
+}
+
+/** Takes a work tree away without letting the failure mask the real error. */
+async function recycleQuietly(workspace: SessionWorkspace): Promise<void> {
+  try {
+    await recycleSessionWorkspace(workspace, { policy: 'remove' });
+  } catch {
+    // The caller is already failing; the work tree that stayed behind is
+    // visible in the workspace root.
+  }
+}
+
+function requireWorkspaces(deps: ApiDeps): HubWorkspaces {
+  const workspaces = deps.workspaces;
+  if (!workspaces) {
+    fail(
+      ErrorCode.InvalidInput,
+      'the hub has no workspace root; it cannot create a session workspace',
+      {},
+    );
+  }
+  return workspaces;
 }
 
 function parseJsonObject(body: string): Record<string, unknown> {
@@ -182,6 +425,28 @@ function parseCursor(raw: string | null): number | undefined {
     fail(ErrorCode.InvalidInput, 'the cursor must be a non-negative integer', { cursor: raw });
   }
   return value;
+}
+
+/** The mode of a workspace; a new session gets a work tree when it is not named. */
+function parseWorkspaceMode(raw: unknown, required = false): SessionWorkspaceMode {
+  if (raw === undefined || raw === null) {
+    if (required) fail(ErrorCode.InvalidInput, 'the workspace mode is required', {});
+    return 'worktree';
+  }
+  if (raw === 'worktree' || raw === 'directory') return raw;
+  fail(ErrorCode.InvalidInput, 'the workspace mode must be worktree or directory', { mode: raw });
+}
+
+/** What happens to the work tree of a session; it is kept when it is not named. */
+function parseRecyclePolicy(raw: unknown): WorkspaceRecyclePolicy {
+  if (raw === undefined || raw === null || raw === '') return 'keep';
+  if (raw === 'keep' || raw === 'remove') return raw;
+  fail(ErrorCode.InvalidInput, 'the worktree policy must be keep or remove', { worktree: raw });
+}
+
+function optionalText(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  return raw.trim() === '' ? undefined : raw;
 }
 
 function notFound(kind: string, id: string): never {

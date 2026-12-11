@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { EventBus, HubAuth, HubStore, createHubServer } from '../src/hub/index.js';
+import { createGitRepository } from './helpers.js';
 
 /** A minimal WebSocket client: enough to speak the hub protocol. */
 class TestClient {
@@ -138,7 +139,14 @@ async function startHub(t: { after(fn: () => void | Promise<void>): void }): Pro
   const auth = new HubAuth({ home });
   const store = new HubStore(path.join(home, 'hub.db'));
   const bus = new EventBus(store);
-  const handle = await createHubServer({ store, auth, bus, port: 0 });
+  const handle = await createHubServer({
+    store,
+    auth,
+    bus,
+    port: 0,
+    // The sessions cut their work trees from a real repository.
+    workspaces: { root: path.join(home, 'workspaces'), repoPath: createGitRepository(t).repoPath },
+  });
   t.after(async () => {
     await handle.close();
     store.close();
@@ -154,6 +162,10 @@ function newSession(hub: Hub): string {
     title: 'ws session',
     harness: null,
     workspace_path: null,
+    workspace_mode: null,
+    workspace_repo_path: null,
+    workspace_branch: null,
+    workspace_base_sha: null,
     profile_id: null,
     provider_id: null,
     status: 'starting',

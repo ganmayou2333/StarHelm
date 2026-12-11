@@ -8,17 +8,19 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { HubConfig, HubHost } from '../src/hub/index.js';
 import { startHubHost } from '../src/hub/index.js';
+import { createGitRepository } from './helpers.js';
 
 /**
  * The M0-5 lifecycle: one hub per data directory, a port that is really
  * free, and a clean stop that hands the port and the lock back.
  */
 
-function makeConfig(home: string, port: number): HubConfig {
+function makeConfig(home: string, port: number, repoPath?: string): HubConfig {
   return {
     port,
     dataDir: path.join(home, 'data'),
     workspacesRoot: path.join(home, 'workspaces'),
+    ...(repoPath ? { repoPath } : {}),
     openBrowser: false,
     rotateToken: false,
   };
@@ -38,9 +40,10 @@ async function startHub(
   home: string,
   port: number,
   lines?: string[],
+  repoPath?: string,
 ): Promise<HubHost> {
   const host = await startHubHost({
-    config: makeConfig(home, port),
+    config: makeConfig(home, port, repoPath),
     home,
     log: (line) => {
       lines?.push(line);
@@ -123,7 +126,9 @@ test('a hub that fell back to a random port still records the api events', async
   // The second host asks for the port of the first one, so it falls back to
   // a random port. The events of the api must still be recorded.
   const secondHome = tempHome('starhelm-hub-life-');
-  const second = await startHub(t, secondHome, first.port);
+  // The session cuts its work tree from a real repository.
+  const repo = createGitRepository(t);
+  const second = await startHub(t, secondHome, first.port, undefined, repo.repoPath);
   assert.notEqual(second.port, first.port, 'the busy port was not reused');
 
   const created = await fetch(second.url + '/api/sessions', {

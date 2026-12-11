@@ -36,7 +36,24 @@ export type {
   HubSessionStatus,
 } from './store.js';
 export { errorResponse, handleApi } from './api.js';
-export type { ApiDeps, ApiErrorBody, ApiRequest, ApiResponse } from './api.js';
+export type { ApiDeps, ApiErrorBody, ApiRequest, ApiResponse, HubWorkspaces } from './api.js';
+export {
+  createSessionWorkspace,
+  describeSessionWorkspace,
+  recycleSessionWorkspace,
+  sessionBranchName,
+  sessionWorktreePath,
+  workspaceChanges,
+} from './workspace.js';
+export type {
+  CreateSessionWorkspaceOptions,
+  SessionWorkspace,
+  SessionWorkspaceMode,
+  WorkspaceRecycleOutcome,
+  WorkspaceRecyclePolicy,
+  WorkspaceRecycleResult,
+  WorkspaceView,
+} from './workspace.js';
 export { EventBus } from './events.js';
 export type { EventBusOptions, EventListener, HubEvent, HubEventStore } from './events.js';
 export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws.js';

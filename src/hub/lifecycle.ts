@@ -8,6 +8,7 @@ import { InstanceLock } from '../lock.js';
 import { HubAuth } from './auth.js';
 import { EventBus } from './events.js';
 import type { HubConfig } from './config.js';
+import type { HubWorkspaces } from './api.js';
 import { createHubServer, type HubServerHandle } from './server.js';
 import { StaticHost, defaultWebRoot } from './static.js';
 import { HubStore } from './store.js';
@@ -134,7 +135,13 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
     const staticHost = new StaticHost({
       rootDir: options.config.webRoot ?? defaultWebRoot(),
     });
-    server = await listen(store, auth, options.config.port, log, staticHost, bus);
+    // The workspaces of the hub: the root under which the session work trees
+    // are created and the repository they are cut from.
+    const workspaces: HubWorkspaces = {
+      root: options.config.workspacesRoot,
+      ...(options.config.repoPath ? { repoPath: options.config.repoPath } : {}),
+    };
+    server = await listen(store, auth, options.config.port, log, staticHost, bus, workspaces);
   } catch (error) {
     server?.close().catch(() => {});
     store?.close();
@@ -223,18 +230,19 @@ async function listen(
   log: (line: string) => void,
   staticHost: StaticHost,
   bus: EventBus,
+  workspaces: HubWorkspaces,
 ): Promise<HubServerHandle> {
   if (preferred > 0 && !(await isPortAvailable(preferred))) {
-    return createHubServer({ store, auth, port: 0, staticHost, bus });
+    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces });
   }
   try {
-    return await createHubServer({ store, auth, port: preferred, staticHost, bus });
+    return await createHubServer({ store, auth, port: preferred, staticHost, bus, workspaces });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
     log('端口 ' + preferred + ' 在探测之后被占用，改用随机端口。');
     // The bus is handed over here as well: every way the host starts ends
     // up with one bus, so the api and the websocket clients never see two
     // streams of the same session.
-    return createHubServer({ store, auth, port: 0, staticHost, bus });
+    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces });
   }
 }

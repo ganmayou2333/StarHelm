@@ -19,12 +19,12 @@ const help = `StarHelm — Windows 本地任务编排（当前仅支持模拟运
   starhelm graph <任务 ID> --config <文件>
   starhelm org [--file <组织 JSON>]
   starhelm clean <任务 ID> --config <文件>
-  starhelm hub [--port <端口>] [--no-open] [--data-dir <目录>]
+  starhelm hub [--port <端口>] [--no-open] [--data-dir <目录>] [--repo <仓库>]
 
 --demo 使用模拟 Helm、执行代理和检查器；不会运行 Codex 或配置中的检查命令。
 模拟仍会创建真正的任务 worktree 和示例文件，请使用测试仓库。
 review 是只读审阅视图：不改变工作区或 Git 状态，也没有提交、推送、合入入口。
-hub 是 v1 的本地宿主：只监听回环地址，配置来自 ~/.starhelm/hub.json，--port 与 --data-dir 可临时覆盖，按 Ctrl+C 优雅退出。`;
+hub 是 v1 的本地宿主：只监听回环地址，配置来自 ~/.starhelm/hub.json，--port、--data-dir 与 --repo 可临时覆盖，按 Ctrl+C 优雅退出。`;
 
 const output = (line: string) => process.stdout.write(`${line}\n`);
 const DEMO_NOTICE = '模拟模式：不会运行 Codex 或配置中的检查命令。检查结果与验收意见仅用于演示。';
@@ -298,6 +298,7 @@ async function main(args: string[]): Promise<number> {
       help: { type: 'boolean', short: 'h' },
       port: { type: 'string' },
       'data-dir': { type: 'string' },
+      repo: { type: 'string' },
       'no-open': { type: 'boolean' },
     },
   });
@@ -315,6 +316,7 @@ async function main(args: string[]): Promise<number> {
     return await runHubCommand({
       port: values.port,
       dataDir: values['data-dir'],
+      repo: values.repo,
       noOpen: values['no-open'],
     });
   }

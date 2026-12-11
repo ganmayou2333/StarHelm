@@ -17,6 +17,8 @@ export interface HubConfig {
   dataDir: string;
   /** Root directory under which per-session workspaces are created. */
   workspacesRoot: string;
+  /** The repository new session work trees are cut from. */
+  repoPath?: string;
   /** Whether the host opens a browser once it is up. */
   openBrowser: boolean;
   /** When true the bearer token is rotated on every start instead of kept. */
@@ -62,6 +64,20 @@ function parseBoolean(raw: unknown, field: string, fallback: boolean): boolean {
   return raw;
 }
 
+/**
+ * The repository the session work trees are cut from.
+ *
+ * It is optional: a hub without a repository can still hold sessions and
+ * plain directory workspaces, it just cannot cut a work tree on its own.
+ */
+function parseRepoPath(raw: unknown, home: string): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    configError('hub config field "repoPath" must be a non-empty string', { field: 'repoPath' });
+  }
+  return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(home, raw);
+}
+
 function resolveHubDir(raw: unknown, field: string, home: string, fallback: string): string {
   if (raw === undefined || raw === null) return path.join(home, fallback);
   if (typeof raw !== 'string' || raw.trim() === '') {
@@ -76,10 +92,12 @@ export function normalizeHubConfig(raw: unknown, options: { home: string }): Hub
     configError('hub config must be a JSON object');
   }
   const input = raw as Record<string, unknown>;
+  const repoPath = parseRepoPath(input.repoPath, options.home);
   return {
     port: parsePort(input.port),
     dataDir: resolveHubDir(input.dataDir, 'dataDir', options.home, 'data'),
     workspacesRoot: resolveHubDir(input.workspacesRoot, 'workspacesRoot', options.home, 'workspaces'),
+    ...(repoPath === undefined ? {} : { repoPath }),
     openBrowser: parseBoolean(input.openBrowser, 'openBrowser', true),
     rotateToken: parseBoolean(input.rotateToken, 'rotateToken', false),
     ...(input.webRoot === undefined || input.webRoot === null

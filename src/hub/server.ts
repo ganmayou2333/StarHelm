@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { errorResponse, handleApi, type ApiDeps, type ApiResponse } from './api.js';
+import { errorResponse, handleApi, type ApiDeps, type ApiResponse, type HubWorkspaces } from './api.js';
 import type { HubAuth } from './auth.js';
 import { EventBus } from './events.js';
 import { StaticHost, type StaticResponse } from './static.js';
@@ -17,6 +17,8 @@ export interface HubServerOptions {
   port?: number;
   /** Serves the built web application; without it only the API answers. */
   staticHost?: StaticHost;
+  /** Where the sessions get their workspaces. */
+  workspaces?: HubWorkspaces;
   /** The host only ever answers to loopback. */
   host?: string;
   now?: () => Date;
@@ -90,8 +92,9 @@ async function handleRequest(
       // and the websocket clients must share one stream of a session.
       bus,
       ...(options.now ? { now: options.now } : {}),
+      ...(options.workspaces ? { workspaces: options.workspaces } : {}),
     };
-    result = handleApi(
+    result = await handleApi(
       {
         method: request.method ?? 'GET',
         path: url.pathname,
