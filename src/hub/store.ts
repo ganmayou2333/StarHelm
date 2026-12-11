@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeEvent, type HubEventKindOrRaw } from './event-model.js';
 import { hubSchemaVersion, migrateHub } from './migrations.js';
 
 /** The session states the hub knows about. */
@@ -27,7 +28,7 @@ export interface HubSessionRow {
 export interface HubEventRow {
   seq: number;
   session_id: string;
-  kind: string;
+  kind: HubEventKindOrRaw;
   payload: string | null;
   created_at: string;
   expires_at: string | null;
@@ -150,7 +151,24 @@ export class HubStore {
 
   // ---- session events ---------------------------------------------------
 
-  /** Appends an event and returns its sequence number. */
+  /**
+   * The sequence number the next event of a session gets.
+   *
+   * The number belongs to the session and counts from one, so the events of a
+   * session are a continuous run: a number that is missing is an event that
+   * is missing.
+   */
+  nextEventSeq(sessionId: string): number {
+    return this.maxEventSeq(sessionId) + 1;
+  }
+
+  /**
+   * Appends an event and returns its sequence number.
+   *
+   * The kind is normalised on the way in: an event the hub does not know is
+   * filed under the raw kind with its original name and body kept, so the
+   * stored stream never loses an event.
+   */
   appendEvent(
     sessionId: string,
     kind: string,
@@ -158,13 +176,56 @@ export class HubStore {
     createdAt: string,
     expiresAt: string | null = null,
   ): number {
-    const result = this.db
+    const seq = this.nextEventSeq(sessionId);
+    const normalized = normalizeEvent({ kind, payload });
+    this.db
       .prepare(
-        'INSERT INTO session_events (session_id, kind, payload, created_at, expires_at)'
-          + ' VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO session_events (session_id, seq, kind, payload, created_at, expires_at)'
+          + ' VALUES (?, ?, ?, ?, ?, ?)',
       )
-      .run(sessionId, kind, payload === undefined ? null : JSON.stringify(payload), createdAt, expiresAt);
-    return Number(result.lastInsertRowid);
+      .run(
+        sessionId,
+        seq,
+        normalized.kind,
+        normalized.payload === undefined ? null : JSON.stringify(normalized.payload),
+        createdAt,
+        expiresAt,
+      );
+    return seq;
+  }
+
+  /**
+   * Appends an event under a sequence number the caller already handed out.
+   *
+   * The bus reserves the number before it writes, so a retried write lands
+   * under the same number the subscribers already saw. Writing it twice
+   * replaces the earlier row instead of failing.
+   */
+  appendEventAt(
+    sessionId: string,
+    seq: number,
+    kind: string,
+    payload: unknown,
+    createdAt: string,
+    expiresAt: string | null = null,
+  ): void {
+    const normalized = normalizeEvent({ kind, payload });
+    this.db
+      .prepare(
+        'INSERT INTO session_events (session_id, seq, kind, payload, created_at, expires_at)'
+          + ' VALUES (?, ?, ?, ?, ?, ?)'
+          + ' ON CONFLICT(session_id, seq) DO UPDATE SET'
+          + ' kind = excluded.kind, payload = excluded.payload,'
+          + ' created_at = excluded.created_at, expires_at = excluded.expires_at',
+      )
+      .run(
+        sessionId,
+        seq,
+        normalized.kind,
+        normalized.payload === undefined ? null : JSON.stringify(normalized.payload),
+        createdAt,
+        expiresAt,
+      );
   }
 
   /**
@@ -186,11 +247,30 @@ export class HubStore {
     return rows.map((row) => ({
       seq: Number(row.seq),
       session_id: String(row.session_id),
-      kind: String(row.kind),
+      kind: String(row.kind) as HubEventKindOrRaw,
       payload: row.payload === null ? null : String(row.payload),
       created_at: String(row.created_at),
       expires_at: row.expires_at === null ? null : String(row.expires_at),
     }));
+  }
+
+  /**
+   * Replays the whole event stream of a session, in sequence order.
+   *
+   * The rows are read in batches until the stream is exhausted, so a session
+   * with more events than one batch holds is replayed completely.
+   */
+  replayEvents(sessionId: string, batch = 500): HubEventRow[] {
+    const rows: HubEventRow[] = [];
+    let cursor: number | undefined;
+    for (;;) {
+      const page = this.listEvents(sessionId, batch, cursor);
+      if (page.length === 0) break;
+      rows.push(...page);
+      if (page.length < batch) break;
+      cursor = page[page.length - 1]!.seq;
+    }
+    return rows;
   }
 
   // ---- profiles ---------------------------------------------------------

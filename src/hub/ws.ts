@@ -5,6 +5,7 @@ import { ErrorCode, fail, isStarHelmError } from '../errors.js';
 import type { HubAuth } from './auth.js';
 import type { EventBus } from './events.js';
 import type { HubEvent } from './events.js';
+import type { HubEventKindOrRaw } from './event-model.js';
 import type { HubEventRow, HubStore } from './store.js';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -74,6 +75,7 @@ export class FrameParser {
       mask = this.buffer.subarray(offset, offset + 4);
       offset += 4;
     }
+
     if (this.buffer.length < offset + length) return null;
 
     const payload = Buffer.from(this.buffer.subarray(offset, offset + length));
@@ -178,6 +180,9 @@ class HubSocket {
   private sessionId: string | null = null;
   /** Events up to this sequence number were already delivered or replayed. */
   private boundary = 0;
+  /** The live events that arrived while the replay was still running. */
+  private backlog: HubEvent[] = [];
+  private replaying = false;
   private fragments: Buffer[] = [];
   private fragmentOpcode = 0;
   private closed = false;
@@ -203,7 +208,7 @@ class HubSocket {
 
   private onFrame(frame: Frame): void {
     if (frame.opcode === OPCODE.CLOSE) {
-      this.socket.end(encodeFrame(OPCODE.CLOSE, Buffer.alloc(0)));
+      this.socket.write(encodeFrame(OPCODE.CLOSE, Buffer.alloc(0)));
       this.teardown();
       return;
     }
@@ -260,17 +265,37 @@ class HubSocket {
     const cursor = typeof message.cursor === 'number' && Number.isInteger(message.cursor) ? message.cursor : 0;
     this.unsubscribe?.();
     this.sessionId = sessionId;
+    this.backlog = [];
+    this.replaying = true;
 
     // Subscribe first, then read the boundary: the other order would lose
     // every event that arrives between the two steps.
     this.unsubscribe = this.deps.bus.subscribe(sessionId, (event) => {
+      if (this.replaying) {
+        // The event arrives while the replay is running. It waits, because
+        // the replay may already carry it.
+        this.backlog.push(event);
+        return;
+      }
       if (event.seq > this.boundary) this.sendEvent(event);
     });
     this.boundary = this.deps.store.maxEventSeq(sessionId);
 
-    for (const row of this.deps.store.listEvents(sessionId, 500, cursor)) {
-      this.sendEvent(toHubEvent(row));
+    // The whole stream is replayed, not just the first page: a client that
+    // reconnects with a cursor must not miss the events behind it. The
+    // boundary keeps the replay and the live events apart, so an event is
+    // never delivered twice.
+    for (const row of this.deps.store.replayEvents(sessionId, 500)) {
+      if (row.seq > cursor && row.seq <= this.boundary) this.sendEvent(toHubEvent(row));
     }
+
+    // The events that arrived during the replay go out now, unless the
+    // replay already carried them.
+    this.replaying = false;
+    for (const event of this.backlog) {
+      if (event.seq > this.boundary) this.sendEvent(event);
+    }
+    this.backlog = [];
     this.send({ type: 'subscribed', sessionId, cursor: this.boundary });
   }
 
@@ -282,6 +307,7 @@ class HubSocket {
       kind: event.kind,
       payload: event.payload,
       createdAt: event.createdAt,
+      ...(event.degraded ? { degraded: true } : {}),
     });
   }
 
@@ -311,7 +337,7 @@ function toHubEvent(row: HubEventRow): HubEvent {
   return {
     seq: row.seq,
     sessionId: row.session_id,
-    kind: row.kind,
+    kind: row.kind as HubEventKindOrRaw,
     payload,
     createdAt: row.created_at,
   };
