@@ -52,4 +52,14 @@ export {
 } from './lifecycle.js';
 export type { HubHost, HubHostOptions } from './lifecycle.js';
 export { resolveHubCommandConfig, runHubCommand } from './cli.js';
+export {
+  ACP_PROTOCOL_VERSION,
+  AcpClient,
+  DEFAULT_ENV_ALLOW_LIST,
+} from './adapters/acp/client.js';
+export type {
+  AcpClientOptions,
+  AcpHandlers,
+  AcpInitializeResult,
+} from './adapters/acp/client.js';
 export type { HubCommandOptions } from './cli.js';

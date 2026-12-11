@@ -15,6 +15,13 @@ export const ErrorCode = {
   HubAlreadyRunning: 'HUB_ALREADY_RUNNING',
   HubStaticUnavailable: 'HUB_STATIC_UNAVAILABLE',
 
+  // The v1 ACP client talks to an untrusted agent process over stdio.
+  AcpTimeout: 'ACP_TIMEOUT',
+  AcpProtocol: 'ACP_PROTOCOL',
+  AcpRemote: 'ACP_REMOTE_ERROR',
+  AcpMethodNotFound: 'ACP_METHOD_NOT_FOUND',
+  AcpTransport: 'ACP_TRANSPORT',
+
   RepoNotFound: 'REPO_NOT_FOUND',
   RepoNotGit: 'REPO_NOT_GIT',
   RepoDirty: 'REPO_DIRTY',
