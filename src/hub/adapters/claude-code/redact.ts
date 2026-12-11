@@ -16,6 +16,11 @@
  * structured form, so a key that is masked in a log line is masked in an
  * object of the event stream as well.
  *
+ * The text path has to cope with the shapes a JSON document has: a quoted
+ * key ("GITHUB_TOKEN":"..."), a key whose quotes are escaped and a key whose
+ * letters are escaped. The bridge writes JSON to its output, so the text
+ * that reaches the log is JSON.
+ *
  * The rules are deliberately careful about what they call a secret. A field
  * that ends in KEY is not a secret on its own: "public_key" and "monkey" are
  * ordinary names, and masking them would only teach the reader to ignore
@@ -26,6 +31,9 @@
 
 /** What a masked value is replaced with. */
 export const REDACTED = '[redacted]';
+
+/** What a value is replaced with when it is too deep to be looked at. */
+export const TRUNCATED = '[truncated]';
 
 /**
  * The words that make the end of a name a secret.
@@ -50,14 +58,22 @@ const CONTAINS_SECRET = /(^|[^A-Za-z])SECRET([^A-Za-z]|$)/i;
 /** The name that is nothing but a key. */
 const ONLY_KEY = /^key$/i;
 
-/** The candidates of a name in a text: letters, digits, dots, dashes. */
-const NAME_CANDIDATE = /[A-Za-z0-9_.-]+/g;
+/** The candidates of a name in a text: letters, digits, dots, dashes, brackets. */
+const NAME_CANDIDATE = /[A-Za-z0-9_.[\]-]+/g;
 
-/** The separator between a name and its value. */
-const SEPARATOR = /^(\s*[:=]\s*)/;
+/**
+ * The separator between a name and its value.
+ *
+ * The closing quote of the key may stand between the name and the
+ * separator: in JSON the name is written "GITHUB_TOKEN":"value".
+ */
+const SEPARATOR = /^(\s*((?:\\")|["'])?\s*[:=]\s*)/;
 
-/** The value behind a name: quoted or plain. */
-const VALUE = /^("[^"]*"|'[^']*'|[^\s,;)}\]]+)/;
+/** A quoted value, with the escapes inside it. */
+const QUOTED_VALUE = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/;
+
+/** A value without quotes. */
+const PLAIN_VALUE = /^[^\s,;)}\]]+/;
 
 /** The values that are a secret by their own shape. */
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
@@ -81,6 +97,31 @@ const BEARER_TOKEN = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 /** The credentials inside a URL. */
 const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi;
 
+/** How deep the structured form is looked at. */
+const MAX_DEPTH = 32;
+
+/**
+ * The name as it is judged.
+ *
+ * The trailing noise of a name is dropped: a key that was written
+ * "GITHUB_TOKEN]" or "token " is still the name GITHUB_TOKEN.
+ */
+function normalizeName(name: string): string {
+  return name.replace(/[\s"'\])}>]+$/g, '').trim();
+}
+
+/**
+ * The name with its escaped letters read.
+ *
+ * A key may hide its letters behind unicode escapes; the name that is
+ * judged is the one the document means.
+ */
+function decodeUnicodeEscapes(name: string): string {
+  return name.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+}
+
 /**
  * True when the name of a field holds a secret.
  *
@@ -88,10 +129,15 @@ const URL_CREDENTIALS = /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi;
  * masked in a log line is masked in an object as well.
  */
 export function isSecretName(name: string): boolean {
-  if (SECRET_ENDING.test(name)) return true;
-  if (SECRET_COMPOUND.test(name)) return true;
-  if (CONTAINS_SECRET.test(name)) return true;
-  return ONLY_KEY.test(name);
+  const normalized = normalizeName(name);
+  if (SECRET_ENDING.test(normalized)) return true;
+  if (SECRET_COMPOUND.test(normalized)) return true;
+  if (CONTAINS_SECRET.test(normalized)) return true;
+  if (ONLY_KEY.test(normalized)) return true;
+  // A key whose letters are escaped is judged by the name it means.
+  const decoded = normalizeName(decodeUnicodeEscapes(name));
+  if (decoded !== normalized && isSecretName(decoded)) return true;
+  return false;
 }
 
 /**
@@ -99,7 +145,8 @@ export function isSecretName(name: string): boolean {
  *
  * The text is not parsed: the mask is applied to what it looks like, so a
  * diagnostic line that was never meant to be read by a human still cannot
- * carry a key out of the harness.
+ * carry a key out of the harness. A JSON document is text as well, and a
+ * quoted key is a name like any other.
  *
  * The mask is idempotent: text that was masked once is the same after a
  * second pass.
@@ -131,39 +178,64 @@ function maskNamedValues(text: string): string {
     const start = match.index;
     result += text.slice(index, start);
     const after = start + name.length;
+    if (!isSecretName(name)) {
+      result += name;
+      index = after;
+      NAME_CANDIDATE.lastIndex = after;
+      continue;
+    }
     const separator = SEPARATOR.exec(text.slice(after));
-    if (!separator || !isSecretName(name)) {
+    if (!separator) {
       result += name;
       index = after;
       NAME_CANDIDATE.lastIndex = after;
       continue;
     }
     const valueStart = after + separator[1].length;
-    // A value that is already masked is left alone: a second pass over the
-    // same text must not change it.
+    // A value that is already masked is left alone.
     if (text.startsWith(REDACTED, valueStart)) {
       result += name;
       index = after;
       NAME_CANDIDATE.lastIndex = after;
       continue;
     }
-    const value = VALUE.exec(text.slice(valueStart));
-    if (!value) {
+    const quoted = QUOTED_VALUE.exec(text.slice(valueStart));
+    if (quoted) {
+      const inner = quoted[1].slice(1, -1);
+      if (inner === REDACTED) {
+        result += name;
+        index = after;
+        NAME_CANDIDATE.lastIndex = after;
+        continue;
+      }
+      result += name + separator[1] + quoted[1][0] + REDACTED + quoted[1][quoted[1].length - 1];
+      index = valueStart + quoted[1].length;
+      NAME_CANDIDATE.lastIndex = index;
+      continue;
+    }
+    const plain = PLAIN_VALUE.exec(text.slice(valueStart));
+    if (!plain) {
       result += name;
       index = after;
       NAME_CANDIDATE.lastIndex = after;
       continue;
     }
     result += name + separator[1] + REDACTED;
-    index = valueStart + value[1].length;
+    index = valueStart + plain[0].length;
     NAME_CANDIDATE.lastIndex = index;
   }
   return result + text.slice(index);
 }
 
-/** Masks every secret in a value that is not text. */
+/**
+ * Masks every secret in a value that is not text.
+ *
+ * A value that is too deep to be looked at is not returned as it is: what
+ * is below the limit was never looked at, and what was never looked at
+ * cannot be declared free of secrets.
+ */
 export function redactValue(value: unknown, depth = 0): unknown {
-  if (depth > 12) return value;
+  if (depth > MAX_DEPTH) return TRUNCATED;
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map((entry) => redactValue(entry, depth + 1));
   if (value === null || typeof value !== 'object') return value;

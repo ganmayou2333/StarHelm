@@ -531,7 +531,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
       this.observed.add('session.prompt');
       this.emit('turn.finished', { sessionId, stopReason: turn.stopReason });
-      return { stopReason: turn.stopReason, raw: turn.raw };
+      // The answer of the harness is masked like everything else: it is
+      // carried into the event stream by the caller.
+      return { stopReason: turn.stopReason, raw: redactValue(turn.raw) };
     } catch (error) {
       this.emit('error', {
         sessionId,
