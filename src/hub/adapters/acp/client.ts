@@ -94,6 +94,28 @@ export interface AcpInitializeResult {
   authMethods: unknown;
 }
 
+/**
+ * What can be said about the exit of the agent.
+ *
+ * The exit of a process is a fact that has to be seen, not assumed: a
+ * harness that does not go away keeps working in the workspace of a
+ * session that is over. The two answers are kept apart on purpose - the
+ * agent process and the tree around it are two different things.
+ */
+export interface AcpExitConfirmation {
+  /** True when the exit of the agent process itself was seen. */
+  readonly exited: boolean;
+  /**
+   * True when the platform tool said that it took the whole tree down
+   * and the agent process was seen to be gone.
+   */
+  readonly treeConfirmed: boolean;
+  /** The exit code of the process, when it exited on its own. */
+  readonly exitCode: number | null;
+  /** The signal that ended the process, when there was one. */
+  readonly signal: string | null;
+}
+
 interface Pending {
   method: string;
   resolve: (value: unknown) => void;
@@ -134,8 +156,22 @@ export class AcpClient {
   private exitInfo: { code: number | null; signal: string | null } | null = null;
   /** The waiters that are told when the agent process is gone. */
   private exitWaiters: Array<() => void> = [];
-  /** True when the tree of the agent was taken down as a whole. */
+  /**
+   * True when the platform tool confirmed that it took the tree down.
+   *
+   * The tool is asked first and answers afterwards: an exit code of zero
+   * is the answer of the tool that the tree is gone. Nothing else counts
+   * as a confirmation.
+   */
   private treeKillConfirmed = false;
+  /** True when the tree of the agent was asked to go down. */
+  private treeKillRequested = false;
+  /** True when the platform tool answered about the tree. */
+  private treeKillSettled = false;
+  /** The waiters that are told what the platform tool said. */
+  private treeKillWaiters: Array<(confirmed: boolean) => void> = [];
+  /** The listeners that are told when the agent process is gone. */
+  private exitListeners: Array<(info: { code: number | null; signal: string | null }) => void> = [];
 
   private constructor(child: ChildProcessWithoutNullStreams, options: AcpClientOptions) {
     this.child = child;
@@ -286,14 +322,82 @@ export class AcpClient {
     });
   }
 
+  /**
+   * Waits for the exit of the agent and for the answer of the platform
+   * tool about its tree.
+   *
+   * The answer says what may be claimed and what may not: the agent
+   * process is one thing, the tree around it is another. A tree that was
+   * only asked to go down is not a tree that is gone.
+   */
+  async confirmExit(timeoutMs: number): Promise<AcpExitConfirmation> {
+    const exited = await this.waitForExit(timeoutMs);
+    const treeConfirmed = exited ? await this.waitForTreeKill(timeoutMs) : false;
+    return {
+      exited,
+      treeConfirmed,
+      exitCode: this.exitInfo?.code ?? null,
+      signal: this.exitInfo?.signal ?? null,
+    };
+  }
+
+  /**
+   * Registers a listener for the exit of the agent process.
+   *
+   * A bridge that dies on its own has to be reported: the session would
+   * otherwise stay alive in the wall of the hub while nothing works in it
+   * any more.
+   */
+  onProcessExit(listener: (info: { code: number | null; signal: string | null }) => void): () => void {
+    this.exitListeners.push(listener);
+    return () => {
+      const index = this.exitListeners.indexOf(listener);
+      if (index >= 0) this.exitListeners.splice(index, 1);
+    };
+  }
+
+  /** Waits for the answer of the platform tool about the tree. */
+  private waitForTreeKill(timeoutMs: number): Promise<boolean> {
+    if (this.treeKillSettled) return Promise.resolve(this.treeKillConfirmed);
+    if (!this.treeKillRequested) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.treeKillWaiters = this.treeKillWaiters.filter((waiter) => waiter !== notify);
+        resolve(false);
+      }, timeoutMs);
+      timer.unref?.();
+      const notify = (confirmed: boolean): void => {
+        clearTimeout(timer);
+        resolve(confirmed);
+      };
+      this.treeKillWaiters.push(notify);
+    });
+  }
+
   /** The exit of the agent process, when it was seen. */
   get exit(): { code: number | null; signal: string | null } | null {
     return this.exitInfo;
   }
 
-  /** True when the whole tree of the agent was taken down, not only it. */
+  /**
+   * True when the whole tree of the agent was taken down, not only it.
+   *
+   * The answer comes from the platform tool: a tree that was only asked
+   * to go down is not a tree that is gone.
+   */
   get treeKilled(): boolean {
     return this.treeKillConfirmed;
+  }
+
+  /**
+   * True when the tree of the agent was asked to go down.
+   *
+   * The answer is a fact about what the hub did, not about what happened:
+   * a process that reported its exit is not asked again, because its
+   * number may belong to another process by now.
+   */
+  get treeKillAsked(): boolean {
+    return this.treeKillRequested;
   }
 
   /**
@@ -302,10 +406,21 @@ export class AcpClient {
    * On Windows the platform tool does it, because it knows the children of
    * the process; on the other systems the agent leads its own process group
    * and the group is killed at once.
+   *
+   * Two rules hold here. The tool is asked first and answers afterwards:
+   * the confirmation comes from its exit code, not from the fact that it
+   * was started. And a process that is already gone is not touched again:
+   * its number may belong to another process by now, and the platform
+   * tool would take that one down.
    */
   private killTree(): void {
     const pid = this.child.pid;
     if (pid === undefined) return;
+    // The process reported its exit already: the number may be used by
+    // another process now, and that one must not be killed.
+    if (this.exitInfo !== null) return;
+    if (this.treeKillRequested) return;
+    this.treeKillRequested = true;
     if (process.platform === 'win32') {
       try {
         const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
@@ -318,9 +433,14 @@ export class AcpClient {
           } catch {
             // The process is already gone.
           }
+          this.settleTreeKill(false);
+        });
+        killer.on('exit', (code) => {
+          // The tool says what it did: an exit code of zero means that
+          // the tree was taken down.
+          this.settleTreeKill(code === 0);
         });
         killer.unref();
-        this.treeKillConfirmed = true;
         return;
       } catch {
         // The platform tool is not there; the process itself is killed.
@@ -330,13 +450,30 @@ export class AcpClient {
       if (process.platform !== 'win32') {
         // A negative pid is the process group of the agent.
         process.kill(-pid, 'SIGKILL');
-        this.treeKillConfirmed = true;
+        this.settleTreeKill(true);
         return;
       }
       this.child.kill('SIGKILL');
+      this.settleTreeKill(false);
     } catch {
       // The process is already gone.
+      this.settleTreeKill(false);
     }
+  }
+
+  /**
+   * Remembers what the platform tool said about the tree.
+   *
+   * The first answer counts: a tool that could not be started answers
+   * nothing, and a tool that failed answers that it failed.
+   */
+  private settleTreeKill(confirmed: boolean): void {
+    if (this.treeKillSettled) return;
+    this.treeKillSettled = true;
+    this.treeKillConfirmed = confirmed;
+    const waiters = this.treeKillWaiters;
+    this.treeKillWaiters = [];
+    for (const waiter of waiters) waiter(confirmed);
   }
 
   /**
@@ -495,6 +632,11 @@ export class AcpClient {
     const waiters = this.exitWaiters;
     this.exitWaiters = [];
     for (const waiter of waiters) waiter();
+    // The listeners hear about the exit as well: a bridge that dies on
+    // its own has to be reported to the hub.
+    const listeners = this.exitListeners;
+    this.exitListeners = [];
+    for (const listener of listeners) listener({ code, signal });
     this.fail(new StarHelmError(ErrorCode.AcpTransport, 'the agent process exited', {
       code,
       signal,

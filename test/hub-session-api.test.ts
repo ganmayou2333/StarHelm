@@ -361,3 +361,39 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<vo
   }
   throw new Error('timed out waiting for the condition');
 }
+
+test('deleting a session takes its unconfirmed exit with it', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  // The harness does not report its exit: nobody saw it go.
+  hub.adapter.stopResult = { exited: false, scope: 'none', exitCode: null, signal: null };
+  await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const listed = await fetch(hub.url + '/api/sessions', { headers: headers(hub.token) });
+  const listedBody = (await listed.json()) as { blockers: unknown[] };
+  assert.equal(listedBody.blockers.length, 1, 'the unconfirmed exit blocks the new sessions');
+
+  const removed = await fetch(hub.url + '/api/sessions/' + id + '?confirm=true', {
+    method: 'DELETE',
+    headers: headers(hub.token),
+  });
+  assert.equal(removed.status, 200, 'a session that is over can be deleted');
+
+  const allowed = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: '{}',
+  });
+  assert.equal(
+    allowed.status,
+    201,
+    'the blocker is gone with the session: the hub is not locked',
+  );
+});

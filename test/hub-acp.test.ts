@@ -212,3 +212,52 @@ test('cancel interrupts the running turn', async (t) => {
   assert.equal(updates.length, 1);
   assert.equal(updates[0].update.sessionUpdate, 'cancelled');
 });
+
+test('a process that reported its exit is not killed again', async (t) => {
+  // The agent leaves right away: its number may belong to another
+  // process by the time the hub stops the session.
+  const client = AcpClient.start({
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+    timeoutMs: 5000,
+  });
+  t.after(() => client.stop());
+  await wait(500);
+  assert.notEqual(client.exit, null, 'the exit of the process was seen');
+
+  client.stop();
+
+  assert.equal(client.treeKillAsked, false, 'the number of a process that is gone is not used again');
+  const confirmation = await client.confirmExit(1000);
+  assert.equal(confirmation.exited, true);
+  assert.equal(
+    confirmation.treeConfirmed,
+    false,
+    'a tree that was not taken down is not confirmed',
+  );
+});
+
+test('the exit of the tree is confirmed only when the platform tool says so', async (t) => {
+  const client = AcpClient.start({
+    command: process.execPath,
+    args: ['-e', 'setTimeout(() => {}, 60000)'],
+    timeoutMs: 5000,
+  });
+  t.after(() => client.stop());
+
+  client.stop();
+  assert.equal(
+    client.treeKilled,
+    false,
+    'the tree is not confirmed before the platform tool answered',
+  );
+  const confirmation = await client.confirmExit(10_000);
+
+  assert.equal(confirmation.exited, true, 'the exit of the agent was seen');
+  assert.equal(client.treeKillAsked, true, 'the tree was asked to go down');
+  assert.equal(
+    confirmation.treeConfirmed,
+    true,
+    'the platform tool confirmed that it took the tree down',
+  );
+});

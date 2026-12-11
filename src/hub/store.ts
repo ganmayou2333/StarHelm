@@ -219,6 +219,11 @@ export class HubStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       this.db.prepare('DELETE FROM session_events WHERE session_id = ?').run(id);
+      // The exit evidence goes with the session. A session that is gone
+      // cannot be asked about its exit any more, and an evidence that
+      // stays behind would block the new sessions for ever: nobody could
+      // take it away, because the session it belongs to is not there.
+      this.db.prepare('DELETE FROM session_exit_evidence WHERE session_id = ?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       this.db.exec('COMMIT');
       this.reservedSeq.delete(id);

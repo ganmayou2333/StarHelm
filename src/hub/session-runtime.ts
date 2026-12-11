@@ -58,6 +58,13 @@ export const SessionReason = {
    * a termination.
    */
   Terminated: 'TERMINATED',
+  /**
+   * The harness fell over.
+   *
+   * The bridge of the harness died on its own: nobody asked it to stop,
+   * and the session ends with it.
+   */
+  Crashed: 'CRASHED',
   /** The hub does not know why the session ended. */
   Unknown: 'UNKNOWN',
 } as const;
@@ -75,7 +82,7 @@ export type SessionStopInitiator = 'user' | 'host';
  * "terminated" means the hub had to take the process down, because the
  * harness did not listen in time.
  */
-export type SessionStopMode = 'graceful' | 'terminated';
+export type SessionStopMode = 'graceful' | 'terminated' | 'crashed';
 
 /**
  * The evidence of the exit of a session (M1-6).
@@ -291,6 +298,13 @@ export class SessionRuntime {
       return;
     }
 
+    // The harness may have fallen over while it was coming up: the exit
+    // was written down already, and the session does not come to life.
+    if (this.exits.has(sessionId)) {
+      this.logger('会话 ' + sessionId + ' 在启动期间结束了。');
+      return;
+    }
+
     // A handshake that asked for a permission keeps that state: the
     // session waits for the answer instead of running on.
     if (entry.state !== 'waiting_approval') entry.state = 'running';
@@ -441,7 +455,10 @@ export class SessionRuntime {
       reason,
       mode,
       durationMs: Date.now() - startedAt,
-      processTreeConfirmed: result.exited,
+      // Only the whole tree can be called confirmed: the exit of the
+      // harness process alone says nothing about the processes it left
+      // behind.
+      processTreeConfirmed: result.scope === 'harness-process-tree',
       confirmedScope: result.exited ? result.scope : 'none',
       exitCode: result.exitCode,
       signal: result.signal,
@@ -543,6 +560,11 @@ export class SessionRuntime {
       if (this.exits.has(sessionId)) return;
       if (!entry) return;
       if (entry.state === 'stopping') return;
+      const payload = asRecord(event.payload);
+      if (payload.reason === 'crashed') {
+        this.finishCrashed(sessionId, payload);
+        return;
+      }
       this.finish(sessionId, SessionReason.Exited);
       return;
     }
@@ -562,6 +584,41 @@ export class SessionRuntime {
     this.running.delete(sessionId);
     this.setStatus(sessionId, 'exited');
     this.reportExit(sessionId, { reason: 'exited', code: reason });
+  }
+
+  /**
+   * Ends a session whose harness fell over.
+   *
+   * The bridge of the harness died on its own: nobody asked it to stop,
+   * and the session ends with it. The evidence of the exit is written
+   * down like the evidence of a stop, because the same question follows:
+   * is the harness really gone? The bridge process is - that is how the
+   * hub knows it fell - but its children are unknown, so the exit of the
+   * tree is not confirmed and the new sessions wait for the person.
+   */
+  private finishCrashed(sessionId: string, payload: Record<string, unknown>): void {
+    const evidence: SessionExitEvidence = {
+      sessionId,
+      initiator: 'host',
+      reason: SessionReason.Crashed,
+      mode: 'crashed',
+      durationMs: 0,
+      processTreeConfirmed: false,
+      confirmedScope: 'harness-process',
+      exitCode: typeof payload.exitCode === 'number' ? payload.exitCode : null,
+      signal: typeof payload.signal === 'string' ? payload.signal : null,
+      recordedAt: this.now().toISOString(),
+      acknowledged: false,
+    };
+    this.running.delete(sessionId);
+    this.setStatus(sessionId, 'failed');
+    this.recordEvidence(evidence);
+    this.reportExit(sessionId, {
+      reason: 'crashed',
+      code: SessionReason.Crashed,
+      exit: evidence,
+    });
+    this.logger('会话 ' + sessionId + ' 的执行代理崩溃了，新会话被阻止。');
   }
 
   /**
@@ -640,4 +697,16 @@ function reasonOf(error: unknown): SessionReasonCode {
     if (error.code === ErrorCode.AcpTimeout) return SessionReason.TransportFailed;
   }
   return SessionReason.Unknown;
+}
+
+/**
+ * The body of an event, as an object.
+ *
+ * A body that is not an object carries no fields to read: an empty object
+ * is what such a body means here.
+ */
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }

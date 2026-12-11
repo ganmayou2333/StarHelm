@@ -329,6 +329,23 @@ interface AcpHandlersShape {
   requestPermission?: (params: unknown) => Promise<unknown>;
 }
 
+/**
+ * What the host decided about a permission request.
+ *
+ * The decision is part of the stream: what was answered to the harness
+ * is a fact the person in front of the screen has to be able to see.
+ */
+export interface PermissionDecision {
+  /** The outcome that went back to the harness. */
+  readonly outcome: 'selected' | 'cancelled';
+  /** The option that was picked, when one was picked. */
+  readonly optionId?: string;
+  /** The kind of the option that was picked. */
+  readonly kind?: string;
+  /** Why the request was refused, when it was refused. */
+  readonly reason?: string;
+}
+
 /** The Claude Code adapter. */
 export class ClaudeCodeAdapter implements AgentAdapter {
   readonly id = CLAUDE_CODE_HARNESS;
@@ -460,6 +477,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // The events of this session go to the caller of start, and to the
     // listeners of the adapter itself.
     const unsubscribeEvents = options.onEvent ? this.onEvent(options.onEvent) : undefined;
+    // Whether the session is on its way out. A bridge that is taken down
+    // on purpose is not a bridge that crashed.
+    let stopping = false;
+    // The session of the harness, as soon as the handshake gave it a name.
+    let crashSessionId = '';
+    // A bridge that dies on its own is reported: the session ends with
+    // it, and the hub writes the evidence of the exit down.
+    const unsubscribeExit = client.onProcessExit((info) => {
+      if (stopping) return;
+      stopping = true;
+      this.emit('session.exited', {
+        sessionId: crashSessionId,
+        reason: 'crashed',
+        exitCode: info.code,
+        signal: info.signal,
+      });
+    });
 
     try {
       const init = await client.initialize();
@@ -496,6 +530,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       this.observed.add('session.new');
       this.emit('session.created', { sessionId, cwd, harness: CLAUDE_CODE_HARNESS });
       this.log('会话已建立：' + sessionId + '（工作目录 ' + cwd + '）。');
+      // The crash of the bridge is reported with the session it belongs
+      // to: the session that is left behind in the wall is the one that
+      // has to end.
+      crashSessionId = sessionId;
 
       return {
         sessionId,
@@ -505,27 +543,34 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           this.observed.add('session.cancel');
         },
         stop: async (): Promise<AdapterStopResult> => {
+          stopping = true;
           unsubscribe();
           unsubscribeEvents?.();
+          unsubscribeExit();
           terminal?.close();
           // The tree of the bridge goes down first, then the exit of the
-          // bridge itself is waited for: the answer says whether the exit
-          // is confirmed.
+          // bridge itself is waited for: the answer says what may be
+          // claimed - the process, or the whole tree, or nothing.
           client.stop();
-          const exited = await client.waitForExit(this.options.exitTimeoutMs ?? 5000);
-          const exit = client.exit;
+          const confirmation = await client.confirmExit(this.options.exitTimeoutMs ?? 5000);
           this.emit('session.exited', { sessionId, reason: 'stopped' });
           return {
-            exited,
-            scope: exited ? (client.treeKilled ? 'harness-process-tree' : 'harness-process') : 'none',
-            exitCode: exit?.code ?? null,
-            signal: exit?.signal ?? null,
+            exited: confirmation.exited,
+            scope: confirmation.exited
+              ? confirmation.treeConfirmed
+                ? 'harness-process-tree'
+                : 'harness-process'
+              : 'none',
+            exitCode: confirmation.exitCode,
+            signal: confirmation.signal,
           };
         },
       };
     } catch (error) {
+      stopping = true;
       unsubscribe();
       unsubscribeEvents?.();
+      unsubscribeExit();
       terminal?.close();
       client.stop();
       // The diagnostics of the bridge are kept for the operator, but masked:
@@ -687,9 +732,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           }
         : {}),
       requestPermission: async (params: unknown) => {
-        this.emit('permission.requested', params);
+        const decision = decidePermission(params);
+        // The decision goes into the stream: what was answered to the
+        // harness is a fact the person in front of the screen can see.
+        this.emit('permission.requested', withDecision(params, decision));
         if (this.options.permissionPolicy) return this.options.permissionPolicy(params);
-        return allowOnce(params);
+        return {
+          outcome: {
+            outcome: decision.outcome,
+            ...(decision.optionId ? { optionId: decision.optionId } : {}),
+          },
+        };
       },
     };
   }
@@ -767,21 +820,38 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 }
 
 /**
- * Answers a permission request with the first allowance the agent offered.
+ * Answers a permission request with the one time allowance the agent
+ * offered.
  *
- * A plain session lets the harness decide, as the permission model of the hub
- * says: the request is recorded, and the write inside the workspace is
- * allowed. A session that wants to ask the user passes a policy of its own.
+ * The host does not hand out a lasting permission on its own. A request
+ * that offers "always" and nothing else is refused: answering it with the
+ * lasting option would give the harness more than the person in front of
+ * the screen agreed to. The refusal is reported in the stream, so the
+ * decision is visible instead of silent.
+ *
+ * A session that wants to ask the person passes a policy of its own; then
+ * the policy answers and the host does not decide anything.
  */
-function allowOnce(params: unknown): unknown {
+function decidePermission(params: unknown): PermissionDecision {
   const options = (params ?? {}) as { options?: Array<{ optionId?: string; kind?: string }> };
   const offered = Array.isArray(options.options) ? options.options : [];
-  const preferred =
-    offered.find((entry) => entry.kind === 'allow_once' && entry.optionId) ??
-    offered.find((entry) => entry.kind === 'allow_always' && entry.optionId) ??
-    offered.find((entry) => entry.optionId);
-  if (!preferred?.optionId) return { outcome: { outcome: 'cancelled' } };
-  return { outcome: { outcome: 'selected', optionId: preferred.optionId } };
+  const once = offered.find((entry) => entry.kind === 'allow_once' && entry.optionId);
+  if (once?.optionId) {
+    return { outcome: 'selected', optionId: once.optionId, kind: 'allow_once' };
+  }
+  const lasting = offered.some((entry) => entry.kind === 'allow_always' && entry.optionId);
+  return {
+    outcome: 'cancelled',
+    reason: lasting
+      ? 'the harness only offered a lasting permission; the host does not grant one by itself'
+      : 'the harness offered no one time permission',
+  };
+}
+
+/** The request of the harness with the decision of the host in it. */
+function withDecision(params: unknown, decision: PermissionDecision): Record<string, unknown> {
+  const body = isRecord(params) ? { ...params } : {};
+  return { ...body, decision };
 }
 
 /** Reads a file of the workspace. */

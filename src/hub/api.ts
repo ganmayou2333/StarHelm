@@ -487,8 +487,9 @@ async function stopSession(id: string, deps: ApiDeps): Promise<ApiResponse> {
  * barrier that blocks the new sessions is lifted.
  */
 async function acknowledgeExit(id: string, deps: ApiDeps): Promise<ApiResponse> {
-  const session = deps.store.getSession(id);
-  if (!session) throw notFound('session', id);
+  // The evidence is what is acknowledged, not the session: an exit that
+  // was never confirmed has to be takeable away even when the session it
+  // belongs to is gone.
   const evidence = deps.store.getExitEvidence(id);
   if (!evidence) {
     fail(ErrorCode.HubNotFound, 'the session has no exit evidence', { sessionId: id });
