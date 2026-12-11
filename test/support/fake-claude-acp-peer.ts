@@ -14,8 +14,13 @@ import { createInterface } from 'node:readline';
  *   unauthenticated the bridge answers auth/status without an identity
  *   unknown        the bridge answers auth/status with "unknown"
  *   noauth         the bridge does not know auth/status at all
+ *   noanswer       the bridge never answers auth/status
  *   pushonly       the bridge only pushes _auth/status_update
  *   pushacp        the bridge only pushes auth/status_update
+ *   minimal        the bridge announces only { loadSession: false }
+ *   secret         the bridge streams a secret into the event stream
+ *   terminal       the bridge asks for a terminal
+ *   remoteerror    the bridge answers session/prompt with a secret in it
  *   crash          the bridge leaves right after the handshake
  *
  * FAKE_CLAUDE_ENV_DUMP names a file the environment of the bridge is written
@@ -66,13 +71,19 @@ async function runPrompt(id: unknown, params: any): Promise<void> {
       sessionId: params?.sessionId,
       update: {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'working on it' },
+        content: {
+          type: 'text',
+          text:
+            mode === 'secret'
+              ? 'the key is sk-live-abcdef0123456789 and GITHUB_TOKEN=ghp_abcdefghijklmnopqrst'
+              : 'working on it',
+        },
       },
     },
   });
   const write = await ask('fs/write_text_file', {
     sessionId: params?.sessionId,
-    path: 'notes.txt',
+    path: process.env.FAKE_CLAUDE_WRITE_PATH ?? 'notes.txt',
     content: 'written by the agent',
   });
   const outside = await ask('fs/write_text_file', {
@@ -88,7 +99,15 @@ async function runPrompt(id: unknown, params: any): Promise<void> {
       { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
     ],
   });
-  respond(id, { stopReason: 'end_turn', echo: { write, outside, permission } });
+  const terminal =
+    mode === 'terminal'
+      ? await ask('terminal/create', {
+          sessionId: params?.sessionId,
+          command: process.execPath,
+          args: ['-e', 'console.log("from the terminal")'],
+        })
+      : undefined;
+  respond(id, { stopReason: 'end_turn', echo: { write, outside, permission, terminal } });
 }
 
 async function handle(message: any): Promise<void> {
@@ -106,7 +125,10 @@ async function handle(message: any): Promise<void> {
     case 'initialize':
       respond(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, _meta: { authStatus: {} } },
+        agentCapabilities:
+          mode === 'minimal'
+            ? { loadSession: false }
+            : { loadSession: true, _meta: { authStatus: {} } },
         authMethods: [
           {
             id: 'claude-ai-login',
@@ -126,6 +148,9 @@ async function handle(message: any): Promise<void> {
     case 'auth/status':
       if (mode === 'noauth' || mode === 'pushonly' || mode === 'pushacp') {
         respondError(id, -32601, 'unknown method auth/status');
+        return;
+      }
+      if (mode === 'noanswer') {
         return;
       }
       if (mode === 'unauthenticated') {
@@ -152,6 +177,14 @@ async function handle(message: any): Promise<void> {
       respond(id, { sessionId: 'sess-fake-claude-1', cwd: message.params?.cwd });
       return;
     case 'session/prompt':
+      if (mode === 'remoteerror') {
+        respondError(
+          id,
+          -32000,
+          'the turn failed with GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwx',
+        );
+        return;
+      }
       await runPrompt(id, message.params);
       return;
     case 'session/cancel':

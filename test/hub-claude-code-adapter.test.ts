@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -40,6 +40,8 @@ interface Options {
   env?: Record<string, string>;
   probeVersion?: boolean;
   permissionPolicy?: (params: unknown) => Promise<unknown>;
+  terminal?: { policy: (command: { command: string; args: readonly string[] }) => Promise<boolean> };
+  authProbeTimeoutMs?: number;
 }
 
 function harness(t: { after(fn: () => void | Promise<void>): void }, options: Options = {}): Harness {
@@ -54,6 +56,10 @@ function harness(t: { after(fn: () => void | Promise<void>): void }, options: Op
     timeoutMs: 15_000,
     logger: (line) => logs.push(line),
     ...(options.permissionPolicy ? { permissionPolicy: options.permissionPolicy } : {}),
+    ...(options.terminal ? { terminal: options.terminal } : {}),
+    ...(options.authProbeTimeoutMs !== undefined
+      ? { authProbeTimeoutMs: options.authProbeTimeoutMs }
+      : {}),
   });
   t.after(() => {
     try {
@@ -113,8 +119,10 @@ test('the handshake probes the login state, the features and the login methods',
   assert.equal(capabilities.loginState.label, 'Anthropic API key');
   assert.equal(capabilities.loginState.detail, 'ANTHROPIC_API_KEY');
   assert.equal(capabilities.loginState.account?.email, 'probe@example.invalid');
-  assert.equal(capabilities.features['auth.status'], true);
-  assert.equal(capabilities.features['auth.push'], true);
+  assert.equal(capabilities.features['auth.status'], false, 'the bridge announced no auth.status');
+  assert.equal(capabilities.features['auth.push'], true, 'the bridge announced the auth push');
+  assert.equal(capabilities.serves['permission.request'], true);
+  assert.equal(capabilities.serves['terminal'], false);
   assert.deepEqual(capabilities.authMethods, ['claude-ai-login', 'console-login']);
 });
 
@@ -341,4 +349,162 @@ test('the secrets of a text are masked', () => {
   assert.doesNotMatch(masked, /eyJhbGciOiJIUzI1NiJ9/);
   assert.match(masked, /\[redacted\]/);
   assert.ok(masked.includes('https://user:[redacted]@example.com'), masked);
+});
+
+test('the credentials of the common shapes are masked, whatever their case', () => {
+  const masked = redact(
+    [
+      'NPM_TOKEN=npm_abcdefghijklmnopqrstuvwx',
+      'GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz',
+      'apiKey: "sk-live-abcdef0123456789"',
+      'x-api-key: abcdef0123456789abcdef',
+      'github_token=ghp_0123456789abcdefghijklmnop',
+      'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      'DATABASE_PASSWORD=hunter2',
+      'ANTHROPIC_AUTH_TOKEN=sk-ant-abcdefghijklmnop',
+    ].join('\n'),
+  );
+
+  assert.doesNotMatch(masked, /npm_abcdefghijklmnopqrstuvwx/);
+  assert.doesNotMatch(masked, /ghp_abcdefghijklmnopqrstuvwxyz/);
+  assert.doesNotMatch(masked, /sk-live-abcdef0123456789/);
+  assert.doesNotMatch(masked, /abcdef0123456789abcdef/);
+  assert.doesNotMatch(masked, /ghp_0123456789abcdefghijklmnop/);
+  assert.doesNotMatch(masked, /wJalrXUtnFEMI/);
+  assert.doesNotMatch(masked, /hunter2/);
+  assert.doesNotMatch(masked, /sk-ant-abcdefghijklmnop/);
+});
+
+test('a secret that reaches the event stream is masked there', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'secret' });
+  t.after(async () => session.stop());
+
+  await session.prompt('write the file');
+
+  const streamed = JSON.stringify(h.events);
+  assert.doesNotMatch(streamed, /sk-live-abcdef0123456789/);
+  assert.doesNotMatch(streamed, /ghp_abcdefghijklmnopqrst/);
+  assert.match(streamed, /\[redacted\]/);
+});
+
+test('an error that carries a secret is masked before it is thrown', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'remoteerror' });
+  t.after(async () => session.stop());
+
+  await assert.rejects(
+    () => session.prompt('write the file'),
+    (error: any) => {
+      assert.equal(error.code, 'ACP_REMOTE_ERROR');
+      assert.doesNotMatch(error.message, /ghp_abcdefghijklmnopqrstuvwx/);
+      assert.match(error.message, /\[redacted\]/);
+      return true;
+    },
+  );
+});
+
+test('a link out of the workspace is refused', async (t) => {
+  const h = harness(t);
+  const outside = mkdtempSync(path.join(tmpdir(), 'starhelm-claude-outside-'));
+  t.after(() => {
+    try {
+      rmSync(outside, { recursive: true, force: true });
+    } catch {
+      // Best effort on Windows.
+    }
+  });
+  const link = path.join(h.workspace, 'out');
+  try {
+    symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    t.skip('the system does not allow a link here: ' + String(error));
+    return;
+  }
+
+  const { session } = await startSession(h, {
+    mode: 'authenticated',
+    env: { FAKE_CLAUDE_WRITE_PATH: 'out/escaped.txt' },
+  });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  const echo = (turn.raw as { echo: { write: { error?: { message?: string } } } }).echo;
+  assert.ok(echo.write.error, 'the write through the link was refused');
+  assert.equal(existsSync(path.join(outside, 'escaped.txt')), false);
+});
+
+test('the terminal is off unless the host turns it on', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'terminal' });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  const echo = (turn.raw as { echo: { terminal: { error?: { code?: number } } } }).echo;
+  assert.equal(echo.terminal.error?.code, -32601, 'the harness was told there is no terminal');
+  assert.equal(h.adapter.capabilities().serves['terminal'], false);
+});
+
+test('the terminal runs a command only when the host approves it', async (t) => {
+  const approved: string[] = [];
+  const h = harness(t, {
+    terminal: {
+      policy: async (command) => {
+        approved.push(command.command);
+        return true;
+      },
+    },
+  });
+  const { session } = await startSession(h, { mode: 'terminal' });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  const echo = (turn.raw as { echo: { terminal: { error?: { code?: number } } } }).echo;
+  assert.equal(echo.terminal.error, undefined, 'the command ran');
+  assert.equal(approved.length, 1, 'the host was asked');
+  assert.equal(h.adapter.capabilities().serves['terminal'], true);
+});
+
+test('a command the host refuses never starts', async (t) => {
+  const h = harness(t, {
+    terminal: {
+      policy: async () => false,
+    },
+  });
+  const { session } = await startSession(h, { mode: 'terminal' });
+  t.after(async () => session.stop());
+
+  const turn = await session.prompt('write the file');
+
+  const echo = (turn.raw as { echo: { terminal: { error?: { message?: string } } } }).echo;
+  assert.ok(echo.terminal.error, 'the command was refused');
+  assert.match(echo.terminal.error?.message ?? '', /not approved/);
+});
+
+test('a bridge that does not answer the login state does not hold the session up', async (t) => {
+  const h = harness(t, { authProbeTimeoutMs: 300 });
+  const started = Date.now();
+
+  const { session } = await startSession(h, { mode: 'noanswer' });
+  t.after(async () => session.stop());
+
+  assert.ok(Date.now() - started < 10_000, 'the session started without waiting for the answer');
+  assert.equal(h.adapter.capabilities().loginState.state, 'unknown');
+});
+
+test('the capability declaration is what the bridge announced', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'minimal' });
+  t.after(async () => session.stop());
+
+  const capabilities = h.adapter.capabilities();
+
+  assert.equal(capabilities.features['session.load'], false, 'the bridge announced no session.load');
+  assert.equal(capabilities.features['auth.status'], false, 'the bridge announced no auth.status');
+  assert.equal(capabilities.features['auth.push'], false, 'the bridge announced no auth.push');
+  assert.equal(capabilities.serves['terminal'], false);
+  assert.equal(capabilities.serves['fs.readTextFile'], true);
 });

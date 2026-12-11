@@ -8,7 +8,8 @@ import { normalizeEvent } from '../../event-model.js';
 import { ACP_PROTOCOL_VERSION, AcpClient, DEFAULT_ENV_ALLOW_LIST } from '../acp/client.js';
 import { authMethodIds, loginStateFromAcpStatus, loginStateFromAuthStatus } from './auth.js';
 import { redact, redactValue } from './redact.js';
-import { TerminalService } from './terminal.js';
+import { TerminalService, type TerminalCommand } from './terminal.js';
+import { displayPath, isInside, resolveRealPath } from './workspace.js';
 import type {
   AdapterCapabilities,
   AdapterEvent,
@@ -97,6 +98,19 @@ export interface ClaudeCodeAdapterOptions {
   readonly envAllowList?: readonly string[];
   /** Prints one line about the session. Every line is masked first. */
   readonly logger?: (line: string) => void;
+  /**
+   * The terminal of the session.
+   *
+   * The terminal is off unless a host turns it on. A plain session does not
+   * run commands, and the permission model of the hub asks for commands to
+   * be cut off from the network by default, which this card does not
+   * implement. A host that wants the terminal says so and approves every
+   * command itself; a command that is not approved never starts.
+   */
+  readonly terminal?: {
+    /** Approves one command of the harness. */
+    readonly policy: (command: TerminalCommand) => Promise<boolean>;
+  };
   /**
    * Answers the permission requests of the harness.
    *
@@ -285,7 +299,14 @@ export async function probeBridgeVersion(
   return version;
 }
 
-/** Reads the features out of what the agent announced. */
+/**
+ * Reads the features out of what the agent announced.
+ *
+ * Only what the agent said is here. The methods of the confirmed protocol
+ * version are there because the handshake confirmed that version; every
+ * other entry comes from the announcement of the agent itself. A capability
+ * the agent never announced is not in this list, however useful it would be.
+ */
 function readFeatures(capabilities: Record<string, unknown>): Record<string, boolean> {
   const meta = isRecord(capabilities._meta) ? capabilities._meta : {};
   const auth = isRecord(capabilities.auth) ? capabilities.auth : {};
@@ -294,12 +315,22 @@ function readFeatures(capabilities: Record<string, unknown>): Record<string, boo
     'session.prompt': true,
     'session.cancel': true,
     'session.load': capabilities.loadSession === true,
+    'auth.status': auth.status === true,
+    'auth.push': meta.authStatus !== undefined,
+  };
+}
+
+/**
+ * Reads what the host answers the harness with.
+ *
+ * The other half of the declaration: the harness asks, the host decides.
+ */
+function readServes(terminal: boolean): Record<string, boolean> {
+  return {
     'fs.readTextFile': true,
     'fs.writeTextFile': true,
-    'terminal': true,
+    'terminal': terminal,
     'permission.request': true,
-    'auth.status': auth.status === true || meta.authStatus !== undefined,
-    'auth.push': meta.authStatus !== undefined,
   };
 }
 
@@ -346,6 +377,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       transport: 'acp',
       protocolVersion: this.protocolVersion,
       features: { ...this.features },
+      serves: readServes(this.options.terminal !== undefined),
       authMethods: [...this.methods],
       loginState: this.login,
       command: { command: this.bridge.command, args: [...this.bridge.args] },
@@ -382,10 +414,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     }
 
     const target = spawnTarget(this.bridge.command, this.bridge.args);
-    const terminal = new TerminalService({
-      cwd,
-      ...(options.env ? { env: options.env } : {}),
-    });
+    // The workspace is resolved before it is used: a junction inside it may
+    // point somewhere else, and the session may only touch what really lies
+    // inside the workspace.
+    const workspace = resolveRealPath(cwd);
+    const terminal = this.options.terminal
+      ? new TerminalService({
+          cwd: workspace,
+          policy: this.options.terminal.policy,
+          ...(options.env ? { env: options.env } : {}),
+        })
+      : undefined;
     const client = AcpClient.start({
       command: target.command,
       args: target.args,
@@ -396,7 +435,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         ...(this.options.envAllowList ?? CLAUDE_CODE_ENV_ALLOW_LIST),
       ],
       timeoutMs: this.options.timeoutMs ?? 120_000,
-      handlers: this.buildHandlers(cwd, terminal),
+      handlers: this.buildHandlers(workspace, terminal),
     });
 
     const unsubscribe = client.onNotification((method, params) => {
@@ -451,7 +490,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         stop: async () => {
           unsubscribe();
           unsubscribeEvents?.();
-          terminal.close();
+          terminal?.close();
           client.stop();
           this.emit('session.exited', { sessionId, reason: 'stopped' });
         },
@@ -459,7 +498,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     } catch (error) {
       unsubscribe();
       unsubscribeEvents?.();
-      terminal.close();
+      terminal?.close();
       client.stop();
       // The diagnostics of the bridge are kept for the operator, but masked:
       // a bridge that prints its own environment must not print a key.
@@ -501,8 +540,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * unknown, which is not a refusal.
    */
   private async probeLogin(client: AcpClient): Promise<AdapterLoginState> {
+    const timeoutMs = this.options.authProbeTimeoutMs ?? 2000;
     try {
-      const raw = await client.request('auth/status', {});
+      // The probe carries its own timeout: a bridge that does not answer
+      // must not hold the session up for the timeout of a whole turn.
+      const raw = await client.request('auth/status', {}, timeoutMs);
       const state = loginStateFromAcpStatus(raw);
       if (state.state !== 'unknown') return state;
     } catch (error) {
@@ -510,7 +552,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         this.log('登录状态探测未得到回答：' + redact(messageOf(error)));
       }
     }
-    const pushed = await this.waitForAuthPush(this.options.authProbeTimeoutMs ?? 2000);
+    const pushed = await this.waitForAuthPush(timeoutMs);
     return pushed ?? { state: 'unknown' };
   }
 
@@ -555,9 +597,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.authWaiter?.(state);
   }
 
-  /** Reports one event of the session. */
+  /**
+   * Reports one event of the session.
+   *
+   * The body of the event is masked on the way out: the harness writes what
+   * it did into the event stream, and that includes the contents of a file
+   * and the output of a command.
+   */
   private emit(kind: string, payload: unknown): void {
-    const normalized = normalizeEvent({ kind, payload });
+    const normalized = normalizeEvent({ kind, payload: redactValue(payload) });
     for (const listener of this.listeners) {
       listener({ kind: normalized.kind, payload: normalized.payload });
     }
@@ -573,11 +621,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** The handlers the agent may ask for. */
-  private buildHandlers(cwd: string, terminal: TerminalService): AcpHandlersShape {
+  private buildHandlers(workspace: string, terminal: TerminalService | undefined): AcpHandlersShape {
     return {
       readTextFile: async (params: unknown) => {
         const request = (params ?? {}) as { path?: string; line?: number; limit?: number };
-        const file = this.resolveInWorkspace(cwd, request.path);
+        const file = this.resolveInWorkspace(workspace, request.path);
         const content = await readFileText(file);
         if (request.line === undefined) return { content };
         const lines = content.split('\n');
@@ -587,11 +635,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       },
       writeTextFile: async (params: unknown) => {
         const request = (params ?? {}) as { path?: string; content?: string };
-        const file = this.resolveInWorkspace(cwd, request.path);
+        const file = this.resolveInWorkspace(workspace, request.path);
         await writeFileText(file, request.content ?? '');
         return {};
       },
-      terminal: async (method: string, params: unknown) => terminal.handle(method, params),
+      // The terminal is only answered when the host turned it on. Without
+      // it the client answers "method not found", and the harness knows it
+      // has no terminal.
+      ...(terminal
+        ? {
+            terminal: async (method: string, params: unknown) => terminal.handle(method, params),
+          }
+        : {}),
       requestPermission: async (params: unknown) => {
         this.emit('permission.requested', params);
         if (this.options.permissionPolicy) return this.options.permissionPolicy(params);
@@ -603,22 +658,25 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /**
    * Resolves a path of the agent inside the workspace of the session.
    *
-   * The agent may not leave the workspace: a path that points outside is
-   * refused before anything is read or written.
+   * The agent may not leave the workspace, and the check is made on the real
+   * paths: a junction or a symlink inside the workspace that points out of
+   * it is followed before the comparison, so the path that leaves is seen
+   * as one that leaves.
    */
-  private resolveInWorkspace(cwd: string, requested: string | undefined): string {
+  private resolveInWorkspace(workspace: string, requested: string | undefined): string {
     if (requested === undefined || requested === '') {
       fail(ErrorCode.InvalidInput, '文件请求没有路径', {});
     }
-    const root = path.resolve(cwd);
+    const root = resolveRealPath(workspace);
     const target = path.resolve(root, requested);
-    if (target !== root && !target.startsWith(root + path.sep)) {
+    const real = resolveRealPath(target);
+    if (!isInside(root, real)) {
       fail(ErrorCode.InvalidInput, '文件请求指向工作目录之外：' + requested, {
         path: requested,
-        cwd: root,
+        cwd: displayPath(root),
       });
     }
-    return target;
+    return real;
   }
 
   /** The environment the bridge is started with. */
@@ -631,23 +689,36 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     };
   }
 
-  /** Turns a failure into one the user can read. */
+  /**
+   * Turns a failure into one the user can read.
+   *
+   * Every error that leaves the adapter is masked, whatever it is about: the
+   * message of the agent may carry the very secret the session was about.
+   */
   private toReadableError(error: unknown): unknown {
-    if (!(error instanceof StarHelmError)) return error;
+    if (!(error instanceof StarHelmError)) {
+      if (error instanceof Error) {
+        return new StarHelmError(ErrorCode.Internal, redact(error.message), {
+          cause: redact(String(error.stack ?? error.message)),
+        });
+      }
+      return error;
+    }
+    const details = redactValue(error.details) as Record<string, unknown>;
     if (error.code === ErrorCode.AcpTransport) {
       return new StarHelmError(
         ErrorCode.AdapterLaunchFailed,
         'Claude Code 桥接进程不可用（' +
           this.bridge.command +
           '）：' +
-          error.message +
+          redact(error.message) +
           '。请确认已安装 ' +
           CLAUDE_CODE_ACP_PACKAGE +
           '，且网络可用。',
-        redactValue(error.details) as Record<string, unknown>,
+        details,
       );
     }
-    return error;
+    return new StarHelmError(error.code, redact(error.message), details);
   }
 
   /** Prints one line, masked. */
