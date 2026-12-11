@@ -11,6 +11,7 @@ import {
   normalizeEvent,
   probeBridgeVersion,
   redact,
+  redactValue,
   resolveClaudeCodeBridge,
   type AdapterEvent,
 } from '../src/hub/index.js';
@@ -119,7 +120,7 @@ test('the handshake probes the login state, the features and the login methods',
   assert.equal(capabilities.loginState.label, 'Anthropic API key');
   assert.equal(capabilities.loginState.detail, 'ANTHROPIC_API_KEY');
   assert.equal(capabilities.loginState.account?.email, 'probe@example.invalid');
-  assert.equal(capabilities.features['auth.status'], false, 'the bridge announced no auth.status');
+  assert.equal(capabilities.features['auth.status'], true, 'the bridge answered auth/status');
   assert.equal(capabilities.features['auth.push'], true, 'the bridge announced the auth push');
   assert.equal(capabilities.serves['permission.request'], true);
   assert.equal(capabilities.serves['terminal'], false);
@@ -503,8 +504,115 @@ test('the capability declaration is what the bridge announced', async (t) => {
   const capabilities = h.adapter.capabilities();
 
   assert.equal(capabilities.features['session.load'], false, 'the bridge announced no session.load');
-  assert.equal(capabilities.features['auth.status'], false, 'the bridge announced no auth.status');
-  assert.equal(capabilities.features['auth.push'], false, 'the bridge announced no auth.push');
   assert.equal(capabilities.serves['terminal'], false);
   assert.equal(capabilities.serves['fs.readTextFile'], true);
+});
+
+test('a feature is only there when the harness announced it or it was seen', async (t) => {
+  const h = harness(t);
+  const { session } = await startSession(h, { mode: 'noauth' });
+  t.after(async () => session.stop());
+
+  const before = h.adapter.capabilities();
+  assert.equal(before.features['session.load'], true, 'the bridge announced session.load');
+  assert.equal(before.features['auth.status'], false, 'the bridge never answered auth/status');
+  assert.equal(before.features['auth.push'], true, 'the bridge announced the auth push');
+  assert.equal(before.features['session.new'], true, 'the session was created');
+  assert.equal(before.features['session.prompt'], false, 'no turn was run yet');
+
+  await session.prompt('write the file');
+
+  const after = h.adapter.capabilities();
+  assert.equal(after.features['session.prompt'], true, 'the turn was seen');
+});
+
+test('the handshake declares the terminal only when it is on', async (t) => {
+  const h = harness(t);
+  const initDump = path.join(h.workspace, 'initialize.json');
+  const { session } = await startSession(h, { env: { FAKE_CLAUDE_INIT_DUMP: initDump } });
+  t.after(async () => session.stop());
+
+  const announced = JSON.parse(readFileSync(initDump, 'utf8')) as {
+    clientCapabilities: { terminal: boolean };
+  };
+
+  assert.equal(announced.clientCapabilities.terminal, false, 'the harness was told there is no terminal');
+});
+
+test('the handshake declares the terminal when the host turned it on', async (t) => {
+  const h = harness(t, { terminal: { policy: async () => true } });
+  const initDump = path.join(h.workspace, 'initialize.json');
+  const { session } = await startSession(h, { env: { FAKE_CLAUDE_INIT_DUMP: initDump } });
+  t.after(async () => session.stop());
+
+  const announced = JSON.parse(readFileSync(initDump, 'utf8')) as {
+    clientCapabilities: { terminal: boolean };
+  };
+
+  assert.equal(announced.clientCapabilities.terminal, true);
+});
+
+test('the login probe waits about one timeout, not two', async (t) => {
+  const h = harness(t, { authProbeTimeoutMs: 1000 });
+  const started = Date.now();
+
+  const { session } = await startSession(h, { mode: 'noanswer' });
+  const elapsed = Date.now() - started;
+  t.after(async () => session.stop());
+
+  assert.ok(elapsed < 2500, 'the probe waited about one timeout, not two: ' + elapsed + 'ms');
+  assert.equal(h.adapter.capabilities().loginState.state, 'unknown');
+});
+
+test('a credential in a structured field is masked', () => {
+  const masked = redactValue({
+    env: {
+      GITHUB_TOKEN: 'ghp_abcdefghijklmnop',
+      NPM_TOKEN: 'npm_abcdefghijklmnop',
+      AWS_SECRET_ACCESS_KEY: 'wJalrXUtnFEMI',
+      DATABASE_PASSWORD: 'hunter2',
+      PATH: 'C:\\Windows',
+    },
+  }) as { env: Record<string, string> };
+
+  assert.equal(masked.env.GITHUB_TOKEN, '[redacted]');
+  assert.equal(masked.env.NPM_TOKEN, '[redacted]');
+  assert.equal(masked.env.AWS_SECRET_ACCESS_KEY, '[redacted]');
+  assert.equal(masked.env.DATABASE_PASSWORD, '[redacted]');
+  assert.equal(masked.env.PATH, 'C:\\Windows', 'an ordinary name is left alone');
+});
+
+test('a credential in a nested object is masked', () => {
+  const masked = redactValue({
+    session: { settings: { inner: { apiKey: 'sk-live-abcdef0123456789' } } },
+  }) as { session: { settings: { inner: { apiKey: string } } } };
+
+  assert.equal(masked.session.settings.inner.apiKey, '[redacted]');
+});
+
+test('a field that is named after a secret is masked as a whole', () => {
+  const masked = redactValue({
+    session: { settings: { credentials: { user: 'someone' } } },
+  }) as { session: { settings: { credentials: unknown } } };
+
+  assert.equal(masked.session.settings.credentials, '[redacted]');
+});
+
+test('a credential in a JSON text is masked', () => {
+  const masked = redact('{"env":{"GITHUB_TOKEN":"ghp_abcdefghijklmnop"},"mode":"normal"}');
+
+  assert.doesNotMatch(masked, /ghp_abcdefghijklmnop/);
+  assert.match(masked, /GITHUB_TOKEN/);
+});
+
+test('the redaction does not change the text twice', () => {
+  const once = redact('apiKey=x GITHUB_TOKEN=ghp_abcdefghijklmnop {"npm":"npm_abcdefghijklmnop"}');
+
+  assert.equal(redact(once), once);
+});
+
+test('an ordinary name is not a secret', () => {
+  const text = 'monkey: 1 public_key: abcdef tokens: 3 passwordless: true';
+
+  assert.equal(redact(text), text);
 });

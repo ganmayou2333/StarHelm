@@ -72,6 +72,20 @@ export interface AcpClientOptions {
   timeoutMs?: number;
   /** What the client answers the agent's requests with. */
   handlers?: AcpHandlers;
+  /**
+   * What the host answers the harness with.
+   *
+   * The handshake declares it, so the harness knows before it asks. The
+   * default declares no terminal: the host does not promise what it does
+   * not serve.
+   */
+  clientCapabilities?: {
+    fs?: {
+      readTextFile?: boolean;
+      writeTextFile?: boolean;
+    };
+    terminal?: boolean;
+  };
 }
 
 export interface AcpInitializeResult {
@@ -161,11 +175,15 @@ export class AcpClient {
    * serve, the agent answers with its own version and capabilities.
    */
   async initialize(): Promise<AcpInitializeResult> {
+    const capabilities = this.options.clientCapabilities ?? {};
     const result = (await this.send('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: {
-        fs: { readTextFile: true, writeTextFile: true },
-        terminal: true,
+        fs: {
+          readTextFile: capabilities.fs?.readTextFile ?? true,
+          writeTextFile: capabilities.fs?.writeTextFile ?? true,
+        },
+        terminal: capabilities.terminal ?? false,
       },
     })) as Record<string, unknown> | null;
     const version = result?.protocolVersion;

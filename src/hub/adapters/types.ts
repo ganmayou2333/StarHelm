@@ -48,10 +48,11 @@ export interface AdapterCapabilities {
   /** The protocol version the adapter speaks. */
   readonly protocolVersion: number;
   /**
-   * What the harness announced, as the adapter understood it.
+   * What the harness announced, and what was observed of it.
    *
-   * Only what the harness said is here. A capability the adapter has but the
-   * harness never announced is not one of them: it belongs to `serves`.
+   * A capability is here when the harness said it has it, or when the
+   * adapter has seen it work. A capability the adapter has but the harness
+   * never announced is not one of them: it belongs to `serves`.
    */
   readonly features: Readonly<Record<string, boolean>>;
   /**
