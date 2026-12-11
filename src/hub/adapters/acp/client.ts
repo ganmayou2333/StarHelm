@@ -130,6 +130,12 @@ export class AcpClient {
   private stderrText = '';
   private nextId = 1;
   private failure: StarHelmError | null = null;
+  /** The exit of the agent process, when it was seen. */
+  private exitInfo: { code: number | null; signal: string | null } | null = null;
+  /** The waiters that are told when the agent process is gone. */
+  private exitWaiters: Array<() => void> = [];
+  /** True when the tree of the agent was taken down as a whole. */
+  private treeKillConfirmed = false;
 
   private constructor(child: ChildProcessWithoutNullStreams, options: AcpClientOptions) {
     this.child = child;
@@ -143,6 +149,9 @@ export class AcpClient {
       env: buildEnv(options),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      // The agent leads its own process group, so the whole tree of the agent
+      // can be taken down at once when the session ends.
+      detached: process.platform !== 'win32',
     });
     const client = new AcpClient(child, options);
     child.stdout.setEncoding('utf8');
@@ -152,7 +161,7 @@ export class AcpClient {
       client.stderrText = (client.stderrText + chunk).slice(-STDERR_LIMIT);
     });
     child.on('exit', (code, signal) => client.onExit(code, signal));
-    child.on('error', (error) => client.onExit(null, String(error)));
+    child.on('error', (error) => client.onError(error));
     return client;
   }
 
@@ -243,10 +252,91 @@ export class AcpClient {
     this.notify('session/cancel', { sessionId: params.sessionId });
   }
 
-  /** Stops the client and the agent process. */
+  /**
+   * Stops the client and the agent process.
+   *
+   * The whole tree of the agent goes down, not only the process the hub
+   * started: an agent that leaves children behind would keep working in the
+   * workspace of a session that is over.
+   */
   stop(): void {
     this.rejectAll(new StarHelmError(ErrorCode.AcpTransport, 'the client was stopped', {}));
-    this.child.kill();
+    this.killTree();
+  }
+
+  /**
+   * Waits for the agent process to be gone.
+   *
+   * The answer is true only when the exit of the process was seen. A
+   * process that did not report its exit is not a process that is gone.
+   */
+  async waitForExit(timeoutMs: number): Promise<boolean> {
+    if (this.exitInfo !== null) return true;
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.exitWaiters = this.exitWaiters.filter((waiter) => waiter !== notify);
+        resolve(false);
+      }, timeoutMs);
+      timer.unref?.();
+      const notify = (): void => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      this.exitWaiters.push(notify);
+    });
+  }
+
+  /** The exit of the agent process, when it was seen. */
+  get exit(): { code: number | null; signal: string | null } | null {
+    return this.exitInfo;
+  }
+
+  /** True when the whole tree of the agent was taken down, not only it. */
+  get treeKilled(): boolean {
+    return this.treeKillConfirmed;
+  }
+
+  /**
+   * Takes the tree of the agent down.
+   *
+   * On Windows the platform tool does it, because it knows the children of
+   * the process; on the other systems the agent leads its own process group
+   * and the group is killed at once.
+   */
+  private killTree(): void {
+    const pid = this.child.pid;
+    if (pid === undefined) return;
+    if (process.platform === 'win32') {
+      try {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        killer.on('error', () => {
+          try {
+            this.child.kill('SIGKILL');
+          } catch {
+            // The process is already gone.
+          }
+        });
+        killer.unref();
+        this.treeKillConfirmed = true;
+        return;
+      } catch {
+        // The platform tool is not there; the process itself is killed.
+      }
+    }
+    try {
+      if (process.platform !== 'win32') {
+        // A negative pid is the process group of the agent.
+        process.kill(-pid, 'SIGKILL');
+        this.treeKillConfirmed = true;
+        return;
+      }
+      this.child.kill('SIGKILL');
+    } catch {
+      // The process is already gone.
+    }
   }
 
   /**
@@ -401,9 +491,27 @@ export class AcpClient {
   }
 
   private onExit(code: number | null, signal: string | null): void {
+    this.exitInfo = { code, signal };
+    const waiters = this.exitWaiters;
+    this.exitWaiters = [];
+    for (const waiter of waiters) waiter();
     this.fail(new StarHelmError(ErrorCode.AcpTransport, 'the agent process exited', {
       code,
       signal,
+      stderr: this.stderrText.slice(-2000),
+    }));
+  }
+
+  /**
+   * The agent process could not be started, or could not be killed.
+   *
+   * This is not an exit: the process never reported one, so its exit
+   * cannot be confirmed.
+   */
+  private onError(error: Error): void {
+    this.fail(new StarHelmError(ErrorCode.AcpTransport, 'the agent process exited', {
+      code: null,
+      signal: String(error),
       stderr: this.stderrText.slice(-2000),
     }));
   }

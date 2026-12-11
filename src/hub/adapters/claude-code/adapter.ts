@@ -17,6 +17,7 @@ import type {
   AdapterPromptResult,
   AdapterSession,
   AdapterStartOptions,
+  AdapterStopResult,
   AgentAdapter,
 } from '../types.js';
 
@@ -96,6 +97,13 @@ export interface ClaudeCodeAdapterOptions {
   readonly versionProbeTimeoutMs?: number;
   /** The variables the bridge may see on top of the built-in list. */
   readonly envAllowList?: readonly string[];
+  /**
+   * How long the bridge is waited for after it was told to stop.
+   *
+   * The answer of the stop says whether the exit was confirmed: a bridge
+   * that does not report its exit is not a bridge that is gone.
+   */
+  readonly exitTimeoutMs?: number;
   /** Prints one line about the session. Every line is masked first. */
   readonly logger?: (line: string) => void;
   /**
@@ -496,12 +504,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           client.cancel({ sessionId });
           this.observed.add('session.cancel');
         },
-        stop: async () => {
+        stop: async (): Promise<AdapterStopResult> => {
           unsubscribe();
           unsubscribeEvents?.();
           terminal?.close();
+          // The tree of the bridge goes down first, then the exit of the
+          // bridge itself is waited for: the answer says whether the exit
+          // is confirmed.
           client.stop();
+          const exited = await client.waitForExit(this.options.exitTimeoutMs ?? 5000);
+          const exit = client.exit;
           this.emit('session.exited', { sessionId, reason: 'stopped' });
+          return {
+            exited,
+            scope: exited ? (client.treeKilled ? 'harness-process-tree' : 'harness-process') : 'none',
+            exitCode: exit?.code ?? null,
+            signal: exit?.signal ?? null,
+          };
         },
       };
     } catch (error) {

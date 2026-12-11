@@ -218,6 +218,84 @@ test('a prompt for a session that does not run is refused', async (t) => {
   assert.equal(body.code, 'TASK_WRONG_STATE');
 });
 
+test('an exit that was never confirmed blocks the new sessions', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  // The harness does not report its exit: nobody saw it go.
+  hub.adapter.stopResult = { exited: false, scope: 'none', exitCode: null, signal: null };
+  const stopped = await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(stopped.status, 200);
+  const stoppedBody = (await stopped.json()) as { exit: { processTreeConfirmed: boolean } };
+  assert.equal(stoppedBody.exit.processTreeConfirmed, false);
+
+  const refused = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: '{}',
+  });
+  assert.equal(refused.status, 409, 'a session that is not gone blocks the new ones');
+  const refusedBody = (await refused.json()) as { code: string; details: { blockers: unknown[] } };
+  assert.equal(refusedBody.code, 'PROCESS_UNCONFIRMED');
+  assert.equal(refusedBody.details.blockers.length, 1);
+
+  const listed = await fetch(hub.url + '/api/sessions', { headers: headers(hub.token) });
+  const listedBody = (await listed.json()) as { blockers: unknown[] };
+  assert.equal(listedBody.blockers.length, 1, 'the wall is told about the blocker');
+
+  const handled = await fetch(hub.url + '/api/sessions/' + id + '/exit/acknowledge', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  assert.equal(handled.status, 200);
+  const handledBody = (await handled.json()) as { exit: { acknowledged: boolean } };
+  assert.equal(handledBody.exit.acknowledged, true);
+
+  const allowed = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: headers(hub.token),
+    body: '{}',
+  });
+  assert.equal(allowed.status, 201, 'the barrier is lifted');
+});
+
+test('the evidence of an exit is reported with the session', async (t) => {
+  const hub = await startHub(t);
+  const id = await createSession(hub);
+  await fetch(hub.url + '/api/sessions/' + id + '/start', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+  await fetch(hub.url + '/api/sessions/' + id + '/stop', {
+    method: 'POST',
+    headers: headers(hub.token),
+  });
+
+  const single = await fetch(hub.url + '/api/sessions/' + id, { headers: headers(hub.token) });
+  assert.equal(single.status, 200);
+  const body = (await single.json()) as {
+    exit: {
+      mode: string;
+      reason: string;
+      initiator: string;
+      durationMs: number;
+      processTreeConfirmed: boolean;
+    } | null;
+  };
+  assert.ok(body.exit, 'the evidence is kept with the session');
+  assert.equal(body.exit?.mode, 'graceful');
+  assert.equal(body.exit?.reason, 'STOPPED');
+  assert.equal(body.exit?.initiator, 'user');
+  assert.equal(body.exit?.processTreeConfirmed, true);
+  assert.equal(typeof body.exit?.durationMs, 'number');
+});
+
 /** Waits until the predicate is true. */
 async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

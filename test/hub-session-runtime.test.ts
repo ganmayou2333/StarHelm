@@ -30,7 +30,10 @@ interface Fixture {
   readonly runtime: SessionRuntime;
 }
 
-function makeFixture(t: { after(fn: () => void | Promise<void>): void }): Fixture {
+function makeFixture(
+  t: { after(fn: () => void | Promise<void>): void },
+  options: { cancelTimeoutMs?: number } = {},
+): Fixture {
   const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-runtime-'));
   const store = new HubStore(path.join(home, 'hub.db'));
   const bus = new EventBus(store);
@@ -39,6 +42,7 @@ function makeFixture(t: { after(fn: () => void | Promise<void>): void }): Fixtur
     store,
     bus,
     adapters: { [adapter.id]: adapter },
+    ...(options.cancelTimeoutMs !== undefined ? { cancelTimeoutMs: options.cancelTimeoutMs } : {}),
   });
   t.after(() => {
     // The database is closed before the directory is taken away: a file
@@ -146,9 +150,9 @@ test('a stop reaches the harness once and a second stop is refused', async (t) =
   addSession(store, 's1');
   await runtime.start('s1');
 
-  const reason = await runtime.stop('s1');
+  const evidence = await runtime.stop('s1');
 
-  assert.equal(reason, SessionReason.Stopped);
+  assert.equal(evidence.reason, SessionReason.Stopped);
   assert.equal(adapter.stopCalls, 1, 'the harness is stopped once');
   assert.equal(store.getSession('s1')?.status, 'stopped');
   assert.equal(runtime.state('s1'), 'idle');
@@ -223,3 +227,83 @@ test('stopping the host stops every session that is still running', async (t) =>
   assert.equal(store.getSession('s1')?.status, 'stopped');
   assert.equal(store.getSession('s2')?.status, 'stopped');
 });
+
+test('a stop that the harness hears is a normal stop with a confirmed exit', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t);
+  adapter.holdTurn = true;
+  addSession(store, 's1');
+  await runtime.start('s1');
+  void runtime.submitPrompt('s1', '做点事').catch(() => {});
+  await waitUntil(() => adapter.promptCalls.length > 0);
+
+  const evidence = await runtime.stop('s1');
+
+  assert.equal(adapter.cancelCalls, 1, 'the harness is asked to end the turn first');
+  assert.equal(evidence.mode, 'graceful');
+  assert.equal(evidence.reason, 'STOPPED');
+  assert.equal(evidence.processTreeConfirmed, true);
+  assert.equal(evidence.confirmedScope, 'harness-process-tree');
+  assert.equal(evidence.initiator, 'user');
+  assert.ok(evidence.durationMs >= 0);
+
+  const row = store.getExitEvidence('s1');
+  assert.ok(row, 'the evidence is kept in the database');
+  assert.equal(row?.mode, 'graceful');
+  assert.equal(row?.process_tree_confirmed, 1);
+  assert.equal(row?.initiator, 'user');
+});
+
+test('a harness that does not end the turn is terminated after the timeout', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t, { cancelTimeoutMs: 50 });
+  adapter.holdTurn = true;
+  adapter.endsOnCancel = false;
+  addSession(store, 's1');
+  await runtime.start('s1');
+  void runtime.submitPrompt('s1', '做点事').catch(() => {});
+  await waitUntil(() => adapter.promptCalls.length > 0);
+
+  const evidence = await runtime.stop('s1');
+
+  assert.equal(evidence.mode, 'terminated', 'the stop had to be enforced');
+  assert.equal(evidence.reason, 'TERMINATED');
+  assert.equal(evidence.processTreeConfirmed, true);
+  assert.equal(store.getExitEvidence('s1')?.mode, 'terminated');
+});
+
+test('an exit that was never confirmed is kept as a barrier', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t);
+  adapter.stopResult = { exited: false, scope: 'none', exitCode: null, signal: null };
+  addSession(store, 's1');
+  await runtime.start('s1');
+
+  const evidence = await runtime.stop('s1');
+
+  assert.equal(evidence.processTreeConfirmed, false);
+  assert.equal(evidence.confirmedScope, 'none');
+  const blockers = store.listUnconfirmedExits();
+  assert.equal(blockers.length, 1, 'the unconfirmed exit blocks the new sessions');
+  assert.equal(blockers[0]?.session_id, 's1');
+
+  store.acknowledgeExit('s1');
+  assert.equal(store.listUnconfirmedExits().length, 0, 'the person handled it');
+});
+
+test('the host is the initiator of the stops it makes itself', async (t) => {
+  const { store, runtime } = makeFixture(t);
+  addSession(store, 's1');
+  await runtime.start('s1');
+
+  await runtime.stopAll();
+
+  assert.equal(store.getExitEvidence('s1')?.initiator, 'host');
+});
+
+/** Waits until the predicate is true. */
+async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('timed out waiting for the condition');
+}
