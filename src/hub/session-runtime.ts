@@ -126,6 +126,25 @@ interface RunningSession {
   state: Exclude<SessionRuntimeState, 'idle'>;
   /** The turn that is running right now, if there is one. */
   turn: Promise<void> | null;
+  /**
+   * The harness of the session, as soon as it is up.
+   *
+   * The promise is resolved with the session of the harness when the
+   * handshake is over, and with null when the harness did not come up. A
+   * stop that comes during the startup waits for it: a session that is
+   * stopped before its harness is up still ends, instead of keeping a
+   * harness that works in a workspace that belongs to nobody.
+   */
+  ready: Promise<AdapterSession | null>;
+  /** Resolves the promise of the readiness. */
+  resolveReady: (session: AdapterSession | null) => void;
+  /**
+   * True when a stop was asked for before the harness was up.
+   *
+   * The startup must not bring the session back to life after it was
+   * stopped.
+   */
+  stopRequested: boolean;
 }
 
 export interface SessionRuntimeOptions {
@@ -162,6 +181,15 @@ export class SessionRuntime {
   private readonly logger: (line: string) => void;
   private readonly cancelTimeoutMs: number;
   private readonly running = new Map<string, RunningSession>();
+  /**
+   * The sessions whose exit was already reported.
+   *
+   * The harness, the stop of a person and the failure of a start all say
+   * that a session is over. Only the first of them is the truth: the later
+   * ones are dropped, so the stream of a session holds one exit and the
+   * state of a session is not overwritten by a late event.
+   */
+  private readonly exits = new Set<string>();
 
   constructor(options: SessionRuntimeOptions) {
     this.store = options.store;
@@ -217,14 +245,30 @@ export class SessionRuntime {
 
     // The entry is there before the harness is started: the events of the
     // handshake must not find the session unknown.
-    const entry: RunningSession = { adapterSession: null, state: 'running', turn: null };
+    const entry: RunningSession = {
+      adapterSession: null,
+      state: 'running',
+      turn: null,
+      ready: Promise.resolve(null),
+      resolveReady: () => {},
+      stopRequested: false,
+    };
+    // The promise of the readiness is made before the harness is started:
+    // a stop that comes right now has to be able to wait for it.
+    entry.ready = new Promise<AdapterSession | null>((resolve) => {
+      entry.resolveReady = resolve;
+    });
     this.running.set(sessionId, entry);
     try {
       entry.adapterSession = await adapter.start({
         cwd,
         onEvent: (event) => this.onAdapterEvent(sessionId, event),
       });
+      entry.resolveReady(entry.adapterSession);
     } catch (error) {
+      // The harness did not come up: the waiters of the readiness are told
+      // that there is nothing to stop.
+      entry.resolveReady(null);
       this.running.delete(sessionId);
       // A harness that does not come up is a session that failed, with a
       // code that says why. The record stays in the event stream.
@@ -234,9 +278,17 @@ export class SessionRuntime {
         code: reason,
         message: messageOf(error),
       });
-      this.bus.append(sessionId, 'session.exited', { reason: 'failed', code: reason });
+      this.reportExit(sessionId, { reason: 'failed', code: reason });
       this.logger('会话 ' + sessionId + ' 启动失败：' + reason + '。');
       throw error;
+    }
+
+    // A stop that came while the harness was starting is carried out by
+    // the stop itself: the session must not come back to life after it was
+    // stopped.
+    if (entry.stopRequested) {
+      this.logger('会话 ' + sessionId + ' 在启动期间被停止。');
+      return;
     }
 
     // A handshake that asked for a permission keeps that state: the
@@ -315,16 +367,42 @@ export class SessionRuntime {
       fail(ErrorCode.TaskWrongState, 'the session is already stopping', { sessionId });
     }
     entry.state = 'stopping';
+    // The stop is remembered: the startup must not bring the session back
+    // to life after it was stopped.
+    entry.stopRequested = true;
     this.setStatus(sessionId, 'stopped');
     const startedAt = Date.now();
     const initiator = options.initiator ?? 'user';
+
+    // The harness may still be starting: the stop waits for it and takes
+    // it down as soon as it is up. A session that is stopped during its
+    // startup is not a session that keeps a harness nobody can reach.
+    const adapterSession = entry.adapterSession ?? (await entry.ready);
+    if (!adapterSession) {
+      // The harness never came up: the failure of the start already wrote
+      // the exit down. There is nothing to stop and nothing to confirm.
+      this.running.delete(sessionId);
+      return {
+        sessionId,
+        initiator,
+        reason: SessionReason.LaunchFailed,
+        mode: 'graceful',
+        durationMs: Date.now() - startedAt,
+        processTreeConfirmed: false,
+        confirmedScope: 'none',
+        exitCode: null,
+        signal: null,
+        recordedAt: this.now().toISOString(),
+        acknowledged: false,
+      };
+    }
 
     // The graceful phase: the harness is asked to end the turn that runs.
     let mode: SessionStopMode = 'graceful';
     let reason: SessionReasonCode = SessionReason.Stopped;
     if (entry.turn) {
       try {
-        await entry.adapterSession?.cancel();
+        await adapterSession.cancel();
       } catch (error) {
         this.logger('会话 ' + sessionId + ' 没有接受取消：' + messageOf(error));
       }
@@ -346,8 +424,7 @@ export class SessionRuntime {
       signal: null,
     };
     try {
-      // A session that is still starting has no harness to stop yet.
-      result = (await entry.adapterSession?.stop()) ?? result;
+      result = (await adapterSession.stop()) ?? result;
     } catch (error) {
       // The harness did not go down as it was told. The session is stopped
       // for the hub, and the failure is written down so it is not silent.
@@ -373,7 +450,7 @@ export class SessionRuntime {
     };
     this.running.delete(sessionId);
     this.recordEvidence(evidence);
-    this.bus.append(sessionId, 'session.exited', {
+    this.reportExit(sessionId, {
       reason: 'stopped',
       code: reason,
       exit: evidence,
@@ -459,7 +536,13 @@ export class SessionRuntime {
   private onAdapterEvent(sessionId: string, event: AdapterEvent): void {
     const entry = this.running.get(sessionId);
     if (event.kind === 'session.exited') {
-      if (entry && entry.state === 'stopping') return;
+      // The exit of a session is reported once. A late event of the
+      // harness - the one that arrives after the stop is over - finds the
+      // exit already written down and is dropped: a session that was
+      // stopped stays stopped, and its stream holds one exit.
+      if (this.exits.has(sessionId)) return;
+      if (!entry) return;
+      if (entry.state === 'stopping') return;
       this.finish(sessionId, SessionReason.Exited);
       return;
     }
@@ -478,7 +561,24 @@ export class SessionRuntime {
   private finish(sessionId: string, reason: SessionReasonCode): void {
     this.running.delete(sessionId);
     this.setStatus(sessionId, 'exited');
-    this.bus.append(sessionId, 'session.exited', { reason: 'exited', code: reason });
+    this.reportExit(sessionId, { reason: 'exited', code: reason });
+  }
+
+  /**
+   * Writes the exit of a session down - once.
+   *
+   * The harness, the stop of a person and the failure of a start all say
+   * that a session is over, and they say it in different words. Only the
+   * first of them is the truth: the later ones are dropped, so the stream
+   * of a session holds one exit.
+   *
+   * The answer says whether this call is the one that wrote it down.
+   */
+  private reportExit(sessionId: string, payload: Record<string, unknown>): boolean {
+    if (this.exits.has(sessionId)) return false;
+    this.exits.add(sessionId);
+    this.bus.append(sessionId, 'session.exited', payload);
+    return true;
   }
 
   /**

@@ -127,7 +127,15 @@ function statusFor(code: string): number {
     case ErrorCode.RepoNotFound:
     case ErrorCode.RepoNoCommit:
     case ErrorCode.RepoBare:
+    // The harness could not be started: the request was understood, but
+    // the bridge of the harness is not there. That is a refusal of the
+    // request, not a crash of the hub.
+    case ErrorCode.AdapterLaunchFailed:
       return 400;
+    // The harness has no identity to act with: the person in front of the
+    // screen has to log the harness in first.
+    case ErrorCode.AdapterAuthRequired:
+      return 403;
     // The request was understood but the state of the session says no: the
     // work tree holds work that was not committed, or the session is busy.
     case ErrorCode.WorktreeDirty:
@@ -539,8 +547,14 @@ async function deleteSession(
   const session = deps.store.getSession(id);
   if (!session) throw notFound('session', id);
   // A session that is alive is not deleted: the harness would keep running
-  // in a workspace that no longer belongs to it.
-  if (session.status === 'running' || session.status === 'waiting_approval') {
+  // in a workspace that no longer belongs to it. The runtime is asked as
+  // well, because a session that is still starting has a harness on its
+  // way and its state does not say so yet.
+  const alive =
+    session.status === 'running' ||
+    session.status === 'waiting_approval' ||
+    (deps.runtime?.isRunning(id) ?? false);
+  if (alive) {
     fail(ErrorCode.TaskWrongState, 'the session is running; stop it before deleting it', {
       sessionId: id,
       status: session.status,

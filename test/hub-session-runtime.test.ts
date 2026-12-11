@@ -298,7 +298,60 @@ test('the host is the initiator of the stops it makes itself', async (t) => {
   assert.equal(store.getExitEvidence('s1')?.initiator, 'host');
 });
 
+test('a stop during the startup takes the harness down as soon as it is up', async (t) => {
+  const { store, bus, adapter, runtime } = makeFixture(t);
+  adapter.startDelayMs = 40;
+  addSession(store, 's1');
+
+  // The harness is still starting when the stop arrives.
+  const starting = runtime.start('s1');
+  const evidence = await runtime.stop('s1');
+  await starting;
+
+  assert.equal(adapter.startCalls, 1);
+  assert.equal(adapter.stopCalls, 1, 'the harness is stopped once, even though it was still starting');
+  assert.equal(store.getSession('s1')?.status, 'stopped', 'the session does not come back to life');
+  assert.equal(runtime.state('s1'), 'idle');
+  assert.equal(evidence.processTreeConfirmed, true);
+  const exited = bus.replay('s1').filter((row) => row.kind === 'session.exited');
+  assert.equal(exited.length, 1, 'the exit is written down once');
+});
+
+test('a session that is stopped while it starts can be deleted afterwards', async (t) => {
+  const { store, adapter, runtime } = makeFixture(t);
+  adapter.startDelayMs = 40;
+  addSession(store, 's1');
+  const starting = runtime.start('s1');
+  await runtime.stop('s1');
+  await starting;
+
+  assert.equal(store.getSession('s1')?.status, 'stopped');
+  assert.equal(runtime.isRunning('s1'), false, 'the runtime does not hold the session any more');
+});
+
+test('a late exit event of the harness does not write a second exit down', async (t) => {
+  const { store, bus, adapter, runtime } = makeFixture(t);
+  addSession(store, 's1');
+  await runtime.start('s1');
+
+  await runtime.stop('s1');
+  // The harness says goodbye after the stop: the message arrives when the
+  // hub has written the exit down already.
+  await delay(30);
+
+  const exited = bus.replay('s1').filter((row) => row.kind === 'session.exited');
+  assert.equal(exited.length, 1, 'the exit is written down once');
+  assert.equal(store.getSession('s1')?.status, 'stopped', 'the state of the session is not overwritten');
+});
+
 /** Waits until the predicate is true. */
+/** Waits for the given number of milliseconds. */
+async function delay(ms: number): Promise<void> {
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

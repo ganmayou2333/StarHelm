@@ -28,6 +28,7 @@ import {
   type SessionEvent,
   type StreamItem,
 } from '../session-events';
+import { canSwitchWorkspace, workspaceFormValues } from '../workspace-form';
 import { DeleteSession } from './delete-session';
 
 /**
@@ -459,15 +460,42 @@ function WorkspacePanel({
   readonly onSwitched: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<WorkspaceMode>(workspace?.mode === 'directory' ? 'directory' : 'worktree');
-  const [repoPath, setRepoPath] = useState(workspace?.repoPath ?? '');
-  const [directoryPath, setDirectoryPath] = useState(workspace?.mode === 'directory' ? (workspace.path ?? '') : '');
+  const [mode, setMode] = useState<WorkspaceMode>('worktree');
+  const [repoPath, setRepoPath] = useState('');
+  const [directoryPath, setDirectoryPath] = useState('');
   const [policy, setPolicy] = useState<RecyclePolicy>('keep');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  // Whether the form already took the values of the session. The values
+  // are taken once per opening: a form that was filled in by the person
+  // in front of the screen must not be written over by a refresh.
+  const synced = useRef(false);
+
+  // The form takes the values of the session when it is opened. The data
+  // of the session may arrive after the panel was drawn, and a form that
+  // was filled in before the data was there would keep the empty values
+  // it was given.
+  useEffect(() => {
+    if (!open) {
+      synced.current = false;
+      return;
+    }
+    if (synced.current || !workspace) return;
+    const values = workspaceFormValues(workspace);
+    setMode(values.mode);
+    setRepoPath(values.repoPath);
+    setDirectoryPath(values.directoryPath);
+    synced.current = true;
+  }, [open, workspace]);
+
+  // The path of the mode the form is in: it is what the request sends,
+  // and it has to be there before the request may be sent.
+  const path = mode === 'worktree' ? repoPath : directoryPath;
+  const ready = canSwitchWorkspace(mode, path);
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
+    if (!ready) return;
     setBusy(true);
     setNotice('');
     try {
@@ -541,9 +569,14 @@ function WorkspacePanel({
               <option value="remove">删除</option>
             </select>
           </div>
+          {!ready && (
+            <p className="muted">
+              {mode === 'worktree' ? '请填写仓库路径。' : '请填写目录路径。'}
+            </p>
+          )}
           {notice && <p className="error">{notice}</p>}
           <div className="form-actions">
-            <button className="button" type="submit" disabled={busy}>
+            <button className="button" type="submit" disabled={busy || !ready}>
               {busy ? '切换中…' : '切换'}
             </button>
             <button className="button button-quiet" type="button" disabled={busy} onClick={() => setOpen(false)}>

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  canSwitchWorkspace,
+  workspaceFormValues,
+} from '../web/src/workspace-form.js';
+import {
   describeExitMode,
   describeReason,
   exitDetail,
@@ -233,4 +237,29 @@ test('the evidence of an exit is one line of facts', () => {
   assert.match(detail, /耗时 0.8 秒/);
   assert.match(detail, /进程退出：已确认/);
   assert.equal(exitDetail({}), '');
+});
+
+test('the form of the workspace takes the values of the session, not the values of an empty one', () => {
+  const values = workspaceFormValues({
+    mode: 'directory',
+    path: 'C:\\work\\repo',
+    repoPath: null,
+  });
+  assert.equal(values.mode, 'directory');
+  assert.equal(values.directoryPath, 'C:\\work\\repo');
+  assert.equal(values.repoPath, '', 'the path of the other mode is not filled in');
+});
+
+test('a session without a workspace starts with an empty path', () => {
+  const values = workspaceFormValues(null);
+  assert.equal(values.mode, 'worktree');
+  assert.equal(values.repoPath, '');
+  assert.equal(values.directoryPath, '');
+});
+
+test('an empty path is not sent to the hub', () => {
+  assert.equal(canSwitchWorkspace('directory', '   '), false);
+  assert.equal(canSwitchWorkspace('worktree', ''), false);
+  assert.equal(canSwitchWorkspace('worktree', 'C:\\repo'), true);
+  assert.equal(canSwitchWorkspace('directory', 'C:\\work'), true);
 });
