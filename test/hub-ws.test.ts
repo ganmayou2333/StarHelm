@@ -125,6 +125,7 @@ class TestClient {
 }
 
 interface Hub {
+  url: string;
   port: number;
   token: string;
   bus: EventBus;
@@ -142,7 +143,7 @@ async function startHub(t: { after(fn: () => void | Promise<void>): void }): Pro
     await handle.close();
     store.close();
   });
-  return { port: handle.port, token: auth.ensureToken(), bus, store };
+  return { url: handle.url, port: handle.port, token: auth.ensureToken(), bus, store };
 }
 
 function newSession(hub: Hub): string {
@@ -212,6 +213,27 @@ test('a reconnecting client neither misses nor repeats an event', async (t) => {
     [...new Set(replayed.map((message) => message.seq))],
     'no event is delivered twice',
   );
+});
+
+test('the http api and the websocket share one stream of a session', async (t) => {
+  const hub = await startHub(t);
+
+  const created = await fetch(hub.url + '/api/sessions', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + hub.token },
+    body: '{}',
+  });
+  assert.equal(created.status, 201);
+  const sessionId = ((await created.json()) as any).session.id as string;
+
+  const client = await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port);
+  t.after(() => client.close());
+  client.send(JSON.stringify({ type: 'subscribe', sessionId }));
+  await client.waitFor(2);
+
+  const replayed = client.messages.filter((message) => message.type === 'event');
+  assert.equal(replayed.length, 1, 'the event of the api is in the stream of the websocket');
+  assert.equal(replayed[0].kind, 'session.created');
 });
 
 test('a websocket without a token or with a foreign origin is refused', async (t) => {

@@ -15,7 +15,19 @@ export {
 export type { HubAuthOptions } from './auth.js';
 export { HUB_MIGRATIONS, HUB_SCHEMA_VERSION, hubSchemaVersion, migrateHub } from './migrations.js';
 export type { HubMigration } from './migrations.js';
-export { HubStore } from './store.js';
+export {
+  HUB_EVENT_KINDS,
+  RAW_EVENT_KIND,
+  isHubEventKind,
+  normalizeEvent,
+} from './event-model.js';
+export type {
+  HubEventKind,
+  HubEventKindOrRaw,
+  NormalizedEvent,
+  SourceEvent,
+} from './event-model.js';
+export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
   HubProfileRow,
@@ -26,7 +38,7 @@ export type {
 export { errorResponse, handleApi } from './api.js';
 export type { ApiDeps, ApiErrorBody, ApiRequest, ApiResponse } from './api.js';
 export { EventBus } from './events.js';
-export type { EventListener, HubEvent } from './events.js';
+export type { EventBusOptions, EventListener, HubEvent, HubEventStore } from './events.js';
 export { OPCODE, FrameParser, acceptKey, encodeFrame, handleUpgrade } from './ws.js';
 export type { Frame, WsDeps } from './ws.js';
 export {

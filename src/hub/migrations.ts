@@ -7,7 +7,7 @@ export interface HubMigration {
   up(db: DatabaseSync): void;
 }
 
-export const HUB_SCHEMA_VERSION = 1;
+export const HUB_SCHEMA_VERSION = 2;
 
 const SCHEMA_VERSION_TABLE = [
   "CREATE TABLE IF NOT EXISTS schema_version (",
@@ -58,12 +58,49 @@ const M0_SESSION_TABLES = [
   ");",
 ].join('\n');
 
+/**
+ * The M1-2 step: the sequence number belongs to the session, not to the
+ * database.
+ *
+ * The first version counted one sequence over all sessions, so the events of
+ * one session had holes in between whenever another session was written.
+ * A replay could then not tell a hole from a lost event. The number now
+ * belongs to the session and counts from one, so the events of a session are
+ * a continuous run and a missing number is a missing event.
+ */
+const M1_SESSION_EVENT_SEQUENCE = [
+  "CREATE TABLE session_events_m1 (",
+  "  session_id TEXT NOT NULL,",
+  "  seq INTEGER NOT NULL,",
+  "  kind TEXT NOT NULL,",
+  "  payload TEXT,",
+  "  created_at TEXT NOT NULL,",
+  "  expires_at TEXT,",
+  "  PRIMARY KEY (session_id, seq)",
+  ");",
+  "INSERT INTO session_events_m1 (session_id, seq, kind, payload, created_at, expires_at)",
+  "  SELECT session_id,",
+  "         ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY seq),",
+  "         kind, payload, created_at, expires_at",
+  "    FROM session_events;",
+  "DROP TABLE session_events;",
+  "ALTER TABLE session_events_m1 RENAME TO session_events;",
+  "CREATE INDEX IF NOT EXISTS idx_session_events_session ON session_events(session_id, seq);",
+].join('\n');
+
 export const HUB_MIGRATIONS: readonly HubMigration[] = [
   {
     version: 1,
     name: 'm0-session-tables',
     up(db) {
       db.exec(M0_SESSION_TABLES);
+    },
+  },
+  {
+    version: 2,
+    name: 'm1-session-event-sequence',
+    up(db) {
+      db.exec(M1_SESSION_EVENT_SEQUENCE);
     },
   },
 ];

@@ -33,10 +33,12 @@ export interface HubServerHandle {
 /** Starts the hub HTTP server on loopback. */
 export function createHubServer(options: HubServerOptions): Promise<HubServerHandle> {
   const host = options.host ?? '127.0.0.1';
-  const server = createServer((request, response) => {
-    void handleRequest(request, response, options);
-  });
+  // The bus is created once and shared: the api and the websocket clients
+  // must see the same stream, or a session would be two streams.
   const bus = options.bus ?? new EventBus(options.store);
+  const server = createServer((request, response) => {
+    void handleRequest(request, response, options, bus);
+  });
   // A connection that was upgraded to a websocket is handed over to the caller
   // and is no longer tracked by the http server, so the host keeps its own list
   // and destroys those sockets when it shuts down.
@@ -67,6 +69,7 @@ async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
   options: HubServerOptions,
+  bus: EventBus,
 ): Promise<void> {
   // The raw request target is used for the static host on purpose: the URL
   // parser normalises percent-encoded ".." away, so a traversal attempt
@@ -83,7 +86,9 @@ async function handleRequest(
     const deps: ApiDeps = {
       store: options.store,
       auth: options.auth,
-      bus: options.bus,
+      // The bus that was resolved here, not the one of the options: the api
+      // and the websocket clients must share one stream of a session.
+      bus,
       ...(options.now ? { now: options.now } : {}),
     };
     result = handleApi(

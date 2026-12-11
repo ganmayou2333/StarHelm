@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeEvent, type HubEventKindOrRaw } from './event-model.js';
 import { hubSchemaVersion, migrateHub } from './migrations.js';
 
 /** The session states the hub knows about. */
@@ -27,10 +28,30 @@ export interface HubSessionRow {
 export interface HubEventRow {
   seq: number;
   session_id: string;
-  kind: string;
+  kind: HubEventKindOrRaw;
   payload: string | null;
   created_at: string;
   expires_at: string | null;
+}
+
+/**
+ * The refusal of a write that lands on a sequence number that is taken.
+ *
+ * A sequence number belongs to exactly one event. A write that would replace
+ * the event that is already under the number is refused with this error
+ * instead of silently overwriting it, so the record of a session can never
+ * change behind the back of the reader.
+ */
+export class HubEventSeqConflictError extends Error {
+  readonly sessionId: string;
+  readonly seq: number;
+
+  constructor(sessionId: string, seq: number) {
+    super('事件序号 ' + seq + ' 已被会话 ' + sessionId + ' 的另一条事件占用。');
+    this.name = 'HubEventSeqConflictError';
+    this.sessionId = sessionId;
+    this.seq = seq;
+  }
 }
 
 export interface HubProfileRow {
@@ -59,6 +80,14 @@ export interface HubProviderSnapshotRow {
 export class HubStore {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
+  /**
+   * The highest sequence number handed out per session.
+   *
+   * The numbers live in memory on purpose: a number that was handed out but
+   * not written down yet must not be handed out twice, not even by a second
+   * writer of the same session.
+   */
+  private readonly reservedSeq = new Map<string, number>();
 
   constructor(dbPath: string) {
     this.dbPath = path.resolve(dbPath);
@@ -133,6 +162,7 @@ export class HubStore {
       this.db.prepare('DELETE FROM session_events WHERE session_id = ?').run(id);
       const result = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
       this.db.exec('COMMIT');
+      this.reservedSeq.delete(id);
       return Number(result.changes) > 0;
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -150,7 +180,41 @@ export class HubStore {
 
   // ---- session events ---------------------------------------------------
 
-  /** Appends an event and returns its sequence number. */
+  /**
+   * Reserves the sequence number the next event of a session gets.
+   *
+   * One place hands the numbers out, so two writers of the same session can
+   * never pick the same number. The number counts from one within its
+   * session, so the events of a session are a continuous run: a number that
+   * is missing is an event that is missing.
+   *
+   * A number that was handed out but not written down yet still counts, so a
+   * degraded event keeps the number its subscribers already saw.
+   */
+  reserveEventSeq(sessionId: string): number {
+    const reserved = this.reservedSeq.get(sessionId) ?? 0;
+    const next = Math.max(reserved, this.maxEventSeq(sessionId)) + 1;
+    this.reservedSeq.set(sessionId, next);
+    return next;
+  }
+
+  /**
+   * The event that sits under a sequence number, or null when there is none.
+   */
+  eventAt(sessionId: string, seq: number): HubEventRow | null {
+    const row = this.db
+      .prepare('SELECT * FROM session_events WHERE session_id = ? AND seq = ?')
+      .get(sessionId, seq) as Record<string, unknown> | undefined;
+    return row ? mapEvent(row) : null;
+  }
+
+  /**
+   * Appends an event and returns its sequence number.
+   *
+   * The kind is normalised on the way in: an event the hub does not know is
+   * filed under the raw kind with its original name and body kept, so the
+   * stored stream never loses an event.
+   */
   appendEvent(
     sessionId: string,
     kind: string,
@@ -158,13 +222,56 @@ export class HubStore {
     createdAt: string,
     expiresAt: string | null = null,
   ): number {
-    const result = this.db
+    const normalized = normalizeEvent({ kind, payload });
+    const seq = this.reserveEventSeq(sessionId);
+    this.appendEventAt(
+      sessionId,
+      seq,
+      normalized.kind,
+      normalized.payload,
+      createdAt,
+      expiresAt,
+    );
+    return seq;
+  }
+
+  /**
+   * Appends an event under a sequence number the caller already holds.
+   *
+   * The number belongs to one event: a write that lands on a number that is
+   * already taken is refused with a conflict instead of replacing the event
+   * that is there. Writing the very same event again is a no-op, so a retried
+   * write does not fail because of its own earlier attempt.
+   *
+   * The kind and the body are stored as they are handed in: the caller of
+   * this method is the event bus, which has already normalised them.
+   */
+  appendEventAt(
+    sessionId: string,
+    seq: number,
+    kind: string,
+    payload: unknown,
+    createdAt: string,
+    expiresAt: string | null = null,
+  ): void {
+    const text = payload === undefined ? null : JSON.stringify(payload);
+    const existing = this.eventAt(sessionId, seq);
+    if (existing) {
+      if (
+        existing.kind === kind &&
+        existing.payload === text &&
+        existing.created_at === createdAt
+      ) {
+        return;
+      }
+      throw new HubEventSeqConflictError(sessionId, seq);
+    }
+    this.db
       .prepare(
-        'INSERT INTO session_events (session_id, kind, payload, created_at, expires_at)'
-          + ' VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO session_events (session_id, seq, kind, payload, created_at, expires_at)'
+          + ' VALUES (?, ?, ?, ?, ?, ?)',
       )
-      .run(sessionId, kind, payload === undefined ? null : JSON.stringify(payload), createdAt, expiresAt);
-    return Number(result.lastInsertRowid);
+      .run(sessionId, seq, kind, text, createdAt, expiresAt);
   }
 
   /**
@@ -183,14 +290,26 @@ export class HubStore {
               'SELECT * FROM session_events WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
             )
             .all(sessionId, cursor, limit) as unknown as Array<Record<string, unknown>>);
-    return rows.map((row) => ({
-      seq: Number(row.seq),
-      session_id: String(row.session_id),
-      kind: String(row.kind),
-      payload: row.payload === null ? null : String(row.payload),
-      created_at: String(row.created_at),
-      expires_at: row.expires_at === null ? null : String(row.expires_at),
-    }));
+    return rows.map(mapEvent);
+  }
+
+  /**
+   * Replays the whole event stream of a session, in sequence order.
+   *
+   * The rows are read in batches until the stream is exhausted, so a session
+   * with more events than one batch holds is replayed completely.
+   */
+  replayEvents(sessionId: string, batch = 500): HubEventRow[] {
+    const rows: HubEventRow[] = [];
+    let cursor: number | undefined;
+    for (;;) {
+      const page = this.listEvents(sessionId, batch, cursor);
+      if (page.length === 0) break;
+      rows.push(...page);
+      if (page.length < batch) break;
+      cursor = page[page.length - 1]!.seq;
+    }
+    return rows;
   }
 
   // ---- profiles ---------------------------------------------------------
@@ -254,6 +373,17 @@ export class HubStore {
       payload: row.payload === null ? null : String(row.payload),
     }));
   }
+}
+
+function mapEvent(row: Record<string, unknown>): HubEventRow {
+  return {
+    seq: Number(row.seq),
+    session_id: String(row.session_id),
+    kind: String(row.kind) as HubEventKindOrRaw,
+    payload: row.payload === null ? null : String(row.payload),
+    created_at: String(row.created_at),
+    expires_at: row.expires_at === null ? null : String(row.expires_at),
+  };
 }
 
 function mapSession(row: Record<string, unknown>): HubSessionRow {
