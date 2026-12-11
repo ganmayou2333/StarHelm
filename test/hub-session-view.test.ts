@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  describeReason,
+  isAliveStatus,
+  mergeStreamItems,
+  parseEventRow,
+  statusAfterEvent,
+  statusText,
+  toStreamItem,
+  type SessionEvent,
+} from '../web/src/session-events.js';
+
+/**
+ * The mapping of the event stream onto the entries of the session detail
+ * page (M1-5).
+ *
+ * The mapping is the part of the ui that decides what a person in front of
+ * the screen reads. It is checked here without a browser, because the
+ * browser is not always there.
+ */
+
+function event(kind: string, payload: unknown, seq = 1): SessionEvent {
+  return {
+    seq,
+    sessionId: 's1',
+    kind,
+    payload,
+    createdAt: '2026-12-12T10:00:00.000Z',
+  };
+}
+
+test('a message of the harness becomes an entry of the stream', () => {
+  const item = toStreamItem(
+    event('session.update', {
+      sessionId: 'agent-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '我来看一下这个文件' },
+      },
+    }),
+  );
+  assert.equal(item.kind, 'agent-message');
+  assert.equal(item.text, '我来看一下这个文件');
+  assert.equal(item.raw, false);
+});
+
+test('a message of the person becomes an entry of the stream', () => {
+  const item = toStreamItem(
+    event('session.update', { message: { role: 'user', text: '改一下这个文件' } }),
+  );
+  assert.equal(item.kind, 'user-message');
+  assert.equal(item.text, '改一下这个文件');
+});
+
+test('a tool call shows its title and its state', () => {
+  const item = toStreamItem(
+    event('session.update', {
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call-1',
+        title: '写文件',
+        status: 'pending',
+      },
+    }),
+  );
+  assert.equal(item.kind, 'tool-call');
+  assert.equal(item.title, '写文件');
+  assert.equal(item.status, 'pending');
+  assert.equal(item.toolCallId, 'call-1');
+});
+
+test('the update of a tool call joins the call it belongs to', () => {
+  const items = mergeStreamItems([
+    toStreamItem(
+      event('session.update', {
+        update: { sessionUpdate: 'tool_call', toolCallId: 'call-1', title: '写文件', status: 'pending' },
+      }, 1),
+    ),
+    toStreamItem(
+      event('session.update', {
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed' },
+      }, 2),
+    ),
+  ]);
+  assert.equal(items.length, 1, 'one tool call is one entry');
+  assert.equal(items[0]!.status, 'completed');
+  assert.equal(items[0]!.title, '写文件');
+});
+
+test('the pieces of a message become one entry', () => {
+  const items = mergeStreamItems([
+    toStreamItem(
+      event('session.update', {
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第一段' } },
+      }, 1),
+    ),
+    toStreamItem(
+      event('session.update', {
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第二段' } },
+      }, 2),
+    ),
+  ]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0]!.text, '第一段第二段');
+});
+
+test('a permission request shows the tool and the choices', () => {
+  const item = toStreamItem(
+    event('permission.requested', {
+      sessionId: 'agent-1',
+      toolCall: { toolCallId: 'call-1', title: '写文件' },
+      options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }],
+    }),
+  );
+  assert.equal(item.kind, 'permission');
+  assert.match(item.text, /写文件/);
+  assert.match(item.text, /允许一次/);
+});
+
+test('the exit of a session shows its reason code', () => {
+  const item = toStreamItem(event('session.exited', { reason: 'stopped', code: 'STOPPED' }));
+  assert.equal(item.kind, 'exit');
+  assert.equal(item.code, 'STOPPED');
+  assert.equal(item.text, describeReason('STOPPED'));
+  assert.match(item.text, /停止/);
+});
+
+test('a failure shows its reason code', () => {
+  const item = toStreamItem(event('error', { code: 'AUTH_REQUIRED', message: '没有身份' }));
+  assert.equal(item.kind, 'error');
+  assert.equal(item.code, 'AUTH_REQUIRED');
+  assert.equal(item.text, '没有身份');
+});
+
+test('an event the hub does not know is kept', () => {
+  const item = toStreamItem(event('raw', { rawKind: 'plan/whatever', data: { n: 1 } }));
+  assert.equal(item.kind, 'raw');
+  assert.equal(item.raw, true);
+  assert.equal(item.title, 'plan/whatever');
+});
+
+test('a row of the http replay is read into the shape of an event', () => {
+  const parsed = parseEventRow({
+    seq: 3,
+    session_id: 's1',
+    kind: 'session.update',
+    payload: JSON.stringify({ status: 'running' }),
+    created_at: '2026-12-12T10:00:00.000Z',
+  });
+  assert.equal(parsed.seq, 3);
+  assert.equal(parsed.sessionId, 's1');
+  assert.equal(parsed.kind, 'session.update');
+  assert.deepEqual(parsed.payload, { status: 'running' });
+  assert.equal(parsed.createdAt, '2026-12-12T10:00:00.000Z');
+});
+
+test('the state of a session is read out of the stream', () => {
+  assert.equal(statusAfterEvent(event('session.update', { status: 'running' })), 'running');
+  assert.equal(statusAfterEvent(event('session.exited', { reason: 'stopped' })), 'stopped');
+  assert.equal(statusAfterEvent(event('session.exited', { reason: 'failed' })), 'failed');
+  assert.equal(statusAfterEvent(event('session.exited', { reason: 'exited' })), 'exited');
+  assert.equal(statusAfterEvent(event('turn.finished', { stopReason: 'end_turn' })), null);
+});
+
+test('a session that runs can be stopped', () => {
+  assert.equal(isAliveStatus('running'), true);
+  assert.equal(isAliveStatus('waiting_approval'), true);
+  assert.equal(isAliveStatus('stopped'), false);
+  assert.equal(isAliveStatus('exited'), false);
+  assert.equal(isAliveStatus(undefined), false);
+});
+
+test('the state of a session is shown in words', () => {
+  assert.equal(statusText('running'), '运行中');
+  assert.equal(statusText('waiting_approval'), '等待权限确认');
+  assert.equal(statusText('failed'), '失败');
+  assert.equal(statusText('something-new'), 'something-new');
+});
