@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { listTodos, setReminderSwitch, type TodoAnswer } from '../api';
+import {
+  NOTIFICATION_SWITCH_HINT,
+  notificationHint,
+  notificationPermissionOf,
+  requestNotificationPermission,
+  type NotificationPermission,
+  type NotificationSource,
+} from '../notifications';
 import { decisionKind, decisionText, optionsText, toolTitle } from '../permission-requests';
 import { toReminderEntries } from '../reminders';
 import { todoCategoryText, toTodoEntries, type TodoEntry } from '../todos';
@@ -47,11 +55,17 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
   const [switching, setSwitching] = useState(false);
   const [sessionFilter, setSessionFilter] = useState('');
   const [decisionFilter, setDecisionFilter] = useState('');
+  // What the browser says about the notifications of the page. It is read
+  // on every poll: the person may give the permission while the page is
+  // open.
+  const [permission, setPermission] = useState<NotificationPermission>('default');
+  const [asking, setAsking] = useState(false);
 
   const load = useCallback(async () => {
     if (unauthorized) return;
     try {
       setAnswer(await listTodos(token));
+      setPermission(permissionOfBrowser());
       setNotice('');
       setLoaded(true);
     } catch (error) {
@@ -101,6 +115,24 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
   );
 
   const waitingApprovals = approvals.filter((entry) => entry.waiting).length;
+  const hint = notificationHint(permission);
+
+  /**
+   * Asks the browser for the permission of the notifications.
+   *
+   * The browser only answers a request that came from a click of the
+   * person, so this is called from the button and nowhere else. The answer
+   * is read back from the browser afterwards: the browser is the one who
+   * decides.
+   */
+  async function askForNotifications(): Promise<void> {
+    setAsking(true);
+    try {
+      setPermission(await requestNotificationPermission(browserNotifications()));
+    } finally {
+      setAsking(false);
+    }
+  }
 
   async function toggle(next: boolean): Promise<void> {
     setSwitching(true);
@@ -134,6 +166,27 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
         这里集中列出所有等着你的事：等你下一步的会话、等你批准的权限请求，以及失败或退出没有确认的会话。
         点一条会跳到对应的会话或会话墙。会话跑完、失败、退出没有确认时会弹一次桌面通知，关掉之后就不再提醒。
       </p>
+
+      {permission !== 'granted' && (
+        <section className="todo-notice" data-testid="todo-notification">
+          <div className="todo-notice-row">
+            <span className="todo-kind">{hint.title}</span>
+            <span className="muted">{hint.body}</span>
+          </div>
+          {hint.canAsk && (
+            <button
+              className="button"
+              type="button"
+              disabled={asking}
+              onClick={() => void askForNotifications()}
+              data-testid="notification-permission-button"
+            >
+              {asking ? '正在询问…' : '开启桌面通知'}
+            </button>
+          )}
+          <p className="muted">{NOTIFICATION_SWITCH_HINT}</p>
+        </section>
+      )}
 
       {notice && <p className="error">{notice}</p>}
       {!loaded && <p className="muted">读取中…</p>}
@@ -287,6 +340,18 @@ function TodoRow({ entry }: { readonly entry: TodoEntry }) {
       )}
     </li>
   );
+}
+
+/** The notifications of the browser, as they are right now. */
+function permissionOfBrowser(): NotificationPermission {
+  if (typeof window === 'undefined') return 'unsupported';
+  return notificationPermissionOf(window);
+}
+
+/** The part of the browser that answers the request for the notifications. */
+function browserNotifications(): NotificationSource {
+  if (typeof window === 'undefined') return {};
+  return window;
 }
 
 /** The kind of the decision of a request, as it may be filtered by. */

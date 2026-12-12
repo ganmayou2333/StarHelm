@@ -824,6 +824,25 @@ h2 {
 }
 
 
+/* The hint about the notifications of the browser. */
+.todo-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.85rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.todo-notice-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+
 /* ---- 待办中心（#97） ---------------------------------------------- */
 
 .todo-center {
