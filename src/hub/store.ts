@@ -74,6 +74,20 @@ export interface HubEventRow {
 }
 
 /**
+ * One permission request of a session, with the session it belongs to.
+ *
+ * The request is not stored twice: it is the event of the session, read
+ * together with the name of that session. The centre of the permissions
+ * shows the same request the detail page of the session shows.
+ */
+export interface HubPermissionEventRow extends HubEventRow {
+  /** The title of the session the request belongs to. */
+  session_title: string;
+  /** The harness of that session. */
+  harness: string | null;
+}
+
+/**
  * The refusal of a write that lands on a sequence number that is taken.
  *
  * A sequence number belongs to exactly one event. A write that would replace
@@ -383,6 +397,47 @@ export class HubStore {
     return rows;
   }
 
+  /**
+   * The permission requests of every session, newest first.
+   *
+   * The requests are not a table of their own: they are the events of the
+   * kind `permission.requested`, read over all the sessions. The session a
+   * request belongs to is therefore the session it was written for - the
+   * same answer the detail page of that session gives.
+   *
+   * The order is the one a person reads them in: the newest request first,
+   * and the requests of one ms apart keep the order of their sequence
+   * numbers, so the list is the same every time it is read.
+   */
+  listPermissionEvents(options: { sessionId?: string; limit?: number } = {}): HubPermissionEventRow[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 500, 2000));
+    const rows =
+      options.sessionId === undefined
+        ? (this.db
+            .prepare(
+              'SELECT e.*, COALESCE(s.title, \'\') AS session_title, s.harness AS harness'
+                + ' FROM session_events e'
+                + ' LEFT JOIN sessions s ON s.id = e.session_id'
+                + ' WHERE e.kind = ?'
+                + ' ORDER BY e.created_at DESC, e.session_id ASC, e.seq DESC'
+                + ' LIMIT ?',
+            )
+            .all('permission.requested', limit) as unknown as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              'SELECT e.*, COALESCE(s.title, \'\') AS session_title, s.harness AS harness'
+                + ' FROM session_events e'
+                + ' LEFT JOIN sessions s ON s.id = e.session_id'
+                + ' WHERE e.kind = ? AND e.session_id = ?'
+                + ' ORDER BY e.created_at DESC, e.session_id ASC, e.seq DESC'
+                + ' LIMIT ?',
+            )
+            .all('permission.requested', options.sessionId, limit) as unknown as Array<
+            Record<string, unknown>
+          >);
+    return rows.map(mapPermissionEvent);
+  }
+
   // ---- exit evidence ----------------------------------------------------
 
   /**
@@ -529,6 +584,19 @@ function mapEvent(row: Record<string, unknown>): HubEventRow {
     payload: row.payload === null ? null : String(row.payload),
     created_at: String(row.created_at),
     expires_at: row.expires_at === null ? null : String(row.expires_at),
+  };
+}
+
+function mapPermissionEvent(row: Record<string, unknown>): HubPermissionEventRow {
+  return {
+    seq: Number(row.seq),
+    session_id: String(row.session_id),
+    kind: String(row.kind) as HubEventKindOrRaw,
+    payload: row.payload === null ? null : String(row.payload),
+    created_at: String(row.created_at),
+    expires_at: row.expires_at === null ? null : String(row.expires_at),
+    session_title: row.session_title === null ? '' : String(row.session_title),
+    harness: row.harness === null ? null : String(row.harness),
   };
 }
 

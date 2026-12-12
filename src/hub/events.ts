@@ -214,6 +214,28 @@ export class EventBus {
     return this.pending.length;
   }
 
+  /**
+   * The events of one kind that are waiting for the database, of every
+   * session.
+   *
+   * A degraded event is not in the database yet, but it is in the stream of
+   * its session: the detail page shows it. A view that collects the events
+   * of many sessions has to see the same ones, or the two views would
+   * disagree about what happened.
+   */
+  pendingOfKind(kind: string): HubEventRow[] {
+    return this.pending
+      .filter((event) => event.kind === kind)
+      .map((event) => ({
+        seq: event.seq,
+        session_id: event.sessionId,
+        kind: event.kind,
+        payload: event.payload === undefined ? null : JSON.stringify(event.payload),
+        created_at: event.createdAt,
+        expires_at: null,
+      }));
+  }
+
   publish(event: HubEvent): void {
     for (const entry of this.listeners) {
       if (entry.sessionId === null || entry.sessionId === event.sessionId) {

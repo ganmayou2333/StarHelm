@@ -73,6 +73,16 @@ body {
   font-weight: 600;
 }
 
+/* The link of the navigation is a link, not a span. */
+a.nav-item {
+  text-decoration: none;
+}
+
+a.nav-item:hover {
+  background: var(--bg);
+  color: var(--ink);
+}
+
 .nav-item-disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -276,6 +286,53 @@ h2 {
 
 .button-quiet {
   color: var(--muted);
+}
+
+/* ---- 权限请求中心（#95） ---------------------------------------------- */
+
+.permission-center {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.permission-filters {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.permission-filters .field {
+  grid-template-columns: auto 1fr;
+}
+
+.permission-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.permission-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 10px 14px;
+}
+
+.permission-tool {
+  font-weight: 600;
+}
+
+.permission-decision {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 /* ---- 会话详情（M1-5） ------------------------------------------------- */
