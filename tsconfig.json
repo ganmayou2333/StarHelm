@@ -20,7 +20,9 @@
     "test/**/*.ts",
     "web/src/session-events.ts",
     "web/src/workspace-form.ts",
-    "web/src/reminders.ts"
+    "web/src/reminders.ts",
+    "web/src/routes.ts",
+    "web/src/todos.ts"
   ],
   "exclude": ["dist", "node_modules"]
 }

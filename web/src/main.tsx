@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
-import { PermissionCenter } from './views/permission-center';
-import { ReminderCenter } from './views/reminder-center';
+import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
+import { TodoCenter } from './views/todo-center';
 import { UsageQuotaBoard } from './views/usage-quota-board';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
@@ -17,11 +17,13 @@ import { SessionWall } from './views/session-wall';
  * from the first paint, so opening the hub shows the session wall even
  * before the token was entered. The token only gates the data.
  *
- * The routes are the ones of the hub: the wall at the root, the centre of
- * the permissions under /permissions, the board of the usage and the quota
- * under /usage, and the detail page of a session under /sessions/<id>. The
- * host answers a deep link with the application document, so a link that is
- * opened again comes back to the same place.
+ * The routes are the ones of the hub: the wall at the root, the todo
+ * centre under /todos, the board of the usage and the quota under /usage,
+ * and the detail page of a session under /sessions/<id>. The routes that
+ * used to show the things that wait lead to the todo centre, so a request
+ * that waits is in one interface only. The host answers a deep link with
+ * the application document, so a link that is opened again comes back to
+ * the same place.
  */
 
 type LoadState = 'loading' | 'ready' | 'unauthorized' | 'error';
@@ -101,18 +103,11 @@ function App() {
         <aside className="sidebar">
           <div className="brand">星枢</div>
           <nav className="nav">
-            <NavLink className="nav-item" to="/" end>
-              Sessions
-            </NavLink>
-            <NavLink className="nav-item" to="/permissions">
-              权限请求
-            </NavLink>
-            <NavLink className="nav-item" to="/usage">
-              额度与用量
-            </NavLink>
-            <NavLink className="nav-item" to="/reminders">
-              提醒
-            </NavLink>
+            {NAV_ITEMS.map((item) => (
+              <NavLink key={item.path} className="nav-item" to={item.path} end={item.end}>
+                {item.label}
+              </NavLink>
+            ))}
             {NAV_PLACEHOLDERS.map((item) => (
               <span className="nav-item nav-item-disabled" key={item} title="尚未开放">
                 {item}
@@ -163,9 +158,9 @@ function App() {
               }
             />
             <Route
-              path="/permissions"
+              path={TODO_ROUTE}
               element={
-                <PermissionCenter
+                <TodoCenter
                   token={token}
                   unauthorized={state === 'unauthorized'}
                 />
@@ -180,15 +175,9 @@ function App() {
                 />
               }
             />
-            <Route
-              path="/reminders"
-              element={
-                <ReminderCenter
-                  token={token}
-                  unauthorized={state === 'unauthorized'}
-                />
-              }
-            />
+            {LEGACY_TODO_ROUTES.map((path) => (
+              <Route key={path} path={path} element={<Navigate to={TODO_ROUTE} replace />} />
+            ))}
             <Route
               path="/sessions/:sessionId"
               element={

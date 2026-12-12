@@ -260,7 +260,7 @@ export function buildReminderView(
  * bound to the run it broke: a run that finished after the failure is a
  * new beginning, and the failure of the run before it waits no longer.
  */
-interface SessionFacts {
+export interface HubSessionFacts {
   readonly failure: HubReminderFacts | null;
   readonly finished: HubReminderFacts | null;
   readonly gate: HubReminderFacts | null;
@@ -277,8 +277,8 @@ interface SessionFacts {
  * built out of them: the run that finished last, the failure that came
  * after it, and the exit that was never confirmed.
  */
-function sessionFacts(store: HubStore): Map<string, SessionFacts> {
-  const facts = new Map<string, SessionFacts>();
+export function sessionFacts(store: HubStore): Map<string, HubSessionFacts> {
+  const facts = new Map<string, HubSessionFacts>();
   const rows = store.listReminderEvents();
   // The rows come newest first; they are read the other way round, so the
   // first failure of a run is found before the ones that follow it.
@@ -568,7 +568,7 @@ export function setRemindersEnabled(
 }
 
 /** The fact of a session that a key names. */
-function factOf(facts: SessionFacts, key: string): HubReminderFacts | null {
+function factOf(facts: HubSessionFacts, key: string): HubReminderFacts | null {
   if (facts.failure?.key === key) return facts.failure;
   if (facts.finished?.key === key) return facts.finished;
   if (facts.gate?.key === key) return facts.gate;

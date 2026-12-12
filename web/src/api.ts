@@ -1,5 +1,6 @@
 import { parseEventRow, type SessionEvent } from './session-events';
 import type { ReminderList, ReminderView } from './reminders';
+import type { TodoRequest, TodoView } from './todos';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
 import type {
   LocalUsageEntry,
@@ -340,6 +341,99 @@ function toReminderView(entry: unknown): ReminderView {
     target: typeof row.target === 'string' ? row.target : '/',
     targetKind: row.targetKind === 'session' ? 'session' : 'wall',
     notifiedAt: typeof row.notifiedAt === 'string' ? row.notifiedAt : null,
+  };
+}
+
+/**
+ * The todo list of the hub.
+ *
+ * The hub answers with the things that wait: a session that waits for the
+ * next instruction, a permission request, and a session that failed or an
+ * exit that was never confirmed. The answer carries the sessions as well,
+ * so a list can be filtered without a second request.
+ */
+export async function listTodos(token: string): Promise<TodoAnswer> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/todos');
+  return toTodoAnswer(body);
+}
+
+/** The answer of the hub to the todo list. */
+export interface TodoAnswer {
+  /** True when the reminders are raised at all. */
+  readonly enabled: boolean;
+  /** The things that wait. */
+  readonly todos: readonly TodoView[];
+  /** The sessions of the hub, so a list can be filtered by one of them. */
+  readonly sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  /** The reminders that were raised before. */
+  readonly raised: readonly ReminderView[];
+}
+
+/** Reads the answer of the hub into the shape the centre works with. */
+function toTodoAnswer(body: Record<string, unknown>): TodoAnswer {
+  const todos = Array.isArray(body.todos) ? body.todos : [];
+  const raised = Array.isArray(body.raised) ? body.raised : [];
+  const sessions = Array.isArray(body.sessions) ? body.sessions : [];
+  return {
+    enabled: body.enabled !== false,
+    todos: todos.map((entry) => toTodoView(entry)),
+    sessions: sessions
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
+      .map((entry) => ({
+        id: typeof entry.id === 'string' ? entry.id : '',
+        title: typeof entry.title === 'string' ? entry.title : '',
+      })),
+    raised: raised.map((entry) => toReminderView(entry)),
+  };
+}
+
+/** Reads one thing that waits out of the body the hub hands out. */
+function toTodoView(entry: unknown): TodoView {
+  const row = (entry ?? {}) as Record<string, unknown>;
+  const category =
+    row.category === 'approval' || row.category === 'failure' ? row.category : 'input';
+  return {
+    key: typeof row.key === 'string' ? row.key : '',
+    category,
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : '',
+    sessionTitle: typeof row.sessionTitle === 'string' ? row.sessionTitle : '',
+    harness: typeof row.harness === 'string' ? row.harness : null,
+    reason: typeof row.reason === 'string' ? row.reason : '',
+    occurredAt: typeof row.occurredAt === 'string' ? row.occurredAt : '',
+    title: typeof row.title === 'string' ? row.title : '',
+    body: typeof row.body === 'string' ? row.body : '',
+    target: typeof row.target === 'string' ? row.target : '/',
+    targetKind: row.targetKind === 'session' ? 'session' : 'wall',
+    waiting: row.waiting !== false,
+    request: toTodoRequest(row.request),
+  };
+}
+
+/** Reads the request of a permission out of the body the hub hands out. */
+function toTodoRequest(raw: unknown): TodoRequest | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const decision = (row.decision ?? {}) as Record<string, unknown>;
+  const options = Array.isArray(row.options) ? row.options : [];
+  return {
+    toolCallId: typeof row.toolCallId === 'string' ? row.toolCallId : '',
+    toolTitle: typeof row.toolTitle === 'string' ? row.toolTitle : '',
+    toolKind: typeof row.toolKind === 'string' ? row.toolKind : '',
+    toolStatus: typeof row.toolStatus === 'string' ? row.toolStatus : '',
+    detail: typeof row.detail === 'string' ? row.detail : '',
+    options: options
+      .filter((option): option is Record<string, unknown> => option !== null && typeof option === 'object')
+      .map((option) => ({
+        optionId: typeof option.optionId === 'string' ? option.optionId : '',
+        name: typeof option.name === 'string' ? option.name : '',
+        kind: typeof option.kind === 'string' ? option.kind : '',
+      })),
+    decision: {
+      outcome: typeof decision.outcome === 'string' ? decision.outcome : '',
+      optionId: typeof decision.optionId === 'string' ? decision.optionId : '',
+      kind: typeof decision.kind === 'string' ? decision.kind : '',
+      reason: typeof decision.reason === 'string' ? decision.reason : '',
+    },
   };
 }
 

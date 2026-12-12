@@ -67,6 +67,14 @@ export type {
   LocalUsageReport,
 } from './local-records.js';
 export {
+  TODO_LIMIT,
+  TODO_REASON_APPROVAL,
+  TODO_REASON_INPUT,
+  hubTodos,
+} from './todos.js';
+export type { HubTodoCategory, HubTodoView } from './todos.js';
+export { permissionRequestsOf, permissionSessionsOf } from './permission-queue.js';
+export {
   REMINDER_LIMIT,
   REMINDERS_ENABLED_SETTING,
   buildReminderView,
@@ -82,12 +90,14 @@ export {
   reminderHeadline,
   reminderTarget,
   remindersEnabled,
+  sessionFacts,
   setRemindersEnabled,
 } from './reminders.js';
 export type {
   HubReminderFacts,
   HubReminderKind,
   HubReminderView,
+  HubSessionFacts,
 } from './reminders.js';
 export { errorResponse, handleApi } from './api.js';
 export type {
@@ -99,6 +109,7 @@ export type {
   HubWorkspaces,
   PermissionRequestEntry,
   PermissionRequestList,
+  TodoList,
 } from './api.js';
 export {
   permissionDecision,
