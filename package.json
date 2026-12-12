@@ -1,6 +1,7 @@
 {
   "name": "starhelm",
   "version": "0.2.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "description": "StarHelm: local task orchestration, Git worktrees and a demo CLI.",
