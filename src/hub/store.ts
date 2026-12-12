@@ -103,6 +103,40 @@ export interface HubUsageEventRow extends HubEventRow {
 }
 
 /**
+ * One event that can raise a reminder, with the session it belongs to.
+ *
+ * The reminders are not stored twice: they are the events of the sessions,
+ * read together with the name of those sessions. The detail page of a
+ * session shows the same events the reminder is built from.
+ */
+export interface HubReminderEventRow extends HubEventRow {
+  /** The title of the session the event belongs to. */
+  session_title: string;
+  /** The harness of that session. */
+  harness: string | null;
+}
+
+/**
+ * One reminder that was raised.
+ *
+ * The row is the record of the fact that the reminder went out: the key of
+ * the event it came from, the facts it named, and when it was raised. The
+ * key is the primary key, so the same event cannot be raised twice.
+ */
+export interface HubNotificationRow {
+  key: string;
+  kind: string;
+  session_id: string;
+  session_title: string;
+  harness: string | null;
+  reason: string;
+  occurred_at: string;
+  notified_at: string;
+  /** How the reminder was dealt with: raised, or suppressed by the switch. */
+  state: string;
+}
+
+/**
  * The refusal of a write that lands on a sequence number that is taken.
  *
  * A sequence number belongs to exactly one event. A write that would replace
@@ -490,6 +524,101 @@ export class HubStore {
     return rows.map(mapUsageEvent);
   }
 
+  // ---- reminders (#97) ---------------------------------------------------
+
+  /**
+   * The events of the sessions that can raise a reminder, newest first.
+   *
+   * Three kinds of event are read: the end of a run, the failure of a run
+   * and the exit of a session that failed. The events are read over all
+   * the sessions, so a reminder of one session is found next to the
+   * reminders of the others.
+   *
+   * The order is the newest first, because the newest fact of a session is
+   * the one the person has to see: a session that failed after it finished
+   * a run waits with the failure. The window holds the newest events, so a
+   * fact that happened long ago does not push the fresh ones out.
+   */
+  listReminderEvents(options: { limit?: number } = {}): HubReminderEventRow[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 500, 5000));
+    const rows = this.db
+      .prepare(
+        "SELECT e.*, COALESCE(s.title, '') AS session_title, s.harness AS harness"
+          + ' FROM session_events e'
+          + ' LEFT JOIN sessions s ON s.id = e.session_id'
+          + " WHERE e.kind IN ('turn.finished', 'error', 'session.exited')"
+          + ' ORDER BY e.created_at DESC, e.session_id ASC, e.seq DESC'
+          + ' LIMIT ?',
+      )
+      .all(limit) as unknown as Array<Record<string, unknown>>;
+    return rows.map(mapReminderEvent);
+  }
+
+  /**
+   * The keys of the reminders that were raised.
+   *
+   * The keys are what makes a reminder raise once: the hub asks for the
+   * keys it already raised and leaves them out of the pending ones.
+   */
+  listNotificationKeys(): string[] {
+    const rows = this.db.prepare('SELECT key FROM hub_notifications').all() as unknown as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((row) => String(row.key));
+  }
+
+  /** Writes down that a reminder was raised. */
+  recordNotification(row: HubNotificationRow): void {
+    this.db
+      .prepare(
+        'INSERT INTO hub_notifications (key, kind, session_id, session_title, harness, reason,'
+          + ' occurred_at, notified_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          + ' ON CONFLICT(key) DO NOTHING',
+      )
+      .run(
+        row.key,
+        row.kind,
+        row.session_id,
+        row.session_title,
+        row.harness,
+        row.reason,
+        row.occurred_at,
+        row.notified_at,
+        row.state,
+      );
+  }
+
+  /** The reminders that were raised, newest first. */
+  listNotifications(limit = 50): HubNotificationRow[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM hub_notifications WHERE state = 'notified'"
+          + ' ORDER BY notified_at DESC, key DESC LIMIT ?',
+      )
+      .all(Math.max(1, Math.min(limit, 500))) as unknown as Array<Record<string, unknown>>;
+    return rows.map(mapNotification);
+  }
+
+  // ---- settings ---------------------------------------------------------
+
+  /** The value of a setting of the hub, when it has one. */
+  getSetting(name: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM hub_settings WHERE name = ?').get(name) as
+      | { value: string }
+      | undefined;
+    return row?.value;
+  }
+
+  /** Writes the value of a setting of the hub. */
+  setSetting(name: string, value: string): void {
+    this.db
+      .prepare(
+        'INSERT INTO hub_settings (name, value) VALUES (?, ?)'
+          + ' ON CONFLICT(name) DO UPDATE SET value = excluded.value',
+      )
+      .run(name, value);
+  }
+
   // ---- exit evidence ----------------------------------------------------
 
   /**
@@ -662,6 +791,33 @@ function mapUsageEvent(row: Record<string, unknown>): HubUsageEventRow {
     expires_at: row.expires_at === null ? null : String(row.expires_at),
     session_title: row.session_title === null ? '' : String(row.session_title),
     harness: row.harness === null ? null : String(row.harness),
+  };
+}
+
+function mapReminderEvent(row: Record<string, unknown>): HubReminderEventRow {
+  return {
+    seq: Number(row.seq),
+    session_id: String(row.session_id),
+    kind: String(row.kind) as HubEventKindOrRaw,
+    payload: row.payload === null ? null : String(row.payload),
+    created_at: String(row.created_at),
+    expires_at: row.expires_at === null ? null : String(row.expires_at),
+    session_title: row.session_title === null ? '' : String(row.session_title),
+    harness: row.harness === null ? null : String(row.harness),
+  };
+}
+
+function mapNotification(row: Record<string, unknown>): HubNotificationRow {
+  return {
+    key: String(row.key),
+    kind: String(row.kind),
+    session_id: String(row.session_id),
+    session_title: row.session_title === null ? '' : String(row.session_title),
+    harness: row.harness === null ? null : String(row.harness),
+    reason: row.reason === null ? '' : String(row.reason),
+    occurred_at: String(row.occurred_at),
+    notified_at: String(row.notified_at),
+    state: row.state === null || row.state === undefined ? 'notified' : String(row.state),
   };
 }
 

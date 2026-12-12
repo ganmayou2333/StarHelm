@@ -6,13 +6,22 @@ import type { EventBus } from './events.js';
 import type { HubExitEvidenceRow, HubSessionRow, HubStore } from './store.js';
 import type { SessionRuntime } from './session-runtime.js';
 import {
-  permissionRequestView,
-  type PermissionDecisionView,
-  type PermissionOptionView,
-  type PermissionRequestView,
-} from './permissions.js';
+  permissionRequestsOf,
+  permissionSessionsOf,
+  type PermissionRequestEntry,
+  type PermissionRequestList,
+} from './permission-queue.js';
 import { buildUsageReport } from './usage-quota.js';
 import type { UsageQuotaReport } from './usage-quota.js';
+import {
+  pendingReminders,
+  raiseReminders,
+  raisedReminders,
+  remindersEnabled,
+  setRemindersEnabled,
+  type HubReminderView,
+} from './reminders.js';
+import { hubTodos, TODO_LIMIT, type HubTodoView } from './todos.js';
 import {
   createSessionWorkspace,
   describeSessionWorkspace,
@@ -99,33 +108,57 @@ export interface ExitEvidenceView {
   readonly acknowledged: boolean;
 }
 
-/** One permission request, as the api hands it out. */
-export interface PermissionRequestEntry {
-  /** The number of the event inside its session. */
-  readonly seq: number;
-  /** The session the request belongs to. */
-  readonly sessionId: string;
-  /** The title of that session. */
-  readonly sessionTitle: string;
-  /** The harness of that session. */
-  readonly harness: string | null;
-  /** The kind of the event; always `permission.requested` here. */
-  readonly kind: string;
-  /** When the request was made. */
-  readonly createdAt: string;
-  /** The request itself, read out of the body of the event. */
-  readonly request: PermissionRequestView;
+/**
+ * The permission requests and the todo list keep the same shape here and in
+ * the modules they are read in: the api hands out what the hub knows.
+ */
+export type { PermissionRequestEntry, PermissionRequestList };
+
+/**
+ * The todo list of the hub, as the api hands it out.
+ *
+ * The list holds the things that wait, the permission requests of the
+ * sessions and the record of the reminders that were raised. The todo
+ * centre is the one place that shows them, so a client does not have to
+ * ask three endpoints to find the one thing that blocks the person.
+ */
+export interface TodoList {
+  /** True when the reminders are raised at all. */
+  readonly enabled: boolean;
+  /** The things that wait: input, approval, failure or an unconfirmed exit. */
+  readonly todos: readonly HubTodoView[];
+  /** The sessions of the hub, so a list can be filtered by one of them. */
+  readonly sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  /** The reminders that were raised before. */
+  readonly raised: readonly HubReminderView[];
 }
 
 /**
- * The permission requests of every session, with the sessions they belong to.
+ * The reminders of the hub, as the api hands them out.
  *
- * The list is what the centre of the permissions shows: the sessions are
- * handed out with it, so a filter by session needs no second request.
+ * The list holds the reminders that wait and the reminders that were
+ * raised. The reminders that wait carry the page they lead to, so a client
+ * does not have to know the rules of the hub to open the right one.
  */
-export interface PermissionRequestList {
-  readonly requests: PermissionRequestEntry[];
-  readonly sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+export interface ReminderList {
+  /** True when the reminders are raised at all. */
+  readonly enabled: boolean;
+  /** The reminders that wait for the person. */
+  readonly pending: readonly HubReminderView[];
+  /** The reminders that were raised before. */
+  readonly raised: readonly HubReminderView[];
+}
+
+/** The answer of the request that raises the reminders. */
+export interface ReminderRaiseResult {
+  /** How many reminders were raised. */
+  readonly raised: number;
+}
+
+/** The answer of the request that turns the reminders off or on. */
+export interface ReminderSwitchResult {
+  /** True when the reminders are raised now. */
+  readonly enabled: boolean;
 }
 
 /** The error shape every refused request answers with. */
@@ -243,6 +276,67 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       status: 200,
       body: permissionRequestsOf(deps, sessionId, limit),
     };
+  }
+
+  if (path === '/api/todos') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    // The todo list is a read: the hub looks at the events of the sessions,
+    // at the exits that were never confirmed and at the permission
+    // requests, and it says what is waiting. Nothing here touches a
+    // harness and nothing here answers a request.
+    return {
+      status: 200,
+      body: {
+        enabled: remindersEnabled(deps.store),
+        todos: hubTodos(deps.store, deps.bus),
+        sessions: permissionSessionsOf(deps),
+        raised: raisedReminders(deps.store),
+      } satisfies TodoList,
+    };
+  }
+
+  if (path === '/api/reminders') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    // The reminders are a read: the hub looks at the events of the sessions
+    // and at the exits that were never confirmed, and it says what is
+    // waiting. Nothing here touches a harness.
+    const enabled = remindersEnabled(deps.store);
+    return {
+      status: 200,
+      body: {
+        enabled,
+        // While the reminders are off, nothing waits: the facts that waited
+        // were written down as silenced when the switch was turned off.
+        pending: enabled ? pendingReminders(deps.store) : [],
+        raised: raisedReminders(deps.store),
+      } satisfies ReminderList,
+    };
+  }
+
+  if (path === '/api/reminders/raised') {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    const payload = parseJsonObject(request.body);
+    const keys = parseReminderKeys(payload.keys);
+    // The hub raises the reminders it offered. A key that was not offered
+    // is refused, so a client cannot write into the record of the hub.
+    const raised = raiseReminders(deps.store, keys, { now: () => nowOf(deps) });
+    return { status: 200, body: { raised } satisfies ReminderRaiseResult };
+  }
+
+  if (path === '/api/reminders/switch') {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    const payload = parseJsonObject(request.body);
+    const enabled = payload.enabled;
+    if (typeof enabled !== 'boolean') {
+      fail(ErrorCode.InvalidInput, 'the switch of the reminders must be a boolean', {
+        enabled: enabled === undefined ? null : enabled,
+      });
+    }
+    // The switch writes the facts that wait down as silenced while it is
+    // off, and writes the moment it came back on: turning it on again does
+    // not release a backlog of old facts all at once.
+    setRemindersEnabled(deps.store, enabled, { now: () => nowOf(deps) });
+    return { status: 200, body: { enabled } satisfies ReminderSwitchResult };
   }
 
   if (path === '/api/usage-quota') {
@@ -718,97 +812,6 @@ function blockersOf(deps: ApiDeps): ExitEvidenceView[] {
   return deps.store.listUnconfirmedExits().map((row) => exitViewOf(row));
 }
 
-/**
- * The permission requests of every session, newest first.
- *
- * The requests are read out of the event store, not out of a table of their
- * own: a request is the `permission.requested` event of its session, so the
- * centre of the permissions and the detail page of a session read the same
- * record. The body of the event is handed out as a value, the way the event
- * endpoint hands it out.
- *
- * The events the database refused are part of the answer as well: they are
- * in the stream of their session, so the detail page shows them and the
- * centre has to show the same ones.
- */
-function permissionRequestsOf(
-  deps: ApiDeps,
-  sessionId: string | undefined,
-  limit: number | undefined,
-): PermissionRequestList {
-  const stored = deps.store.listPermissionEvents({
-    ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-  });
-  const pending = deps.bus
-    ? deps.bus.pendingOfKind('permission.requested').filter((row) =>
-        sessionId === undefined ? true : row.session_id === sessionId,
-      )
-    : [];
-
-  const byKey = new Map<string, PermissionRequestEntry>();
-  for (const row of stored) {
-    byKey.set(row.session_id + '#' + String(row.seq), {
-      seq: row.seq,
-      sessionId: row.session_id,
-      sessionTitle: row.session_title,
-      harness: row.harness,
-      kind: row.kind,
-      createdAt: row.created_at,
-      request: permissionRequestView(parsePayload(row.payload)),
-    });
-  }
-  for (const row of pending) {
-    const key = row.session_id + '#' + String(row.seq);
-    if (byKey.has(key)) continue;
-    const session = deps.store.getSession(row.session_id);
-    byKey.set(key, {
-      seq: row.seq,
-      sessionId: row.session_id,
-      sessionTitle: session?.title ?? '',
-      harness: session?.harness ?? null,
-      kind: row.kind,
-      createdAt: row.created_at,
-      request: permissionRequestView(parsePayload(row.payload)),
-    });
-  }
-
-  const requests = [...byKey.values()].sort((left, right) => {
-    if (left.createdAt !== right.createdAt) return right.createdAt < left.createdAt ? -1 : 1;
-    if (left.sessionId !== right.sessionId) return left.sessionId < right.sessionId ? -1 : 1;
-    return right.seq - left.seq;
-  });
-
-  return { requests, sessions: permissionSessionsOf(deps) };
-}
-
-/**
- * The sessions the centre of the permissions can be filtered by.
- *
- * They are the sessions of the hub, not only the ones that asked for
- * something: a filter that cannot name a session is a filter that hides
- * the absence of a request.
- */
-function permissionSessionsOf(
-  deps: ApiDeps,
-): ReadonlyArray<{ readonly id: string; readonly title: string }> {
-  return deps.store.listSessions(200).map((session) => ({
-    id: session.id,
-    title: session.title,
-  }));
-}
-
-/** The body of an event, as a value instead of as the text it is kept in. */
-function parsePayload(payload: string | null): unknown {
-  if (payload === null) return null;
-  try {
-    return JSON.parse(payload);
-  } catch {
-    // A body the hub cannot read is shown as it was written.
-    return payload;
-  }
-}
-
 /** The runtime of the sessions; a hub without one cannot run a session. */
 function requireRuntime(deps: ApiDeps): SessionRuntime {
   const runtime = deps.runtime;
@@ -910,6 +913,35 @@ function parseRecyclePolicy(raw: unknown): WorkspaceRecyclePolicy {
   if (raw === undefined || raw === null || raw === '') return 'keep';
   if (raw === 'keep' || raw === 'remove') return raw;
   fail(ErrorCode.InvalidInput, 'the worktree policy must be keep or remove', { worktree: raw });
+}
+
+/**
+ * The keys of the reminders a client wants to raise.
+ *
+ * A key is a string, and it has to be one: a key that is not a string is a
+ * request that was not understood.
+ */
+function parseReminderKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    fail(ErrorCode.InvalidInput, 'the keys of the reminders must be an array', {
+      keys: raw === undefined ? null : raw,
+    });
+  }
+  const keys: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      fail(ErrorCode.InvalidInput, 'a key of a reminder must be a non-empty string', {
+        key: entry === undefined ? null : entry,
+      });
+    }
+    keys.push(entry);
+  }
+  if (keys.length > 200) {
+    fail(ErrorCode.InvalidInput, 'at most 200 reminders can be raised at once', {
+      count: keys.length,
+    });
+  }
+  return keys;
 }
 
 function optionalText(raw: unknown): string | undefined {

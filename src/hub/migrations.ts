@@ -7,7 +7,7 @@ export interface HubMigration {
   up(db: DatabaseSync): void;
 }
 
-export const HUB_SCHEMA_VERSION = 4;
+export const HUB_SCHEMA_VERSION = 5;
 
 const SCHEMA_VERSION_TABLE = [
   "CREATE TABLE IF NOT EXISTS schema_version (",
@@ -127,6 +127,38 @@ const M1_SESSION_EXIT_EVIDENCE = [
   ")",
 ].join('\n');
 
+/**
+ * The M1-7 step: the reminders of the hub get a record of their own.
+ *
+ * A reminder is not a table of its own before: it was read out of the event
+ * stream every time. The table here answers a different question - which
+ * reminders were already raised, so the same event is never raised twice -
+ * and it holds the facts of the reminder as it was raised, so the list of
+ * what was raised survives a restart of the hub.
+ *
+ * The settings table holds one name and one value per row. The switch that
+ * turns the reminders off as a whole lives there, next to the hub's other
+ * facts and not in the config file of the host: the person turns it off in
+ * the interface, not by editing a file.
+ */
+const M1_NOTIFICATION_REMINDERS = [
+  "CREATE TABLE IF NOT EXISTS hub_notifications (",
+  "  key TEXT PRIMARY KEY,",
+  "  kind TEXT NOT NULL,",
+  "  session_id TEXT NOT NULL,",
+  "  session_title TEXT NOT NULL DEFAULT '',",
+  "  harness TEXT,",
+  "  reason TEXT NOT NULL DEFAULT '',",
+  "  occurred_at TEXT NOT NULL,",
+  "  notified_at TEXT NOT NULL,",
+  "  state TEXT NOT NULL DEFAULT 'notified'",
+  ");",
+  "CREATE TABLE IF NOT EXISTS hub_settings (",
+  "  name TEXT PRIMARY KEY,",
+  "  value TEXT NOT NULL",
+  ");",
+].join('\n');
+
 export const HUB_MIGRATIONS: readonly HubMigration[] = [
   {
     version: 1,
@@ -154,6 +186,13 @@ export const HUB_MIGRATIONS: readonly HubMigration[] = [
     name: 'm1-session-exit-evidence',
     up(db) {
       db.exec(M1_SESSION_EXIT_EVIDENCE);
+    },
+  },
+  {
+    version: 5,
+    name: 'm1-notification-reminders',
+    up(db) {
+      db.exec(M1_NOTIFICATION_REMINDERS);
     },
   },
 ];

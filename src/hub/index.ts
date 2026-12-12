@@ -31,7 +31,9 @@ export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
   HubExitEvidenceRow,
+  HubNotificationRow,
   HubPermissionEventRow,
+  HubReminderEventRow,
   HubProfileRow,
   HubProviderSnapshotRow,
   HubSessionRow,
@@ -64,6 +66,39 @@ export type {
   LocalUsageEntry,
   LocalUsageReport,
 } from './local-records.js';
+export {
+  TODO_LIMIT,
+  TODO_REASON_APPROVAL,
+  TODO_REASON_INPUT,
+  hubTodos,
+} from './todos.js';
+export type { HubTodoCategory, HubTodoView } from './todos.js';
+export { permissionRequestsOf, permissionSessionsOf } from './permission-queue.js';
+export {
+  REMINDER_LIMIT,
+  REMINDERS_ENABLED_SETTING,
+  buildReminderView,
+  failedReminderKey,
+  finishedReminderKey,
+  gateReminderKey,
+  maskedTitle,
+  pendingReminders,
+  raiseReminders,
+  raisedReminders,
+  reasonText,
+  reminderBody,
+  reminderHeadline,
+  reminderTarget,
+  remindersEnabled,
+  sessionFacts,
+  setRemindersEnabled,
+} from './reminders.js';
+export type {
+  HubReminderFacts,
+  HubReminderKind,
+  HubReminderView,
+  HubSessionFacts,
+} from './reminders.js';
 export { errorResponse, handleApi } from './api.js';
 export type {
   ApiDeps,
@@ -74,6 +109,7 @@ export type {
   HubWorkspaces,
   PermissionRequestEntry,
   PermissionRequestList,
+  TodoList,
 } from './api.js';
 export {
   permissionDecision,
