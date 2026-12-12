@@ -28,6 +28,12 @@ export interface HubServerOptions {
    */
   runtime?: SessionRuntime;
   /**
+   * The directory Claude Code keeps its records in.
+   *
+   * The board of the usage and the quota reads them from there.
+   */
+  claudeConfigDir?: string | undefined;
+  /**
    * Opens a directory in the file manager of the machine.
    *
    * The default opens the file manager of the platform; a host that hands
@@ -110,6 +116,7 @@ async function handleRequest(
       ...(options.workspaces ? { workspaces: options.workspaces } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
       ...(options.openDirectory ? { openDirectory: options.openDirectory } : {}),
+      ...(options.claudeConfigDir ? { claudeConfigDir: options.claudeConfigDir } : {}),
     };
     result = await handleApi(
       {

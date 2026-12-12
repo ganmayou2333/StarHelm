@@ -4,6 +4,7 @@ import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
 import { PermissionCenter } from './views/permission-center';
+import { UsageQuotaBoard } from './views/usage-quota-board';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
 
@@ -15,9 +16,10 @@ import { SessionWall } from './views/session-wall';
  * before the token was entered. The token only gates the data.
  *
  * The routes are the ones of the hub: the wall at the root, the centre of
- * the permissions under /permissions, and the detail page of a session
- * under /sessions/<id>. The host answers a deep link with the application
- * document, so a link that is opened again comes back to the same place.
+ * the permissions under /permissions, the board of the usage and the quota
+ * under /usage, and the detail page of a session under /sessions/<id>. The
+ * host answers a deep link with the application document, so a link that is
+ * opened again comes back to the same place.
  */
 
 type LoadState = 'loading' | 'ready' | 'unauthorized' | 'error';
@@ -102,6 +104,9 @@ function App() {
             <NavLink className="nav-item" to="/permissions">
               权限请求
             </NavLink>
+            <NavLink className="nav-item" to="/usage">
+              额度与用量
+            </NavLink>
             {NAV_PLACEHOLDERS.map((item) => (
               <span className="nav-item nav-item-disabled" key={item} title="尚未开放">
                 {item}
@@ -155,6 +160,15 @@ function App() {
               path="/permissions"
               element={
                 <PermissionCenter
+                  token={token}
+                  unauthorized={state === 'unauthorized'}
+                />
+              }
+            />
+            <Route
+              path="/usage"
+              element={
+                <UsageQuotaBoard
                   token={token}
                   unauthorized={state === 'unauthorized'}
                 />

@@ -11,6 +11,8 @@ import {
   type PermissionOptionView,
   type PermissionRequestView,
 } from './permissions.js';
+import { buildUsageReport } from './usage-quota.js';
+import type { UsageQuotaReport } from './usage-quota.js';
 import {
   createSessionWorkspace,
   describeSessionWorkspace,
@@ -65,6 +67,14 @@ export interface ApiDeps {
    * and the endpoints that need it say so when it is missing.
    */
   runtime?: SessionRuntime;
+  /**
+   * The directory Claude Code keeps its records in.
+   *
+   * The board reads the records of the machine from there. A host that
+   * keeps them somewhere else says so; the default is the directory of the
+   * machine itself.
+   */
+  claudeConfigDir?: string | undefined;
   /**
    * Opens a directory in the file manager of the machine.
    *
@@ -233,6 +243,18 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       status: 200,
       body: permissionRequestsOf(deps, sessionId, limit),
     };
+  }
+
+  if (path === '/api/usage-quota') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    // The board only reads: it asks the events of the sessions and the
+    // records of the machine, and it sends nothing to the agent.
+    const report: UsageQuotaReport = buildUsageReport({
+      store: deps.store,
+      now: deps.now,
+      claudeConfigDir: deps.claudeConfigDir,
+    });
+    return { status: 200, body: report };
   }
 
   const match = /^\/api\/sessions\/([^/]+)(\/events|\/exit\/acknowledge|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(

@@ -88,6 +88,21 @@ export interface HubPermissionEventRow extends HubEventRow {
 }
 
 /**
+ * One event that carries usage or quota, with the session it belongs to.
+ *
+ * The usage of a session is not a table of its own: it is the events of
+ * the session, read over all the sessions. The session an event belongs to
+ * is therefore the session it was written for - the same answer the detail
+ * page of that session gives.
+ */
+export interface HubUsageEventRow extends HubEventRow {
+  /** The title of the session the event belongs to. */
+  session_title: string;
+  /** The harness of that session. */
+  harness: string | null;
+}
+
+/**
  * The refusal of a write that lands on a sequence number that is taken.
  *
  * A sequence number belongs to exactly one event. A write that would replace
@@ -438,6 +453,43 @@ export class HubStore {
     return rows.map(mapPermissionEvent);
   }
 
+  /**
+   * The events that carry the usage or the quota of a session, oldest first.
+   *
+   * Three kinds of events are read: the end of a turn (the usage of that
+   * turn), the update of a session that reports the context window, and the
+   * quota the bridge pushed or the adapter asked for. The body of an event
+   * is read in the database, so a session with many updates does not have
+   * to be read whole.
+   *
+   * A body that is not JSON is not a reason to fail: it is simply not an
+   * event of this kind.
+   */
+  listUsageEvents(options: { sessionId?: string; limit?: number } = {}): HubUsageEventRow[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 5000, 20000));
+    const scope =
+      options.sessionId === undefined ? '' : ' AND e.session_id = ?';
+    const rows = this.db
+      .prepare(
+        "SELECT e.*, COALESCE(s.title, '') AS session_title, s.harness AS harness"
+          + ' FROM session_events e'
+          + ' LEFT JOIN sessions s ON s.id = e.session_id'
+          + " WHERE (e.kind = 'turn.finished'"
+          + " OR (e.kind = 'session.update'"
+          + " AND json_extract(CASE WHEN json_valid(e.payload) THEN e.payload ELSE '{}' END,"
+          + " '$.update.sessionUpdate') = 'usage_update')"
+          + " OR e.kind = 'quota.update')" +
+          scope +
+          ' ORDER BY e.created_at ASC, e.session_id ASC, e.seq ASC'
+          + ' LIMIT ?',
+      )
+      .all(
+        ...(options.sessionId === undefined ? [] : [options.sessionId]),
+        limit,
+      ) as unknown as Array<Record<string, unknown>>;
+    return rows.map(mapUsageEvent);
+  }
+
   // ---- exit evidence ----------------------------------------------------
 
   /**
@@ -588,6 +640,19 @@ function mapEvent(row: Record<string, unknown>): HubEventRow {
 }
 
 function mapPermissionEvent(row: Record<string, unknown>): HubPermissionEventRow {
+  return {
+    seq: Number(row.seq),
+    session_id: String(row.session_id),
+    kind: String(row.kind) as HubEventKindOrRaw,
+    payload: row.payload === null ? null : String(row.payload),
+    created_at: String(row.created_at),
+    expires_at: row.expires_at === null ? null : String(row.expires_at),
+    session_title: row.session_title === null ? '' : String(row.session_title),
+    harness: row.harness === null ? null : String(row.harness),
+  };
+}
+
+function mapUsageEvent(row: Record<string, unknown>): HubUsageEventRow {
   return {
     seq: Number(row.seq),
     session_id: String(row.session_id),

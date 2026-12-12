@@ -22,6 +22,7 @@ import { createInterface } from 'node:readline';
  *   secret         the bridge streams a secret into the event stream
  *   terminal       the bridge asks for a terminal
  *   remoteerror    the bridge answers session/prompt with a secret in it
+ *   usage          the bridge reports the usage of the turn and the quota
  *   crash          the bridge leaves right after the handshake
  *   crashjson      the bridge writes a JSON credential to stderr and leaves
  *
@@ -117,6 +118,19 @@ async function runPrompt(id: unknown, params: any): Promise<void> {
       : undefined;
   respond(id, {
     stopReason: 'end_turn',
+    // The usage of the turn, in the shape of the protocol. The board reads
+    // it out of the event of the turn.
+    ...(mode === 'usage'
+      ? {
+          usage: {
+            inputTokens: 10,
+            outputTokens: 5,
+            cachedReadTokens: 100,
+            cachedWriteTokens: 7,
+            totalTokens: 122,
+          },
+        }
+      : {}),
     echo: {
       write,
       outside,
@@ -210,6 +224,33 @@ async function handle(message: any): Promise<void> {
         return;
       }
       await runPrompt(id, message.params);
+      return;
+    case 'quota/status':
+      // The quota of the account. A bridge that does not know the method
+      // refuses it, and the turn still ends.
+      if (mode !== 'usage') {
+        respondError(id, -32601, 'unknown method quota/status');
+        return;
+      }
+      respond(id, {
+        pools: [
+          {
+            poolId: 'plan',
+            label: 'Plan usage',
+            state: 'available',
+            meters: [
+              {
+                meterId: 'five_hour',
+                label: '5-hour limit',
+                usedPercent: 42.5,
+                window: 'PT5H',
+                resetsAt: '2026-12-12T15:00:00.000Z',
+                status: 'ok',
+              },
+            ],
+          },
+        ],
+      });
       return;
     case 'session/cancel':
       send({
