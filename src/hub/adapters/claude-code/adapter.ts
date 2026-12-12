@@ -90,6 +90,13 @@ export interface ClaudeCodeAdapterOptions {
   readonly args?: readonly string[];
   /** The timeout of one request to the bridge. */
   readonly timeoutMs?: number;
+  /**
+   * How long the bridge may take to answer about the quota.
+   *
+   * The answer is a question about the account and not a message to the
+   * model, so it is waited for outside of the turn.
+   */
+  readonly quotaTimeoutMs?: number;
   /** How long the login state is waited for when the bridge does not answer. */
   readonly authProbeTimeoutMs?: number;
   /** Whether the version of the bridge is read before the first session. */
@@ -613,7 +620,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         prompt: [{ type: 'text', text }],
       });
       this.observed.add('session.prompt');
-      emit('turn.finished', { sessionId, stopReason: turn.stopReason });
+      // The usage of the turn is what the bridge reported about the tokens
+      // it used. It is written into the stream, so the board reads the
+      // numbers of the bridge instead of counting them itself.
+      const usage = turnUsageOf(turn.raw);
+      emit('turn.finished', {
+        sessionId,
+        stopReason: turn.stopReason,
+        ...(usage === undefined ? {} : { usage }),
+      });
+      // The quota of the account is read after the turn: the bridge is the
+      // only one that can read it, with the login it has.
+      this.noteQuota(client, sessionId, emit);
       // The answer of the harness is masked like everything else: it is
       // carried into the event stream by the caller.
       return { stopReason: turn.stopReason, raw: redactValue(turn.raw) };
@@ -625,6 +643,38 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
       throw this.toReadableError(error);
     }
+  }
+
+  /**
+   * Asks the bridge for the quota of the account and writes it down.
+   *
+   * The bridge reads the quota with the login it has, and the board shows
+   * what it answered. The request is a question about the account and not a
+   * message to the model: the conversation of the session does not change
+   * because of it, and the answer is written into the stream of the
+   * session - so opening the board sends nothing to the agent at all.
+   *
+   * A bridge that does not answer leaves the quota unknown. That is not a
+   * failure of the turn and not an error of the session.
+   */
+  private noteQuota(
+    client: AcpClient,
+    sessionId: string,
+    emit: (kind: string, payload: unknown) => void,
+  ): void {
+    void (async () => {
+      try {
+        const answer = await client.request(
+          'quota/status',
+          {},
+          this.options.quotaTimeoutMs ?? 8000,
+        );
+        this.observed.add('quota.status');
+        emit('quota/status', { sessionId, ...(isRecord(answer) ? answer : {}) });
+      } catch (error) {
+        this.log('额度读取失败：' + redact(messageOf(error)));
+      }
+    })();
   }
 
   /**
@@ -863,6 +913,30 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private log(line: string): void {
     this.logger(redact(line));
   }
+}
+
+/**
+ * The usage of a turn, as the bridge reported it.
+ *
+ * The bridge counts the tokens of one turn and answers with the shape of
+ * the protocol. A turn that carried no usage says nothing: it is not a
+ * turn that used no tokens.
+ */
+function turnUsageOf(raw: unknown): Record<string, number> | undefined {
+  const body = isRecord(raw) ? raw : {};
+  const usage = isRecord(body.usage) ? body.usage : {};
+  const counts: Record<string, number> = {};
+  for (const key of [
+    'inputTokens',
+    'outputTokens',
+    'cachedReadTokens',
+    'cachedWriteTokens',
+    'totalTokens',
+  ]) {
+    const value = usage[key];
+    if (typeof value === 'number' && Number.isFinite(value)) counts[key] = value;
+  }
+  return Object.keys(counts).length === 0 ? undefined : counts;
 }
 
 /**

@@ -259,6 +259,8 @@ export function toStreamItem(event: SessionEvent): StreamItem {
       return item(event, 'permission', '权限请求', permissionText(payload));
     case 'turn.finished':
       return item(event, 'turn', '回合结束', textOf(payload.stopReason), undefined, textOf(payload.stopReason));
+    case 'quota.update':
+      return item(event, 'status', '额度', quotaText(payload));
     case 'session.exited': {
       const evidence = asRecord(payload.exit);
       const mode = textOf(evidence.mode);
@@ -532,6 +534,34 @@ function usageText(update: Record<string, unknown>): string {
 }
 
 /** The name of an update the hub knows but does not render in detail. */
+/**
+ * The text of a quota of the account.
+ *
+ * The bridge reports the pools of the account; the entry shows how much of
+ * every window is used, so the stream carries the same facts the board
+ * shows.
+ */
+function quotaText(payload: Record<string, unknown>): string {
+  const pools = Array.isArray(payload.pools) ? payload.pools : [];
+  const parts: string[] = [];
+  for (const entry of pools) {
+    const pool = asRecord(entry);
+    const label = textOf(pool.label) || textOf(pool.poolId);
+    const meters = Array.isArray(pool.meters) ? pool.meters : [];
+    for (const raw of meters) {
+      const meter = asRecord(raw);
+      const name = textOf(meter.label) || textOf(meter.meterId);
+      const percent = meter.usedPercent;
+      const share = typeof percent === 'number' ? percent.toFixed(1) + '%' : '';
+      parts.push((label === '' ? name : label + ' ' + name) + (share === '' ? '' : ' ' + share));
+    }
+  }
+  return parts.length === 0 ? '' : parts.join('，');
+}
+
+/**
+ * The name of an update the hub knows but does not render in detail.
+ */
 function labelOfKind(kind: string): string {
   switch (kind) {
     case 'session_info_update':

@@ -36,7 +36,34 @@ export type {
   HubProviderSnapshotRow,
   HubSessionRow,
   HubSessionStatus,
+  HubUsageEventRow,
 } from './store.js';
+export {
+  USAGE_EVENT_LIMIT,
+  addUsage,
+  buildUsageReport,
+  contextUsageOf,
+  emptyUsageCounts,
+  quotaPoolsOf,
+  turnUsageOf,
+  usageCountsOf,
+} from './usage-quota.js';
+export type {
+  ContextUsage,
+  QuotaMeter,
+  QuotaPool,
+  QuotaSnapshot,
+  SessionUsageEntry,
+  TokenCounts,
+  UsageCounts,
+  UsagePoint,
+  UsageQuotaReport,
+} from './usage-quota.js';
+export { claudeConfigDir, readLocalUsage, samePath } from './local-records.js';
+export type {
+  LocalUsageEntry,
+  LocalUsageReport,
+} from './local-records.js';
 export { errorResponse, handleApi } from './api.js';
 export type {
   ApiDeps,

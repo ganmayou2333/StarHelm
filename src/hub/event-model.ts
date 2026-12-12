@@ -19,6 +19,7 @@ export const HUB_EVENT_KINDS = [
   'session.update',
   'permission.requested',
   'turn.finished',
+  'quota.update',
   'session.exited',
   'error',
 ] as const;
@@ -46,6 +47,10 @@ const KIND_ALIASES: Readonly<Record<string, HubEventKind>> = {
   'session/exited': 'session.exited',
   'session/error': 'error',
   'turn/finished': 'turn.finished',
+  // The quota of the account: the answer of the bridge to a question about
+  // it, and the push the bridge sends when the limits of the account move.
+  'quota/status': 'quota.update',
+  'quota/status_update': 'quota.update',
 };
 
 /** One event as a source named it. */

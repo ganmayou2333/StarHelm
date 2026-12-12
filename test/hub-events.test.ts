@@ -114,6 +114,7 @@ test('the unified kinds are the ones the hub knows', () => {
       'session.update',
       'permission.requested',
       'turn.finished',
+      'quota.update',
       'session.exited',
       'error',
     ],
@@ -169,14 +170,15 @@ test('the events of a session are replayed completely, in order', (t) => {
   bus.append('s1', 'session.update', { text: 'two' }, '2026-12-11T00:00:02.000Z');
   bus.append('s1', 'permission.requested', { tool: 'write' }, '2026-12-11T00:00:03.000Z');
   bus.append('s1', 'turn.finished', { stop: 'end_turn' }, '2026-12-11T00:00:04.000Z');
-  bus.append('s1', 'session.exited', { code: 0 }, '2026-12-11T00:00:05.000Z');
-  bus.append('s1', 'error', { message: 'boom' }, '2026-12-11T00:00:06.000Z');
+  bus.append('s1', 'quota.update', { pools: [] }, '2026-12-11T00:00:05.000Z');
+  bus.append('s1', 'session.exited', { code: 0 }, '2026-12-11T00:00:06.000Z');
+  bus.append('s1', 'error', { message: 'boom' }, '2026-12-11T00:00:07.000Z');
 
   const events = store.replayEvents('s1');
-  assert.equal(events.length, 6, 'every event is in the stream');
+  assert.equal(events.length, 7, 'every event is in the stream');
   assert.deepEqual(
     events.map((row) => row.seq),
-    [1, 2, 3, 4, 5, 6],
+    [1, 2, 3, 4, 5, 6, 7],
     'the sequence numbers of a session are continuous',
   );
   assert.deepEqual(

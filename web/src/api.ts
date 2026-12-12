@@ -1,5 +1,16 @@
 import { parseEventRow, type SessionEvent } from './session-events';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
+import type {
+  LocalUsageEntry,
+  LocalUsageReport,
+  QuotaMeter,
+  QuotaPool,
+  QuotaSnapshot,
+  SessionUsageEntry,
+  UsageCounts,
+  UsagePoint,
+  UsageQuotaReport,
+} from './usage-quota';
 
 /**
  * The client of the hub api.
@@ -258,6 +269,160 @@ function toPermissionEntry(row: Record<string, unknown>): PermissionRequestEntry
       },
     } satisfies PermissionRequest,
   };
+}
+
+/**
+ * The usage and the quota of the hub.
+ *
+ * The board is a read: the hub looks at the events of the sessions and at
+ * the records of the machine, and it sends nothing to the agent. The body
+ * is read into the shape the board works with, so a number the hub did not
+ * send stays unknown instead of becoming a zero.
+ */
+export async function listUsageQuota(token: string): Promise<UsageQuotaReport> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/usage-quota');
+  return toUsageQuotaReport(body);
+}
+
+/** Reads the report of the board out of the body the hub hands out. */
+function toUsageQuotaReport(body: Record<string, unknown>): UsageQuotaReport {
+  const sessions = Array.isArray(body.sessions) ? body.sessions : [];
+  const local = asRecord(body.local);
+  return {
+    generatedAt: typeof body.generatedAt === 'string' ? body.generatedAt : '',
+    sessions: sessions
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
+      .map((entry) => toSessionUsageEntry(entry)),
+    quota: body.quota === null || body.quota === undefined ? null : toQuotaSnapshot(body.quota),
+    quotaReason: typeof body.quotaReason === 'string' ? body.quotaReason : '',
+    local: toLocalUsageReport(local),
+  };
+}
+
+/** Reads the usage of one session out of the body the hub hands out. */
+function toSessionUsageEntry(row: Record<string, unknown>): SessionUsageEntry {
+  const context = asRecord(row.context);
+  const hasContext = Object.keys(context).length > 0;
+  return {
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : '',
+    title: typeof row.title === 'string' ? row.title : '',
+    harness: typeof row.harness === 'string' ? row.harness : null,
+    workspacePath: typeof row.workspacePath === 'string' ? row.workspacePath : null,
+    totals: toUsageCounts(row.totals),
+    series: toUsagePoints(row.series),
+    context: hasContext
+      ? { used: numberOf(context.used), size: numberOf(context.size) }
+      : null,
+  };
+}
+
+/** Reads the usage of one Claude Code session out of the body the hub hands out. */
+function toLocalUsageEntry(row: Record<string, unknown>): LocalUsageEntry {
+  const basis = row.totalsBasis;
+  return {
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : '',
+    cwd: typeof row.cwd === 'string' ? row.cwd : null,
+    lastActivityAt: typeof row.lastActivityAt === 'string' ? row.lastActivityAt : null,
+    totals: toUsageCounts(row.totals),
+    totalsBasis:
+      basis === 'claude-code-cost-state' || basis === 'request-records' ? basis : 'unknown',
+    consistent: typeof row.consistent === 'boolean' ? row.consistent : null,
+    series: toUsagePoints(row.series),
+  };
+}
+
+/** Reads the records of the machine out of the body the hub hands out. */
+function toLocalUsageReport(row: Record<string, unknown>): LocalUsageReport {
+  const sessions = Array.isArray(row.sessions) ? row.sessions : [];
+  return {
+    state: row.state === 'ok' ? 'ok' : 'unavailable',
+    reason: typeof row.reason === 'string' ? row.reason : '',
+    configDir: typeof row.configDir === 'string' ? row.configDir : '',
+    sessions: sessions
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
+      .map((entry) => toLocalUsageEntry(entry)),
+  };
+}
+
+/** Reads the counts of tokens out of the body the hub hands out. */
+function toUsageCounts(value: unknown): UsageCounts {
+  const row = asRecord(value);
+  return {
+    inputTokens: numberOf(row.inputTokens),
+    outputTokens: numberOf(row.outputTokens),
+    cachedReadTokens: numberOf(row.cachedReadTokens),
+    cachedWriteTokens: numberOf(row.cachedWriteTokens),
+    totalTokens: numberOf(row.totalTokens),
+    reported: typeof row.reported === 'number' ? row.reported : 0,
+    counted: typeof row.counted === 'number' ? row.counted : 0,
+  };
+}
+
+/** Reads the points of the usage over time out of the body the hub hands out. */
+function toUsagePoints(value: unknown): UsagePoint[] {
+  const rows = Array.isArray(value) ? value : [];
+  return rows
+    .filter((row): row is Record<string, unknown> => row !== null && typeof row === 'object')
+    .map((row) => ({
+      at: typeof row.at === 'string' ? row.at : '',
+      inputTokens: numberOf(row.inputTokens),
+      outputTokens: numberOf(row.outputTokens),
+      cachedReadTokens: numberOf(row.cachedReadTokens),
+      cachedWriteTokens: numberOf(row.cachedWriteTokens),
+      totalTokens: numberOf(row.totalTokens),
+    }));
+}
+
+/** Reads the quota out of the body the hub hands out. */
+function toQuotaSnapshot(value: unknown): QuotaSnapshot {
+  const row = asRecord(value);
+  const pools = Array.isArray(row.pools) ? row.pools : [];
+  return {
+    at: typeof row.at === 'string' ? row.at : '',
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : null,
+    pools: pools
+      .filter((pool): pool is Record<string, unknown> => pool !== null && typeof pool === 'object')
+      .map((pool) => toQuotaPool(pool)),
+  };
+}
+
+/** Reads one pool of the quota out of the body the hub hands out. */
+function toQuotaPool(row: Record<string, unknown>): QuotaPool {
+  const meters = Array.isArray(row.meters) ? row.meters : [];
+  return {
+    poolId: typeof row.poolId === 'string' ? row.poolId : '',
+    label: typeof row.label === 'string' ? row.label : '',
+    state: typeof row.state === 'string' ? row.state : '',
+    meters: meters
+      .filter((meter): meter is Record<string, unknown> => meter !== null && typeof meter === 'object')
+      .map((meter) => toQuotaMeter(meter)),
+  };
+}
+
+/** Reads one meter of a pool out of the body the hub hands out. */
+function toQuotaMeter(row: Record<string, unknown>): QuotaMeter {
+  return {
+    meterId: typeof row.meterId === 'string' ? row.meterId : '',
+    label: typeof row.label === 'string' ? row.label : '',
+    usedPercent: numberOf(row.usedPercent),
+    used: numberOf(row.used),
+    limit: numberOf(row.limit),
+    unit: typeof row.unit === 'string' ? row.unit : null,
+    window: typeof row.window === 'string' ? row.window : null,
+    resetsAt: typeof row.resetsAt === 'string' ? row.resetsAt : null,
+    status: typeof row.status === 'string' ? row.status : null,
+  };
+}
+
+/** A value as an object. */
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+/** A number, when the value is one. */
+function numberOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 /** Starts the harness of a session. */
