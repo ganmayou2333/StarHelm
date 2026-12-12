@@ -15,6 +15,12 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "web/src/session-events.ts", "web/src/workspace-form.ts"],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "web/src/session-events.ts",
+    "web/src/workspace-form.ts",
+    "web/src/reminders.ts"
+  ],
   "exclude": ["dist", "node_modules"]
 }

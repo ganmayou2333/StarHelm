@@ -1,4 +1,5 @@
 import { parseEventRow, type SessionEvent } from './session-events';
+import type { ReminderList, ReminderView } from './reminders';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
 import type {
   LocalUsageEntry,
@@ -268,6 +269,77 @@ function toPermissionEntry(row: Record<string, unknown>): PermissionRequestEntry
         reason: typeof decision.reason === 'string' ? decision.reason : '',
       },
     } satisfies PermissionRequest,
+  };
+}
+
+/**
+ * The reminders of the hub.
+ *
+ * The hub answers with the reminders that wait and the ones that were
+ * raised. The body is read into the shape the centre works with, so a
+ * reminder that the hub did not write is shown as an empty one instead of
+ * breaking the page.
+ */
+export async function listReminders(token: string): Promise<ReminderList> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/reminders');
+  return toReminderList(body);
+}
+
+/**
+ * Tells the hub that the reminders were raised.
+ *
+ * The hub writes the keys down, so the same reminder is never raised again
+ * - not by the next poll and not by another tab.
+ */
+export async function raiseReminders(
+  token: string,
+  keys: readonly string[],
+): Promise<{ raised: number }> {
+  return apiRequest<{ raised: number }>(token, '/api/reminders/raised', {
+    method: 'POST',
+    body: { keys: [...keys] },
+  });
+}
+
+/** Turns the reminders off, or on again. */
+export async function setReminderSwitch(
+  token: string,
+  enabled: boolean,
+): Promise<{ enabled: boolean }> {
+  return apiRequest<{ enabled: boolean }>(token, '/api/reminders/switch', {
+    method: 'POST',
+    body: { enabled },
+  });
+}
+
+/** Reads the answer of the hub into the shape the centre works with. */
+function toReminderList(body: Record<string, unknown>): ReminderList {
+  const pending = Array.isArray(body.pending) ? body.pending : [];
+  const raised = Array.isArray(body.raised) ? body.raised : [];
+  return {
+    enabled: body.enabled !== false,
+    pending: pending.map((entry) => toReminderView(entry)),
+    raised: raised.map((entry) => toReminderView(entry)),
+  };
+}
+
+/** Reads one reminder out of the body the hub hands out. */
+function toReminderView(entry: unknown): ReminderView {
+  const row = (entry ?? {}) as Record<string, unknown>;
+  const kind = row.kind === 'failed' || row.kind === 'gate' ? row.kind : 'finished';
+  return {
+    key: typeof row.key === 'string' ? row.key : '',
+    kind,
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : '',
+    sessionTitle: typeof row.sessionTitle === 'string' ? row.sessionTitle : '',
+    harness: typeof row.harness === 'string' ? row.harness : null,
+    reason: typeof row.reason === 'string' ? row.reason : '',
+    occurredAt: typeof row.occurredAt === 'string' ? row.occurredAt : '',
+    title: typeof row.title === 'string' ? row.title : '',
+    body: typeof row.body === 'string' ? row.body : '',
+    target: typeof row.target === 'string' ? row.target : '/',
+    targetKind: row.targetKind === 'session' ? 'session' : 'wall',
+    notifiedAt: typeof row.notifiedAt === 'string' ? row.notifiedAt : null,
   };
 }
 

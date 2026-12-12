@@ -14,6 +14,14 @@ import {
 import { buildUsageReport } from './usage-quota.js';
 import type { UsageQuotaReport } from './usage-quota.js';
 import {
+  pendingReminders,
+  raiseReminders,
+  raisedReminders,
+  remindersEnabled,
+  setRemindersEnabled,
+  type HubReminderView,
+} from './reminders.js';
+import {
   createSessionWorkspace,
   describeSessionWorkspace,
   openWorkspaceDirectory,
@@ -126,6 +134,34 @@ export interface PermissionRequestEntry {
 export interface PermissionRequestList {
   readonly requests: PermissionRequestEntry[];
   readonly sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+}
+
+/**
+ * The reminders of the hub, as the api hands them out.
+ *
+ * The list holds the reminders that wait and the reminders that were
+ * raised. The reminders that wait carry the page they lead to, so a client
+ * does not have to know the rules of the hub to open the right one.
+ */
+export interface ReminderList {
+  /** True when the reminders are raised at all. */
+  readonly enabled: boolean;
+  /** The reminders that wait for the person. */
+  readonly pending: readonly HubReminderView[];
+  /** The reminders that were raised before. */
+  readonly raised: readonly HubReminderView[];
+}
+
+/** The answer of the request that raises the reminders. */
+export interface ReminderRaiseResult {
+  /** How many reminders were raised. */
+  readonly raised: number;
+}
+
+/** The answer of the request that turns the reminders off or on. */
+export interface ReminderSwitchResult {
+  /** True when the reminders are raised now. */
+  readonly enabled: boolean;
 }
 
 /** The error shape every refused request answers with. */
@@ -243,6 +279,50 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       status: 200,
       body: permissionRequestsOf(deps, sessionId, limit),
     };
+  }
+
+  if (path === '/api/reminders') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    // The reminders are a read: the hub looks at the events of the sessions
+    // and at the exits that were never confirmed, and it says what is
+    // waiting. Nothing here touches a harness.
+    const enabled = remindersEnabled(deps.store);
+    return {
+      status: 200,
+      body: {
+        enabled,
+        // While the reminders are off, nothing waits: the facts that waited
+        // were written down as silenced when the switch was turned off.
+        pending: enabled ? pendingReminders(deps.store) : [],
+        raised: raisedReminders(deps.store),
+      } satisfies ReminderList,
+    };
+  }
+
+  if (path === '/api/reminders/raised') {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    const payload = parseJsonObject(request.body);
+    const keys = parseReminderKeys(payload.keys);
+    // The hub raises the reminders it offered. A key that was not offered
+    // is refused, so a client cannot write into the record of the hub.
+    const raised = raiseReminders(deps.store, keys, { now: () => nowOf(deps) });
+    return { status: 200, body: { raised } satisfies ReminderRaiseResult };
+  }
+
+  if (path === '/api/reminders/switch') {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    const payload = parseJsonObject(request.body);
+    const enabled = payload.enabled;
+    if (typeof enabled !== 'boolean') {
+      fail(ErrorCode.InvalidInput, 'the switch of the reminders must be a boolean', {
+        enabled: enabled === undefined ? null : enabled,
+      });
+    }
+    // The switch writes the facts that wait down as silenced while it is
+    // off, and writes the moment it came back on: turning it on again does
+    // not release a backlog of old facts all at once.
+    setRemindersEnabled(deps.store, enabled, { now: () => nowOf(deps) });
+    return { status: 200, body: { enabled } satisfies ReminderSwitchResult };
   }
 
   if (path === '/api/usage-quota') {
@@ -910,6 +990,35 @@ function parseRecyclePolicy(raw: unknown): WorkspaceRecyclePolicy {
   if (raw === undefined || raw === null || raw === '') return 'keep';
   if (raw === 'keep' || raw === 'remove') return raw;
   fail(ErrorCode.InvalidInput, 'the worktree policy must be keep or remove', { worktree: raw });
+}
+
+/**
+ * The keys of the reminders a client wants to raise.
+ *
+ * A key is a string, and it has to be one: a key that is not a string is a
+ * request that was not understood.
+ */
+function parseReminderKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    fail(ErrorCode.InvalidInput, 'the keys of the reminders must be an array', {
+      keys: raw === undefined ? null : raw,
+    });
+  }
+  const keys: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      fail(ErrorCode.InvalidInput, 'a key of a reminder must be a non-empty string', {
+        key: entry === undefined ? null : entry,
+      });
+    }
+    keys.push(entry);
+  }
+  if (keys.length > 200) {
+    fail(ErrorCode.InvalidInput, 'at most 200 reminders can be raised at once', {
+      count: keys.length,
+    });
+  }
+  return keys;
 }
 
 function optionalText(raw: unknown): string | undefined {

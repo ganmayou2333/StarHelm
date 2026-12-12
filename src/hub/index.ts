@@ -31,7 +31,9 @@ export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
   HubExitEvidenceRow,
+  HubNotificationRow,
   HubPermissionEventRow,
+  HubReminderEventRow,
   HubProfileRow,
   HubProviderSnapshotRow,
   HubSessionRow,
@@ -64,6 +66,29 @@ export type {
   LocalUsageEntry,
   LocalUsageReport,
 } from './local-records.js';
+export {
+  REMINDER_LIMIT,
+  REMINDERS_ENABLED_SETTING,
+  buildReminderView,
+  failedReminderKey,
+  finishedReminderKey,
+  gateReminderKey,
+  maskedTitle,
+  pendingReminders,
+  raiseReminders,
+  raisedReminders,
+  reasonText,
+  reminderBody,
+  reminderHeadline,
+  reminderTarget,
+  remindersEnabled,
+  setRemindersEnabled,
+} from './reminders.js';
+export type {
+  HubReminderFacts,
+  HubReminderKind,
+  HubReminderView,
+} from './reminders.js';
 export { errorResponse, handleApi } from './api.js';
 export type {
   ApiDeps,

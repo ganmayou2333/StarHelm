@@ -4,6 +4,8 @@ import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
 import { PermissionCenter } from './views/permission-center';
+import { ReminderCenter } from './views/reminder-center';
+import { ReminderWatcher } from './reminder-watcher';
 import { UsageQuotaBoard } from './views/usage-quota-board';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
@@ -95,6 +97,7 @@ function App() {
   return (
     <BrowserRouter>
       <div className="app">
+        <ReminderWatcher token={token} unauthorized={state === 'unauthorized'} />
         <aside className="sidebar">
           <div className="brand">星枢</div>
           <nav className="nav">
@@ -106,6 +109,9 @@ function App() {
             </NavLink>
             <NavLink className="nav-item" to="/usage">
               额度与用量
+            </NavLink>
+            <NavLink className="nav-item" to="/reminders">
+              提醒
             </NavLink>
             {NAV_PLACEHOLDERS.map((item) => (
               <span className="nav-item nav-item-disabled" key={item} title="尚未开放">
@@ -169,6 +175,15 @@ function App() {
               path="/usage"
               element={
                 <UsageQuotaBoard
+                  token={token}
+                  unauthorized={state === 'unauthorized'}
+                />
+              }
+            />
+            <Route
+              path="/reminders"
+              element={
+                <ReminderCenter
                   token={token}
                   unauthorized={state === 'unauthorized'}
                 />
