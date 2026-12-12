@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, NavLink, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
+import { PermissionCenter } from './views/permission-center';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
 
@@ -13,10 +14,10 @@ import { SessionWall } from './views/session-wall';
  * from the first paint, so opening the hub shows the session wall even
  * before the token was entered. The token only gates the data.
  *
- * The routes are the ones of the hub: the wall at the root, and the detail
- * page of a session under /sessions/<id>. The host answers a deep link
- * with the application document, so a link that is opened again comes back
- * to the same place.
+ * The routes are the ones of the hub: the wall at the root, the centre of
+ * the permissions under /permissions, and the detail page of a session
+ * under /sessions/<id>. The host answers a deep link with the application
+ * document, so a link that is opened again comes back to the same place.
  */
 
 type LoadState = 'loading' | 'ready' | 'unauthorized' | 'error';
@@ -95,7 +96,12 @@ function App() {
         <aside className="sidebar">
           <div className="brand">星枢</div>
           <nav className="nav">
-            <span className="nav-item nav-item-active">Sessions</span>
+            <NavLink className="nav-item" to="/" end>
+              Sessions
+            </NavLink>
+            <NavLink className="nav-item" to="/permissions">
+              权限请求
+            </NavLink>
             {NAV_PLACEHOLDERS.map((item) => (
               <span className="nav-item nav-item-disabled" key={item} title="尚未开放">
                 {item}
@@ -142,6 +148,15 @@ function App() {
                   loading={state === 'loading'}
                   unauthorized={state === 'unauthorized'}
                   blockers={blockers}
+                />
+              }
+            />
+            <Route
+              path="/permissions"
+              element={
+                <PermissionCenter
+                  token={token}
+                  unauthorized={state === 'unauthorized'}
                 />
               }
             />

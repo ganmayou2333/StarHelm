@@ -1,4 +1,5 @@
 import { parseEventRow, type SessionEvent } from './session-events';
+import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
 
 /**
  * The client of the hub api.
@@ -190,6 +191,73 @@ export async function getSessionEvents(
   return events
     .filter((row): row is Record<string, unknown> => row !== null && typeof row === 'object')
     .map((row) => parseEventRow(row));
+}
+
+/**
+ * The permission requests of every session.
+ *
+ * The list comes from the hub as it was written down: the body of the event
+ * was read there once, so the centre of the permissions and the event
+ * stream of the detail page show the same facts.
+ */
+export async function listPermissionRequests(
+  token: string,
+  filter: { readonly sessionId?: string; readonly limit?: number } = {},
+): Promise<{
+  requests: PermissionRequestEntry[];
+  sessions: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+}> {
+  const query = new URLSearchParams();
+  if (filter.sessionId !== undefined && filter.sessionId !== '') {
+    query.set('session', filter.sessionId);
+  }
+  if (filter.limit !== undefined) query.set('limit', String(filter.limit));
+  const suffix = query.toString() === '' ? '' : '?' + query.toString();
+  const body = await apiRequest<{
+    requests?: unknown[];
+    sessions?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  }>(token, '/api/permissions' + suffix);
+  return {
+    requests: (Array.isArray(body.requests) ? body.requests : [])
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object')
+      .map((entry) => toPermissionEntry(entry)),
+    sessions: Array.isArray(body.sessions) ? body.sessions : [],
+  };
+}
+
+/** Reads one request of the list out of the body the hub hands out. */
+function toPermissionEntry(row: Record<string, unknown>): PermissionRequestEntry {
+  const request = (row.request ?? {}) as Record<string, unknown>;
+  const decision = (request.decision ?? {}) as Record<string, unknown>;
+  const options = Array.isArray(request.options) ? request.options : [];
+  return {
+    seq: typeof row.seq === 'number' ? row.seq : 0,
+    sessionId: typeof row.sessionId === 'string' ? row.sessionId : '',
+    sessionTitle: typeof row.sessionTitle === 'string' ? row.sessionTitle : '',
+    harness: typeof row.harness === 'string' ? row.harness : null,
+    kind: typeof row.kind === 'string' ? row.kind : 'permission.requested',
+    createdAt: typeof row.createdAt === 'string' ? row.createdAt : '',
+    request: {
+      toolCallId: typeof request.toolCallId === 'string' ? request.toolCallId : '',
+      toolTitle: typeof request.toolTitle === 'string' ? request.toolTitle : '',
+      toolKind: typeof request.toolKind === 'string' ? request.toolKind : '',
+      toolStatus: typeof request.toolStatus === 'string' ? request.toolStatus : '',
+      detail: typeof request.detail === 'string' ? request.detail : '',
+      options: options
+        .filter((option): option is Record<string, unknown> => option !== null && typeof option === 'object')
+        .map((option) => ({
+          optionId: typeof option.optionId === 'string' ? option.optionId : '',
+          name: typeof option.name === 'string' ? option.name : '',
+          kind: typeof option.kind === 'string' ? option.kind : '',
+        })),
+      decision: {
+        outcome: typeof decision.outcome === 'string' ? decision.outcome : '',
+        optionId: typeof decision.optionId === 'string' ? decision.optionId : '',
+        kind: typeof decision.kind === 'string' ? decision.kind : '',
+        reason: typeof decision.reason === 'string' ? decision.reason : '',
+      },
+    } satisfies PermissionRequest,
+  };
 }
 
 /** Starts the harness of a session. */

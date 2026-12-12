@@ -31,6 +31,7 @@ export { HubEventSeqConflictError, HubStore } from './store.js';
 export type {
   HubEventRow,
   HubExitEvidenceRow,
+  HubPermissionEventRow,
   HubProfileRow,
   HubProviderSnapshotRow,
   HubSessionRow,
@@ -44,7 +45,19 @@ export type {
   ApiResponse,
   ExitEvidenceView,
   HubWorkspaces,
+  PermissionRequestEntry,
+  PermissionRequestList,
 } from './api.js';
+export {
+  permissionDecision,
+  permissionOptions,
+  permissionRequestView,
+} from './permissions.js';
+export type {
+  PermissionDecisionView,
+  PermissionOptionView,
+  PermissionRequestView,
+} from './permissions.js';
 export {
   createSessionWorkspace,
   describeSessionWorkspace,
