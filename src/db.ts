@@ -264,6 +264,30 @@ export class Store {
     this.db.close();
   }
 
+  /**
+   * Runs a write transaction: the reads and the writes inside it are one step.
+   *
+   * The transaction takes the write lock right away, so two callers that read
+   * the same row and write it back cannot both believe they were first. This
+   * matters when the hub and the core write the same task: the second one sees
+   * the state the first one left behind.
+   */
+  withWrite<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // The transaction was already gone; the original error is the real one.
+      }
+      throw error;
+    }
+  }
+
   // ---- meta -------------------------------------------------------------
 
   getMeta(key: string): string | null {

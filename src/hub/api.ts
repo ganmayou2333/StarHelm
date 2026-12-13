@@ -22,6 +22,7 @@ import {
   type HubReminderView,
 } from './reminders.js';
 import { hubTodos, TODO_LIMIT, type HubTodoView } from './todos.js';
+import type { ConfirmationList, TaskConfirmations } from './confirmations.js';
 import {
   createSessionWorkspace,
   describeSessionWorkspace,
@@ -84,6 +85,14 @@ export interface ApiDeps {
    * machine itself.
    */
   claudeConfigDir?: string | undefined;
+  /**
+   * The task plans that wait for a person.
+   *
+   * The hub reads them out of the task library of the core. Without a library
+   * there is nothing to show, and the answer says so instead of showing an
+   * empty list that looks like nothing waits.
+   */
+  confirmations?: TaskConfirmations;
   /**
    * Opens a directory in the file manager of the machine.
    *
@@ -219,6 +228,9 @@ function statusFor(code: string): number {
     case ErrorCode.WorktreeDirty:
     case ErrorCode.WorktreeMissing:
     case ErrorCode.TaskWrongState:
+    // The approval does not match the plan that is on the screen: the request
+    // was understood, but the state of the task says no.
+    case ErrorCode.ApprovalMismatch:
     // A session whose exit was never confirmed blocks the new sessions:
     // the request was understood, but the state of the hub says no.
     case ErrorCode.ProcessUnconfirmed:
@@ -337,6 +349,33 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
     // not release a backlog of old facts all at once.
     setRemindersEnabled(deps.store, enabled, { now: () => nowOf(deps) });
     return { status: 200, body: { enabled } satisfies ReminderSwitchResult };
+  }
+
+  if (path === '/api/confirmations') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    return { status: 200, body: confirmationList(deps) };
+  }
+
+  const confirmationMatch = /^\/api\/confirmations\/([^/]+)\/(approve|reject)$/.exec(path);
+  if (confirmationMatch) {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    const taskId = decodeURIComponent(confirmationMatch[1]);
+    const payload = parseJsonObject(request.body);
+    // The request carries the identity of the person and the hash of the plan
+    // that was shown to them. Both are checked by the contract the core uses
+    // as well; the hub only carries them.
+    if (confirmationMatch[2] === 'approve') {
+      const confirmation = requireConfirmations(deps).approve(taskId, {
+        approvedBy: typeof payload.approvedBy === 'string' ? payload.approvedBy : '',
+        planHash: typeof payload.planHash === 'string' ? payload.planHash : '',
+      });
+      return { status: 200, body: { confirmation } };
+    }
+    const rejection = requireConfirmations(deps).reject(taskId, {
+      rejectedBy: typeof payload.rejectedBy === 'string' ? payload.rejectedBy : '',
+      reason: typeof payload.reason === 'string' ? payload.reason : '',
+    });
+    return { status: 200, body: { rejection } };
   }
 
   if (path === '/api/usage-quota') {
@@ -810,6 +849,33 @@ function exitViewOf(row: HubExitEvidenceRow): ExitEvidenceView {
 /** The exits that were never confirmed and are not handled yet. */
 function blockersOf(deps: ApiDeps): ExitEvidenceView[] {
   return deps.store.listUnconfirmedExits().map((row) => exitViewOf(row));
+}
+
+/**
+ * The task plans that wait for a person, as the api hands them out.
+ *
+ * A hub without a task library says so: the state is 'unavailable' and the
+ * reason says why, so the page can show it instead of showing nothing.
+ */
+function confirmationList(deps: ApiDeps): ConfirmationList {
+  const confirmations = deps.confirmations;
+  if (!confirmations) {
+    return {
+      state: 'unavailable',
+      reason: '本中枢没有任务库（hub.json 里的 taskDbPath），看不到等待确认的任务单。',
+      confirmations: [],
+    };
+  }
+  return confirmations.list();
+}
+
+/** The task plans of the hub; a hub without a library cannot decide on one. */
+function requireConfirmations(deps: ApiDeps): TaskConfirmations {
+  const confirmations = deps.confirmations;
+  if (!confirmations) {
+    fail(ErrorCode.InvalidInput, 'this hub has no task library to decide on', {});
+  }
+  return confirmations;
 }
 
 /** The runtime of the sessions; a hub without one cannot run a session. */

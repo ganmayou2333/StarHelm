@@ -7,7 +7,6 @@ import {
   getSession,
   getSessionEvents,
   openWorkspace,
-  promptSession,
   startSession,
   stopSession,
   switchWorkspace,
@@ -31,6 +30,7 @@ import {
 } from '../session-events';
 import { canSwitchWorkspace, workspaceFormValues } from '../workspace-form';
 import { DeleteSession } from './delete-session';
+import { InstructionComposer } from './instruction-composer';
 
 /**
  * The detail page of a session (M1-5).
@@ -71,7 +71,6 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState('');
   const [stopping, setStopping] = useState(false);
-  const [promptText, setPromptText] = useState('');
 
   // The number of the last event the page has seen. It is the cursor of the
   // websocket subscription and of the poll.
@@ -253,16 +252,6 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   // be greyed out while the start is on its way.
   const starting = busy === 'start';
 
-  const send = (event: FormEvent): void => {
-    event.preventDefault();
-    const text = promptText.trim();
-    if (text === '') return;
-    void run('prompt', async () => {
-      await promptSession(token, sessionId, text);
-      setPromptText('');
-    });
-  };
-
   const open = (): Promise<void> =>
     run('open', async () => {
       const result = await openWorkspace(token, sessionId);
@@ -425,21 +414,12 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
             ))}
           </ol>
 
-          <form className="prompt-form" onSubmit={send}>
-            <textarea
-              value={promptText}
-              onChange={(event) => setPromptText(event.target.value)}
-              placeholder="给这个会话发一句话"
-              rows={3}
-              spellCheck={false}
-            />
-            <div className="form-actions">
-              <button className="button" type="submit" disabled={busy !== '' || promptText.trim() === ''}>
-                发送
-              </button>
-              <span className="muted">这一轮的结果会出现在上面的事件流里。</span>
-            </div>
-          </form>
+          {/* The same composer the wall uses: one place, one endpoint. */}
+          <InstructionComposer
+            token={token}
+            sessionId={sessionId}
+            hint="这一轮的结果会出现在上面的事件流里。"
+          />
         </div>
 
         <WorkspacePanel

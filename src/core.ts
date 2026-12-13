@@ -17,6 +17,11 @@ import {
   type HelmDraft,
   type HelmScope,
 } from './agents.js';
+import {
+  ACTIVE_TASK_KEY,
+  confirmTaskInStore,
+  rejectTaskInStore,
+} from './confirmation.js';
 import { LocalCheckExecutor } from './checks.js';
 import { readLaunchEvidence, loadWindowsLauncherEnforcement, type LaunchEvidence } from './windows-launcher.js';
 import {
@@ -199,7 +204,6 @@ interface ExecutorRecord extends ExecutorResult {
 }
 
 const BARRIER_KEY = 'process_barrier';
-const ACTIVE_TASK_KEY = 'active_task_id';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -756,62 +760,20 @@ export class StarHelm {
   // ---- approval ---------------------------------------------------------
 
   async approveTask(taskId: string, options: { approvedBy: string; planHash: string }): Promise<TaskSnapshot> {
-    const approvedBy = typeof options?.approvedBy === 'string' ? options.approvedBy.trim() : '';
-    if (approvedBy === '') fail(ErrorCode.InvalidInput, 'approval requires a human identity in approvedBy');
-    const planHash = typeof options?.planHash === 'string' ? options.planHash : '';
-
+    // The decision itself lives in one place: the core and the hub share it,
+    // so a confirmation given on a narrow screen is the same confirmation.
     return this.withLock(taskId, async () => {
-      const row = this.mustGet(taskId);
-      if (row.status !== 'awaiting_approval') {
-        if (row.status === 'approved') fail(ErrorCode.TaskWrongState, 'task is already approved', { taskId });
-        fail(ErrorCode.TaskWrongState, `task cannot be approved from status ${row.status}`, { taskId, status: row.status });
-      }
-      if (!row.plan_hash) fail(ErrorCode.TaskWrongState, 'task has no plan to approve', { taskId });
-      if (planHash !== row.plan_hash) {
-        fail(ErrorCode.ApprovalMismatch, 'approval does not match the plan and formal checks shown at confirmation', {
-          taskId,
-          expectedPlanHash: row.plan_hash,
-          receivedPlanHash: planHash,
-        });
-      }
-      const at = this.now().toISOString();
-      const approval = { approvedBy, at, planHash };
-      this.store.updateTask(taskId, {
-        status: 'approved',
-        approval_json: JSON.stringify(approval),
-        updated_at: at,
-      });
+      const approval = confirmTaskInStore(this.store, taskId, options, () => this.now());
       this.emit(taskId, 'task.approved', { approval });
       return this.snapshot(taskId);
     });
   }
 
   async rejectTask(taskId: string, options: { rejectedBy: string; reason: string }): Promise<TaskSnapshot> {
-    const rejectedBy = typeof options?.rejectedBy === 'string' ? options.rejectedBy.trim() : '';
-    if (rejectedBy === '') fail(ErrorCode.InvalidInput, 'rejection requires a human identity in rejectedBy');
-    const reason = typeof options?.reason === 'string' ? options.reason.trim() : '';
-    if (reason === '') fail(ErrorCode.InvalidInput, 'rejection requires a reason');
-
+    // The decision lives in one place; the steps that belong to the core - the
+    // processes of the task and its report - stay here.
     return this.withLock(taskId, async () => {
-      const row = this.mustGet(taskId);
-      if (row.status !== 'awaiting_approval') {
-        fail(ErrorCode.TaskWrongState, `task cannot be rejected from status ${row.status}`, {
-          taskId,
-          status: row.status,
-        });
-      }
-      const at = this.now().toISOString();
-      const rejection = { rejectedBy, reason, at };
-      this.store.updateTask(taskId, {
-        status: 'rejected',
-        outcome: 'rejected',
-        rejection_json: JSON.stringify(rejection),
-        failure_code: 'REJECTED',
-        failure_reason: reason,
-        finished_at: at,
-        updated_at: at,
-      });
-      this.clearActiveTask(taskId);
+      const rejection = rejectTaskInStore(this.store, taskId, options, () => this.now());
       await this.processes.killOpen(taskId);
       this.confirmTrackedProcessExits(taskId);
       await this.writeReportSafely(taskId);

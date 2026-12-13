@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { acknowledgeExit, type ExitEvidence, type SessionRow } from '../api';
 import { describeBlockerSession, describeExitMode, statusText } from '../session-events';
 import { DeleteSession } from './delete-session';
+import { InstructionComposer } from './instruction-composer';
 
 /**
  * The session wall (M1-4, M1-5).
@@ -30,6 +31,13 @@ export interface SessionWallProps {
   /** True when the hub refused the token. */
   readonly unauthorized: boolean;
   /**
+   * True when the hub cannot be reached right now.
+   *
+   * The wall then says so instead of showing an empty wall that would look
+   * like there are no sessions at all.
+   */
+  readonly offline: boolean;
+  /**
    * The exits that were never confirmed.
    *
    * They block the new sessions: a harness that did not go away may still
@@ -48,6 +56,7 @@ export function SessionWall({
   onChanged,
   loading,
   unauthorized,
+  offline,
   blockers,
 }: SessionWallProps) {
   const [creating, setCreating] = useState(false);
@@ -139,6 +148,16 @@ export function SessionWall({
         新建会话默认在自己的工作树里开始；要让它在一个已有目录里工作，可以改用普通目录模式。
       </p>
 
+      <section className="instruction-panel" data-testid="wall-instruction">
+        <h2>发指令</h2>
+        <p className="hint">选一个会话，把一句话发过去。窄屏上也是这一条路。</p>
+        <InstructionComposer
+          token={token}
+          sessions={sessions.map((session) => ({ id: session.id, title: session.title }))}
+          hint="这一轮的结果会出现在会话的事件流里。"
+        />
+      </section>
+
       {blockers.length > 0 && (
         <div className="blocker" data-testid="exit-blocker">
           <p>
@@ -227,8 +246,17 @@ export function SessionWall({
 
       {sessions.length === 0 ? (
         <section className="empty-wall" data-testid="empty-session-wall">
-          <h2>还没有会话</h2>
-          <p>中枢已经就绪。新建一个会话，它会在自己的工作树里开始。</p>
+          {offline ? (
+            <>
+              <h2>中枢没有响应</h2>
+              <p>会话列表现在读不到。中枢可能没有启动，或者网络断了。</p>
+            </>
+          ) : (
+            <>
+              <h2>还没有会话</h2>
+              <p>中枢已经就绪。新建一个会话，它会在自己的工作树里开始。</p>
+            </>
+          )}
         </section>
       ) : (
         <ul className="sessions">
