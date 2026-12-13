@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
-import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
+import { ApiError, hubErrorText, listSessions, type ExitEvidence, type SessionRow } from './api';
 import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
 import { TodoCenter } from './views/todo-center';
@@ -64,7 +64,7 @@ function App() {
         setState('unauthorized');
         return;
       }
-      setDetail(error instanceof Error ? error.message : String(error));
+      setDetail(hubErrorText(error));
       setState('error');
     }
   }, []);
@@ -139,7 +139,17 @@ function App() {
             </form>
           )}
 
-          {state === 'error' && <p className="error">无法连接中枢：{detail}</p>}
+          {state === 'error' && (
+            <div className="hub-banner" data-testid="hub-offline">
+              <p className="error">{detail}</p>
+              <p className="muted">
+                中枢可能没有启动，或者网络断了。下面看到的可能是上一次读到的内容；点「重试」再连一次。
+              </p>
+              <button className="button" type="button" onClick={() => void load(token)}>
+                重试
+              </button>
+            </div>
+          )}
           {state === 'loading' && <p className="muted">读取中…</p>}
 
           <Routes>
@@ -153,6 +163,7 @@ function App() {
                   onChanged={() => void load(token)}
                   loading={state === 'loading'}
                   unauthorized={state === 'unauthorized'}
+                  offline={state === 'error'}
                   blockers={blockers}
                 />
               }

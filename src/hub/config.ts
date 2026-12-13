@@ -25,6 +25,14 @@ export interface HubConfig {
   rotateToken: boolean;
   /** Directory that holds the built web application; the default is inside the repository. */
   webRoot?: string;
+  /**
+   * The task library of the core.
+   *
+   * It is the file starhelm.db in the data directory of the core. The hub
+   * reads it to show the task plans that wait for a person and to write the
+   * person's confirmation down.
+   */
+  taskDbPath?: string;
   /** Absolute path of the file this config was read from, when it exists. */
   configPath?: string;
 }
@@ -103,6 +111,9 @@ export function normalizeHubConfig(raw: unknown, options: { home: string }): Hub
     ...(input.webRoot === undefined || input.webRoot === null
       ? {}
       : { webRoot: resolveHubDir(input.webRoot, 'webRoot', options.home, 'web/dist') }),
+    ...(input.taskDbPath === undefined || input.taskDbPath === null
+      ? {}
+      : { taskDbPath: resolveHubDir(input.taskDbPath, 'taskDbPath', options.home, 'starhelm.db') }),
   };
 }
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { ErrorCode, fail } from '../errors.js';
 import { InstanceLock } from '../lock.js';
 import { HubAuth } from './auth.js';
+import { TaskConfirmations } from './confirmations.js';
 import { CLAUDE_CODE_HARNESS, ClaudeCodeAdapter } from './adapters/claude-code/adapter.js';
 import { EventBus } from './events.js';
 import { SessionRuntime } from './session-runtime.js';
@@ -127,6 +128,7 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
   let bus: EventBus | undefined;
   let server: HubServerHandle | undefined;
   let runtime: SessionRuntime | undefined;
+  let confirmations: TaskConfirmations | undefined;
   let token = '';
   try {
     const auth = new HubAuth({ home: options.home, rotateToken: options.config.rotateToken });
@@ -155,9 +157,16 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
       },
       logger: log,
     });
-    server = await listen(store, auth, options.config.port, log, staticHost, bus, workspaces, runtime);
+    // The task library of the core: the plans that wait for a person are read
+    // from there, and the person's decision is written back there.
+    confirmations = new TaskConfirmations({
+      dbPath: options.config.taskDbPath,
+      now: () => now(),
+    });
+    server = await listen(store, auth, options.config.port, log, staticHost, bus, workspaces, runtime, confirmations);
   } catch (error) {
     server?.close().catch(() => {});
+    confirmations?.close();
     store?.close();
     lock.release();
     throw error;
@@ -184,6 +193,7 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
       // The websocket sockets are destroyed by the server, then the database is
       // closed, and only then the lock is handed back.
       await active.close();
+      confirmations?.close();
       store?.close();
       const stoppedAt = now().toISOString();
       try {
@@ -249,9 +259,10 @@ async function listen(
   bus: EventBus,
   workspaces: HubWorkspaces,
   runtime: SessionRuntime,
+  confirmations: TaskConfirmations,
 ): Promise<HubServerHandle> {
   if (preferred > 0 && !(await isPortAvailable(preferred))) {
-    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces, runtime });
+    return createHubServer({ store, auth, port: 0, staticHost, bus, workspaces, runtime, confirmations });
   }
   try {
     return await createHubServer({
@@ -262,6 +273,7 @@ async function listen(
       bus,
       workspaces,
       runtime,
+      confirmations,
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;

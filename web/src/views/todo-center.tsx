@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { listTodos, setReminderSwitch, type TodoAnswer } from '../api';
+import { hubErrorText, listConfirmations, listTodos, setReminderSwitch, type TodoAnswer } from '../api';
+import type { ConfirmationList } from '../confirmations';
 import {
   NOTIFICATION_SWITCH_HINT,
   notificationHint,
@@ -12,6 +13,7 @@ import {
 import { decisionKind, decisionText, optionsText, toolTitle } from '../permission-requests';
 import { toReminderEntries } from '../reminders';
 import { todoCategoryText, toTodoEntries, type TodoEntry } from '../todos';
+import { ConfirmationsPanel } from './confirmations-panel';
 
 /**
  * The todo centre of the hub (#97).
@@ -55,6 +57,9 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
   const [switching, setSwitching] = useState(false);
   const [sessionFilter, setSessionFilter] = useState('');
   const [decisionFilter, setDecisionFilter] = useState('');
+  // The task plans that wait for a person. They are read on their own: a task
+  // library that cannot be read must not take the todo list with it.
+  const [confirmations, setConfirmations] = useState<ConfirmationList | null>(null);
   // What the browser says about the notifications of the page. It is read
   // on every poll: the person may give the permission while the page is
   // open.
@@ -69,8 +74,13 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
       setNotice('');
       setLoaded(true);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice(hubErrorText(error));
       setLoaded(true);
+    }
+    try {
+      setConfirmations(await listConfirmations(token));
+    } catch (error) {
+      setConfirmations({ state: 'unavailable', reason: hubErrorText(error), confirmations: [] });
     }
   }, [token, unauthorized]);
 
@@ -141,7 +151,7 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
       await setReminderSwitch(token, next);
       await load();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice(hubErrorText(error));
     } finally {
       setSwitching(false);
     }
@@ -263,6 +273,10 @@ export function TodoCenter({ token, unauthorized }: TodoCenterProps) {
               </ul>
             )}
           </section>
+
+          {confirmations !== null && (
+            <ConfirmationsPanel token={token} list={confirmations} onChanged={() => void load()} />
+          )}
 
           <section className="todo-block" data-testid="todo-failure">
             <header className="content-header">

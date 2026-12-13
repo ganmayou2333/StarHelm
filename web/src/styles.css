@@ -906,3 +906,184 @@ h2 {
   color: var(--muted);
   font-size: 0.9rem;
 }
+
+/* ---- 窄屏适配（#106） ------------------------------------------------ */
+
+/* The panel that gives an instruction to a session. */
+.instruction-panel {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The plan of a task that waits for a person. */
+.confirmation-item {
+  gap: 0.4rem;
+}
+
+.confirmation-list {
+  margin: 0.2rem 0 0;
+  padding-left: 1.15rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+/* The hash of the plan: it is shown whole, and it wraps instead of pushing
+   the page wider than the screen. */
+.confirmation-hash {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.confirmation-hash code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+/* The banner that says the hub is not there. */
+.hub-banner {
+  border: 1px solid var(--danger);
+  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  background: var(--panel);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+/*
+ * The narrow screen. The sidebar becomes a bar on top, the panels are one
+ * column and the fields are one per row: at 375px a label next to its input
+ * would leave the input too short to use with a thumb.
+ */
+@media (max-width: 640px) {
+  body {
+    font-size: 15px;
+  }
+
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    overflow-x: auto;
+  }
+
+  .brand {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .nav {
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  .nav-item {
+    white-space: nowrap;
+    padding: 7px 8px;
+  }
+
+  /* The places that are not open yet take no room on a phone. */
+  .nav-item-disabled {
+    display: none;
+  }
+
+  .sidebar-note {
+    display: none;
+  }
+
+  .content {
+    padding: 14px 12px 32px;
+    gap: 12px;
+  }
+
+  h1 {
+    font-size: 18px;
+  }
+
+  h2 {
+    font-size: 15px;
+  }
+
+  .content-header {
+    gap: 8px;
+  }
+
+  /* One field per row: the label sits above its input. */
+  .field,
+  .permission-filters .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  /* A field of 16px is not zoomed by the browser of a phone. */
+  .field input,
+  .field select,
+  .token-row input,
+  .prompt-form textarea {
+    font-size: 16px;
+    width: 100%;
+  }
+
+  .button {
+    padding: 9px 14px;
+    min-height: 40px;
+  }
+
+  .form-actions {
+    gap: 8px;
+  }
+
+  .form-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .token-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .todo-block,
+  .instruction-panel,
+  .stream-panel,
+  .workspace-panel,
+  .exit-card,
+  .create-form {
+    padding: 12px 10px;
+  }
+
+  .stream {
+    max-height: 60vh;
+  }
+
+  .detail-actions {
+    gap: 6px;
+  }
+
+  /* The cards of the reminders do not cover the whole screen. */
+  .reminder-cards {
+    width: calc(100vw - 1.5rem);
+    right: 0.75rem;
+    bottom: 0.75rem;
+  }
+}

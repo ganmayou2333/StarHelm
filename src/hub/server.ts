@@ -8,6 +8,7 @@ import type { SessionRuntime } from './session-runtime.js';
 import { StaticHost, type StaticResponse } from './static.js';
 import { handleUpgrade } from './ws.js';
 import type { HubStore } from './store.js';
+import type { TaskConfirmations } from './confirmations.js';
 
 export interface HubServerOptions {
   store: HubStore;
@@ -27,6 +28,13 @@ export interface HubServerOptions {
    * the api does not need one.
    */
   runtime?: SessionRuntime;
+  /**
+   * The task plans that wait for a person.
+   *
+   * The hub reads them out of the task library of the core. Without a library
+   * the answer says that there is none.
+   */
+  confirmations?: TaskConfirmations;
   /**
    * The directory Claude Code keeps its records in.
    *
@@ -115,6 +123,7 @@ async function handleRequest(
       ...(options.now ? { now: options.now } : {}),
       ...(options.workspaces ? { workspaces: options.workspaces } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.confirmations ? { confirmations: options.confirmations } : {}),
       ...(options.openDirectory ? { openDirectory: options.openDirectory } : {}),
       ...(options.claudeConfigDir ? { claudeConfigDir: options.claudeConfigDir } : {}),
     };

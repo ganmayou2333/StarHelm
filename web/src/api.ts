@@ -1,4 +1,5 @@
 import { parseEventRow, type SessionEvent } from './session-events';
+import { toConfirmationList, type ConfirmationList } from './confirmations';
 import type { ReminderList, ReminderView } from './reminders';
 import type { TodoRequest, TodoView } from './todos';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
@@ -95,6 +96,42 @@ export interface SwitchWorkspaceRequest {
   readonly repoPath?: string;
   readonly directoryPath?: string;
   readonly worktree: RecyclePolicy;
+}
+
+/**
+ * The refusal of the hub, in the words of the person in front of the screen.
+ *
+ * The hub answers in English and with codes; the page says what happened in
+ * the words of the person. A request that never reached the hub - the hub is
+ * not running, or the network is gone - says so instead of showing nothing.
+ */
+export function hubErrorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'APPROVAL_MISMATCH':
+        return '计划指纹对不上：任务单已经不是你看到的那一份，确认被拒绝。';
+      case 'TASK_WRONG_STATE':
+        // A session that is not running and a task that is not waiting are
+        // two different things; the hub says which one it is.
+        return error.message.includes('session')
+          ? '这个会话没有在运行：先启动它，再发指令。'
+          : '状态不对：这个任务已经不在等待确认的状态。';
+      case 'TASK_NOT_FOUND':
+        return '找不到这个任务单，它可能已经被处理掉了。';
+      case 'INVALID_INPUT':
+        return error.message;
+      case 'HUB_UNAUTHORIZED':
+        return '令牌无效或已经过期，重新连一次中枢。';
+      case 'HUB_NOT_FOUND':
+        return '中枢里没有这个东西，它可能已经被删掉了。';
+      default:
+        return error.message;
+    }
+  }
+  if (error instanceof TypeError) {
+    return '中枢没有响应：它可能没有启动，或者网络断了。';
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -435,6 +472,55 @@ function toTodoRequest(raw: unknown): TodoRequest | null {
       reason: typeof decision.reason === 'string' ? decision.reason : '',
     },
   };
+}
+
+/**
+ * The task plans that wait for a person.
+ *
+ * The hub reads them out of the task library of the core. A hub without a
+ * library says so, and the page shows it instead of an empty list.
+ */
+export async function listConfirmations(token: string): Promise<ConfirmationList> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/confirmations');
+  return toConfirmationList(body);
+}
+
+/**
+ * Confirms a task: the person authorizes the plan that was shown to them.
+ *
+ * The request carries the identity of the person and the hash of the plan.
+ * The hub checks both the way the core checks them, so a confirmation of a
+ * plan that is not the one on the screen is refused.
+ */
+export async function approveTask(
+  token: string,
+  taskId: string,
+  options: { readonly approvedBy: string; readonly planHash: string },
+): Promise<void> {
+  await apiRequest<unknown>(
+    token,
+    '/api/confirmations/' + encodeURIComponent(taskId) + '/approve',
+    { method: 'POST', body: { approvedBy: options.approvedBy, planHash: options.planHash } },
+  );
+}
+
+/**
+ * Rejects a task: the person refuses the plan and says why.
+ *
+ * The request carries the identity of the person and the reason. Both are
+ * required: a refusal without a reason says nothing to the agent that reads
+ * it later.
+ */
+export async function rejectTask(
+  token: string,
+  taskId: string,
+  options: { readonly rejectedBy: string; readonly reason: string },
+): Promise<void> {
+  await apiRequest<unknown>(
+    token,
+    '/api/confirmations/' + encodeURIComponent(taskId) + '/reject',
+    { method: 'POST', body: { rejectedBy: options.rejectedBy, reason: options.reason } },
+  );
 }
 
 /**
