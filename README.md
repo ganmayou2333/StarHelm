@@ -1,4 +1,4 @@
-# 星枢 · StarHelm(开发中）
+# 星枢 · StarHelm(开发中)
 
 StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库当前实现的是**后端核心**：任务状态机、SQLite 持久化、Git/worktree 管理、执行代理与检查执行器接口、审阅报告、并发互斥与崩溃恢复。
 
