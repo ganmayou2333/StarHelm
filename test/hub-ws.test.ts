@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { EventBus, HubAuth, HubStore, createHubServer } from '../src/hub/index.js';
-import { createGitRepository } from './helpers.js';
+import { createGitRepository, runCleanup } from './helpers.js';
 
 /** A minimal WebSocket client: enough to speak the hub protocol. */
 class TestClient {
@@ -131,11 +131,11 @@ interface Hub {
   token: string;
   bus: EventBus;
   store: HubStore;
+  track(client: TestClient): TestClient;
 }
 
 async function startHub(t: { after(fn: () => void | Promise<void>): void }): Promise<Hub> {
   const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-ws-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
   const auth = new HubAuth({ home });
   const store = new HubStore(path.join(home, 'hub.db'));
   const bus = new EventBus(store);
@@ -147,11 +147,28 @@ async function startHub(t: { after(fn: () => void | Promise<void>): void }): Pro
     // The sessions cut their work trees from a real repository.
     workspaces: { root: path.join(home, 'workspaces'), repoPath: createGitRepository(t).repoPath },
   });
+  const clients: TestClient[] = [];
   t.after(async () => {
-    await handle.close();
-    store.close();
+    await runCleanup([
+      () => {
+        for (const client of clients.splice(0).reverse()) client.close();
+      },
+      () => handle.close(),
+      () => store.close(),
+      () => rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]);
   });
-  return { url: handle.url, port: handle.port, token: auth.ensureToken(), bus, store };
+  return {
+    url: handle.url,
+    port: handle.port,
+    token: auth.ensureToken(),
+    bus,
+    store,
+    track(client: TestClient): TestClient {
+      clients.push(client);
+      return client;
+    },
+  };
 }
 
 function newSession(hub: Hub): string {
@@ -178,8 +195,7 @@ function newSession(hub: Hub): string {
 test('a websocket client receives the live events of its session', async (t) => {
   const hub = await startHub(t);
   const sessionId = newSession(hub);
-  const client = await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port);
-  t.after(() => client.close());
+  const client = hub.track(await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port));
 
   client.send(JSON.stringify({ type: 'subscribe', sessionId }));
   await client.waitFor(1);
@@ -198,7 +214,7 @@ test('a reconnecting client neither misses nor repeats an event', async (t) => {
   const hub = await startHub(t);
   const sessionId = newSession(hub);
 
-  const first = await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port);
+  const first = hub.track(await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port));
   first.send(JSON.stringify({ type: 'subscribe', sessionId }));
   await first.waitFor(1);
   hub.bus.append(sessionId, 'session.update', { n: 1 }, new Date().toISOString());
@@ -211,8 +227,7 @@ test('a reconnecting client neither misses nor repeats an event', async (t) => {
   hub.bus.append(sessionId, 'session.update', { n: 2 }, new Date().toISOString());
   hub.bus.append(sessionId, 'turn.finished', { n: 3 }, new Date().toISOString());
 
-  const second = await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port);
-  t.after(() => second.close());
+  const second = hub.track(await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port));
   second.send(JSON.stringify({ type: 'subscribe', sessionId, cursor }));
   await second.waitFor(3);
 
@@ -238,8 +253,7 @@ test('the http api and the websocket share one stream of a session', async (t) =
   assert.equal(created.status, 201);
   const sessionId = ((await created.json()) as any).session.id as string;
 
-  const client = await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port);
-  t.after(() => client.close());
+  const client = hub.track(await TestClient.open(hub.port, hub.token, 'http://127.0.0.1:' + hub.port));
   client.send(JSON.stringify({ type: 'subscribe', sessionId }));
   await client.waitFor(2);
 
