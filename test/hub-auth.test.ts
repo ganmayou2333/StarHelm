@@ -288,9 +288,11 @@ test('the temporary token file is empty when protection runs and the final token
     },
   });
   const token = auth.ensureToken();
-  assert.equal(observed.length, 1, 'protection runs once for the new temporary file');
+  assert.equal(observed.length, 2, 'protection runs on the temporary file and verifies the final file');
   assert.ok(observed[0].path.endsWith('.tmp'), 'protection runs on the temporary file first');
   assert.equal(observed[0].content, '', 'the temporary file carries no token content before protection');
+  assert.equal(observed[1].path, auth.tokenPath, 'the final token file is verified after the rename');
+  assert.ok(observed[1].content.trim() === token, 'the final file carries the token when it is verified');
   assert.ok(readFileSync(auth.tokenPath, 'utf8').trim() === token, 'the final token reads back');
   assertProtectedToken(auth.tokenPath);
   assertNoTempTokens(home);
@@ -324,6 +326,109 @@ test('an existing token with loose inherited permissions is hardened before it i
   assert.ok(new HubAuth({ home }).ensureToken() === legacyToken, 'a restart keeps the hardened token');
   assertProtectedToken(tokenPath);
   assertNoTempTokens(home);
+});
+
+test('an existing token with explicit grants for other principals is reset to the complete allow list', { skip: !windowsOnly }, (t) => {
+  const home = tempHome(t);
+  const tokenPath = path.join(home, 'hub.token');
+  const legacyToken = 'legacy-explicit-token-0123456789abcdefghij';
+  writeFileSync(tokenPath, legacyToken + '\n', 'utf8');
+  const grant = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [tokenPath, '/grant', '*' + SID_USERS + ':(R)', '*' + SID_EVERYONE + ':(F)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(grant.status, 0, 'the fixture could add explicit grants for other principals');
+  const before = readWindowsDacl(tokenPath);
+  const extra = before.entries.filter((entry) => entry.sid === SID_USERS || entry.sid === SID_EVERYONE);
+  assert.equal(extra.length, 2, 'the fixture has explicit grants for non-allowed principals');
+  assert.ok(extra.every((entry) => !entry.flags.includes('ID')), 'the extra grants are explicit, not inherited');
+  const beforeRights = inspectWindowsToken(tokenPath, [SID_USERS, SID_EVERYONE]).rights;
+  assert.ok((beforeRights[SID_USERS] & 0x1) !== 0, 'the fixture lets Users read the token');
+  assert.ok((beforeRights[SID_EVERYONE] & 0x1) !== 0, 'the fixture lets Everyone read the token');
+
+  const auth = new HubAuth({ home });
+  assert.ok(auth.ensureToken() === legacyToken, 'the existing token value is reused');
+  assertProtectedToken(tokenPath);
+  assert.ok(auth.readToken() === legacyToken, 'reading the token still verifies the DACL');
+  assert.equal(auth.verifyBearer('Bearer ' + legacyToken), legacyToken);
+  assertProtectedToken(tokenPath);
+  const rotated = auth.rotateToken();
+  assert.ok(rotated !== legacyToken, 'rotation replaces the legacy token');
+  assertProtectedToken(tokenPath);
+  rejectsWithCode(() => auth.verifyBearer('Bearer ' + legacyToken), 'HUB_UNAUTHORIZED');
+  assert.equal(auth.verifyBearer('Bearer ' + rotated), rotated);
+  assertNoTempTokens(home);
+});
+
+test('a permission drift with unchanged content metadata is detected and repaired before bearer verification', { skip: !windowsOnly }, (t) => {
+  const home = tempHome(t);
+  const auth = new HubAuth({ home });
+  const token = auth.ensureToken();
+  const beforeStat = statSync(auth.tokenPath);
+  const grant = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [auth.tokenPath, '/grant', '*' + SID_EVERYONE + ':(F)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(grant.status, 0, 'the fixture could loosen the token DACL');
+  const driftStat = statSync(auth.tokenPath);
+  assert.equal(driftStat.size, beforeStat.size, 'the permission drift did not change the file size');
+  assert.equal(driftStat.mtimeMs, beforeStat.mtimeMs, 'the permission drift did not change mtimeMs');
+  const drifted = inspectWindowsToken(auth.tokenPath, [SID_EVERYONE]);
+  assert.ok((drifted.rights[SID_EVERYONE] & 0x1) !== 0, 'the drifted token is readable by Everyone');
+
+  assert.equal(auth.verifyBearer('Bearer ' + token), token, 'bearer verification repairs and confirms permissions first');
+  assertProtectedToken(auth.tokenPath);
+
+  const grantAgain = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [auth.tokenPath, '/grant', '*' + SID_USERS + ':(R)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(grantAgain.status, 0);
+  assert.ok(auth.readToken() === token, 'readToken repairs and confirms permissions before reading');
+  assertProtectedToken(auth.tokenPath);
+  assertNoTempTokens(home);
+});
+
+test('an externally replaced token is protected and read back before use', (t) => {
+  const home = tempHome(t);
+  const auth = new HubAuth({ home });
+  const first = auth.ensureToken();
+  const replacement = 'replacement-token-0123456789abcdefghijklmnop';
+  writeFileSync(auth.tokenPath, replacement + '\n', 'utf8');
+  assert.ok(auth.readToken() === replacement, 'the replaced token is read back after protection');
+  assertProtectedToken(auth.tokenPath);
+  rejectsWithCode(() => auth.verifyBearer('Bearer ' + first), 'HUB_UNAUTHORIZED');
+  assert.equal(auth.verifyBearer('Bearer ' + replacement), replacement);
+  assertProtectedToken(auth.tokenPath);
+  assertNoTempTokens(home);
+});
+
+test('a failed permission confirmation refuses an otherwise valid bearer token and read', (t) => {
+  const home = tempHome(t);
+  let failConfirmation = false;
+  let calls = 0;
+  const auth = new HubAuth({
+    home,
+    protectTokenFile: (filePath) => {
+      calls += 1;
+      if (failConfirmation) throw new Error('simulated permission confirmation failure');
+      if (windowsOnly) protectWindowsTokenFile(filePath);
+      else chmodSync(filePath, 0o600);
+    },
+  });
+  const token = auth.ensureToken();
+  assert.ok(calls >= 1, 'protection ran for the new token');
+  assert.equal(auth.verifyBearer('Bearer ' + token), token, 'a confirmed token passes bearer verification');
+  const callsAfterFirstVerify = calls;
+  assert.equal(auth.verifyBearer('Bearer ' + token), token, 'a repeated bearer request still passes');
+  assert.ok(calls > callsAfterFirstVerify, 'permission confirmation runs on every bearer verification, not only on a cache miss');
+  failConfirmation = true;
+  rejectsWithCode(() => auth.verifyBearer('Bearer ' + token), 'HUB_TOKEN_PROTECTION_FAILED');
+  rejectsWithCode(() => auth.readToken(), 'HUB_TOKEN_PROTECTION_FAILED');
+  rejectsWithCode(() => auth.ensureToken(), 'HUB_TOKEN_PROTECTION_FAILED');
 });
 
 test('the token survives a restart and is not rotated on its own', (t) => {
@@ -371,6 +476,24 @@ test('a protection failure aborts token creation and removes the temporary file'
   rejectsWithCode(() => auth.verifyBearer('Bearer any-token'), 'HUB_TOKEN_PROTECTION_FAILED');
   assert.equal(existsSync(auth.tokenPath), false, 'no unprotected token file exists');
   assert.deepEqual(readdirSync(home), [], 'no token or temporary file is left behind');
+});
+
+test('a failure when confirming the final token removes the unverified file', (t) => {
+  const home = tempHome(t);
+  let calls = 0;
+  const auth = new HubAuth({
+    home,
+    protectTokenFile: (filePath) => {
+      calls += 1;
+      if (calls === 2) throw new Error('simulated final confirmation failure');
+      if (windowsOnly) protectWindowsTokenFile(filePath);
+      else chmodSync(filePath, 0o600);
+    },
+  });
+  rejectsWithCode(() => auth.ensureToken(), 'HUB_TOKEN_PROTECTION_FAILED');
+  assert.equal(calls, 2, 'the temporary file and the final file were both checked');
+  assert.equal(existsSync(auth.tokenPath), false, 'the unverified final token file is removed');
+  assert.deepEqual(readdirSync(home), [], 'no temporary or final token file is left behind');
 });
 
 test('a protection failure on an existing token refuses to read or verify it', (t) => {

@@ -66,7 +66,6 @@ export class HubAuth {
   readonly tokenPath: string;
   private readonly rotateOnStart: boolean;
   private readonly protectFile: TokenFileProtector;
-  private protectedSignature: string | null = null;
   private rotatedOnStart = false;
 
   constructor(options: HubAuthOptions) {
@@ -94,10 +93,7 @@ export class HubAuth {
 
   /** Reads the stored token, or null when there is none yet. */
   readToken(): string | null {
-    if (!existsSync(this.tokenPath)) {
-      this.protectedSignature = null;
-      return null;
-    }
+    if (!existsSync(this.tokenPath)) return null;
     this.protectExistingToken();
     const text = readFileSync(this.tokenPath, 'utf8').trim();
     return text === '' ? null : text;
@@ -112,28 +108,21 @@ export class HubAuth {
     return randomBytes(TOKEN_BYTES).toString('base64url');
   }
 
-  private signatureOf(stat: { mtimeMs: number; size: number }): string {
-    return stat.mtimeMs + ':' + stat.size;
-  }
-
   /**
-   * Hardens an existing token file before its value is read. The check is
-   * cached for an unchanged file so ordinary bearer verification does not
-   * spawn a platform tool on every request.
+   * Confirms the token file protection before its value is read or checked.
+   * This runs on every read and bearer verification (no content-metadata
+   * cache): a permission change must be caught even when size and mtime stay
+   * the same. On Windows verification reads the real DACL; a mismatch is
+   * repaired or the call fails closed with HUB_TOKEN_PROTECTION_FAILED.
    */
   private protectExistingToken(): void {
-    const stat = statSync(this.tokenPath);
-    const signature = this.signatureOf(stat);
-    if (this.protectedSignature === signature) return;
     try {
       this.protectFile(this.tokenPath);
     } catch (error) {
-      this.protectedSignature = null;
       fail(ErrorCode.HubTokenProtectionFailed, 'cannot protect the hub token file', {
         cause: error instanceof Error ? error.message : String(error),
       });
     }
-    this.protectedSignature = signature;
   }
 
   private writeToken(token: string): string {
@@ -176,13 +165,27 @@ export class HubAuth {
       writeFileSync(tempPath, token + '\n', { flag: 'w', mode: 0o600 });
       renameSync(tempPath, this.tokenPath);
       tempPathExists = false;
-      this.protectedSignature = this.signatureOf(statSync(this.tokenPath));
     } catch (error) {
       cleanupTemp();
-      this.protectedSignature = null;
       fail(ErrorCode.Internal, 'cannot write the hub token file', {
         tokenPath: this.tokenPath,
         cause: String(error),
+      });
+    }
+
+    try {
+      // Confirm the final file after the rename as well: the temporary file
+      // was protected before the token was written, and rename keeps its
+      // DACL on Windows and its mode on POSIX.
+      this.protectFile(this.tokenPath);
+    } catch (error) {
+      try {
+        unlinkSync(this.tokenPath);
+      } catch {
+        // Best effort: the token remains protected or is removed; never report success.
+      }
+      fail(ErrorCode.HubTokenProtectionFailed, 'cannot protect the hub token file', {
+        cause: error instanceof Error ? error.message : String(error),
       });
     }
     return token;
