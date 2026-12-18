@@ -2,7 +2,7 @@
 
 StarHelm 是 Windows 本地、单用户的开发任务编排工具。本仓库当前实现的是**后端核心**：任务状态机、SQLite 持久化、Git/worktree 管理、执行代理与检查执行器接口、审阅报告、并发互斥与崩溃恢复。
 
-v1.0 的**宿主**（`starhelm hub`）与**会话墙**已经就位：宿主在本机回环地址上提供 HTTP 与 WebSocket 服务，并托管 `web/` 的前端构建产物。**不接任何 harness**，会话还不能真的开起来。
+v1.0 的**宿主**（`starhelm hub`）与**会话墙**已经就位：宿主在本机回环地址上提供 HTTP 与 WebSocket 服务，并托管 `web/` 的前端构建产物。宿主**已经接上 Claude Code**（经 `claude-agent-acp` 桥走 ACP，见 `src/hub/adapters/claude-code/`）：会话能真的开起来、能发提示、能停止，事件落库可回放。
 
 ## 当前实现范围
 
@@ -11,10 +11,15 @@ v1.0 的**宿主**（`starhelm hub`）与**会话墙**已经就位：宿主在�
 | 模拟 CLI（`run --demo`） | 人工确认后创建真实任务分支和 worktree，生成示例改动与审阅报告 | 不调用 Codex，不运行配置中的检查。 |
 | [Windows 固定检查夹具](experiments/windows-isolation/README.md#starhelm-完整任务集成测试) | 在临时 Git worktree 中，通过测试适配器运行固定 Node 脚本；覆盖真实审批、检查日志哈希、超时、取消与崩溃恢复 | Helm 和写入代理仍是 fake；不支持用户仓库、任意检查命令或 Codex。 |
 | 生产执行 | 按用途独立校验的权限闸门；`checks` 与 `codex-readonly` 可绑定到经安装并验证的 Windows 启动器 | 未给出启动器配置时一律拒绝（`PERMISSION_UNVERIFIED`）；`codex-write` 仍未接入，始终拒绝。 |
+| 宿主与会话墙（宿主自 v0.2.0；Claude Code 与两个看板属未发布段） | `starhelm hub` 起本机 HTTP + WebSocket 服务；会话 CRUD、每会话一个工作树（可切普通目录）、启动 / 提示 / 停止、事件流回放、退出证据与未确认退出的闸门 | 只接 Claude Code 一个 harness；没有身份、供应商切换、成本面板，也没有把会话升级为受控任务。 |
+| 权限请求中心（#95） | 集中展示所有会话收到的权限请求，可按会话筛选 | 只展示，不拦截：放行仍由中枢按一次性批准自动处理，没有人工裁决入口。 |
+| 额度与用量看板（#96） | 只读看板：会话 token 用量、额度池与重置时间、本机 Claude Code 记录 | 读不到就显示「无法获取」，不显示 0；不做成本估算与成本面板。 |
 
 固定夹具的实测不等于生产隔离验证。任务的状态和术语见 [StarHelm 术语表](GLOSSARY.md)。
 
-技术栈：TypeScript + Node.js 24 + npm + 本地 SQLite（Node 内置 `node:sqlite`）。除 TypeScript 类型外无运行时依赖。
+技术栈：TypeScript + Node.js 24 + npm + 本地 SQLite（Node 内置 `node:sqlite`）。**根包没有必需的运行时依赖**；唯一一条运行期依赖是可选依赖 `@agentclientprotocol/claude-agent-acp`（Apache-2.0），它是 Claude Code 的 ACP 桥，`--omit=optional` 时回落到用 `npx` 拉固定版本。
+
+许可证：Apache-2.0，许可全文见 [LICENSE](LICENSE)。
 
 前端是独立的 `web/` 子包（Vite + React，直接依赖锁到精确版本）。**根包不引入任何前端依赖**：`npm ci` 与 `npm test` 的路径不需要前端工具链，只跑后端回归的人不用装前端那一套。
 
@@ -30,9 +35,13 @@ npm test          # 编译 + 运行全部测试（真实临时 Git 仓库 + 真�
 ## 项目文档
 
 - [行动准则](docs/principles.md)：执行授权、隔离、证据与恢复的底线。
-- [贡献与验收](CONTRIBUTING.md)：工作区集成、测试和 Issue / PR 更新流程。
+- [贡献与验收](CONTRIBUTING.md)：工作区集成、测试、文档和 Issue / PR 更新流程。
 - [仓库指引](AGENTS.md)：在本仓库工作的代理入口。
-- [未来路线图](docs/future.md)：v0 之后的方向，不是验收项，也不承诺顺序或时间。
+- [术语表](GLOSSARY.md)：会话、任务、检查、用量一族词汇的规范说法。
+- [路线图](docs/roadmap.md)：v1 各阶段的主题与退出条件，以及 v1 之后的候选方向；不是验收项，也不承诺顺序或时间。
+- [架构决策记录](docs/adr/)：编号从 0001 起，一个决定一篇；当前到 [0007](docs/adr/0007-session-workspace-and-recycle.md)。
+- [变更记录](CHANGELOG.md)：按版本记录交付内容、验证结果与仍然开放的边界。
+- [许可证](LICENSE)：Apache-2.0 全文。
 
 ## CLI（仅模拟）
 
@@ -81,13 +90,46 @@ npm run starhelm -- hub --no-open
 ```
 
 - 启动后终端打印可点击地址，令牌已脱敏；完整令牌在 `~/.starhelm/hub.token`。
-- 浏览器打开看到的是**空会话墙**：Sessions 首页的空态、左侧导航占位（Workspaces / Providers / Tasks / Settings），「新建会话」按钮在 M1 前是禁用的并写明原因。
+- 浏览器打开看到的是**会话墙**：Sessions 首页有完整的新建会话表单（标题 + 工作区模式：工作树或普通目录 + 路径），左侧导航是 Sessions、权限请求、额度与用量，外加四个尚未开放的占位项（Workspaces / Providers / Tasks / Settings）。
 - 端口被占用时自动回退到随机端口并打印最终地址；同一个数据目录只允许一个实例，第二个实例会被拒绝并说明是「已有实例在跑」。
 - `Ctrl+C` 优雅退出：关闭 WebSocket 与 SQLite、记录关闭时间、释放锁，之后端口可以立刻再绑。
 - 令牌缺失或错误时，页面提示把 `~/.starhelm/hub.token` 的内容粘贴进去。
 - 静态托管带 SPA fallback：深链（如 `/sessions/abc`）刷新后仍是同一个应用；`/api/` 下的未知路径仍然是 API 的 404 JSON。
 
-M0 阶段宿主只提供骨架：还没有接入任何 harness，会话还不能真的开起来。
+### HTTP 接口
+
+宿主只监听回环地址。除 `/api/health` 外，所有端点都要 `Authorization: Bearer <令牌>`；WebSocket 用同一个令牌，浏览器走 `?token=` 查询参数。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/api/health` | 存活探针，不需要令牌。 |
+| GET | `/api/sessions` | 会话列表，附默认仓库与挡住新建的未确认退出。 |
+| POST | `/api/sessions` | 新建会话并开它的工作树；有未确认退出时拒绝（`PROCESS_UNCONFIRMED`）。 |
+| GET | `/api/sessions/:id` | 单个会话，附工作区与退出证据。 |
+| DELETE | `/api/sessions/:id` | 删除会话，`?confirm=true&worktree=keep\|remove` 说明工作树去向。 |
+| GET | `/api/sessions/:id/events` | 事件流回放，`?cursor=` 从断点续传。 |
+| POST | `/api/sessions/:id/workspace` | 切换工作区；运行中或等待审批的会话拒绝。 |
+| POST | `/api/sessions/:id/workspace/open` | 在系统文件管理器里打开工作区。 |
+| POST | `/api/sessions/:id/start` | 启动会话的 harness。 |
+| POST | `/api/sessions/:id/prompt` | 给运行中的会话发一句提示。 |
+| POST | `/api/sessions/:id/stop` | 停止会话，写下退出证据。 |
+| POST | `/api/sessions/:id/exit/acknowledge` | 人确认未确认的退出已处理，抬起闸门。 |
+| GET | `/api/permissions` | 权限请求中心的清单，可 `?session=`、`?limit=` 筛选。 |
+| GET | `/api/usage-quota` | 额度与用量看板的数据，只读。 |
+
+WebSocket：升级请求按同源接住，服务端不校验路径——浏览器前端连的是站点根路径 `/?token=`，仓库里的测试用 `/ws?token=`。令牌走查询参数是因为浏览器不能在 WebSocket 握手里带 `Authorization` 头。同一份令牌、同一份事件流，客户端按会话订阅，带游标可续传。
+
+### 权限请求中心
+
+`/permissions` 集中列出所有会话收到的权限请求，可按会话筛选。**只展示，不拦截**：请求的处理行为一行未改，仍由中枢按一次性放行自动处理，没有人工批准或拒绝入口。中心与会话详情页读同一条记录、同一份已脱敏的事件体，中心不会比详情页多显示一个字。
+
+### 额度与用量看板
+
+`/usage` 分两行摆，不相加：**中枢会话用量**来自桥接上报的 token 计数（每回合写入 `turn.finished` 事件），**本机记录**来自 Claude Code 自己写在 `~/.claude/projects/` 下的会话记录。额度与重置时间取自执行代理自己的登录态（ACP `quota/status`），由适配器在一轮结束后问一次并写进事件流。
+
+读不到就是「无法获取」，**不显示 0**：来源没报的计数是 `null`，0 只在来源明确报了 0 时才显示。看板只读事件流与本机文件，不向执行代理发送任何消息，也不改变会话行为。
+
+宿主目前接的是 Claude Code 一个 harness（M1）。会话能真的开起来，事件流能落库、能回放；退出证据没有确认时，闸门会挡住新建会话，直到人确认处理为止。
 
 ## 前端（`web/`）
 
@@ -281,6 +323,18 @@ scripts/install-windows-launcher.ps1  发布、安装并校验启动器
   testing/fakes.ts 确定性测试替身
 src/hub/         v1 宿主：配置与鉴权、SQLite 迁移与 store、HTTP API、事件总线、
                 手写 WebSocket、静态托管与 SPA fallback、宿主生命周期与 hub 命令
+  api.ts        HTTP API：会话 CRUD、事件回放、工作区、启动/提示/停止、退出证据、
+                权限请求中心、额度与用量看板
+  event-model.ts  统一事件模型：各 harness 的事件名归一到七种 kind，未知事件进 raw 桶
+  session-runtime.ts 会话运行时：拉起 harness、发提示、停止，写退出证据
+  permissions.ts 权限请求的读取与展示结构（只展示，不裁决）
+  usage-quota.ts 额度与用量的汇总口径；读不到的计数是 null，不是 0
+  local-records.ts 读 Claude Code 在本机 `~/.claude/projects/` 下留的会话记录
+  workspace.ts  会话工作区：每个会话一个 worktree，或一个普通目录
+  static.ts     静态托管与 SPA fallback
+  adapters/     适配器层
+    acp/        ACP 客户端（JSON-RPC over stdio）
+    claude-code/  Claude Code 适配器：能力与登录探测、日志脱敏、终端、工作区
 web/             前端子包：Vite + React，构建产物 web/dist 由宿主托管
 test/            真实临时仓库上的端到端测试
 ```
@@ -302,3 +356,11 @@ test/            真实临时仓库上的端到端测试
 - 真实子进程崩溃：`interrupted`、不重派、存活子进程阻塞、确认退出后解除
 - 清理拒绝未保存改动、保留报告、显式删分支
 - Codex 参数边界、真实子进程存活与树杀
+- ACP 客户端：握手、会话、提示、取消
+- Claude Code 适配器：能力探测、登录状态、日志脱敏、终端通道、工作区边界
+- 会话生命周期：启动、提示、停止、删除，事件流完整落库与回放
+- 退出证据：两段停止、进程树退出确认、未确认退出挡住新建会话
+- 权限请求中心（#95）：跨会话汇总、按会话筛选、与详情页同源同脱敏
+  （`test/hub-permission-center.test.ts`、`test/hub-permission-view.test.ts`）
+- 额度与用量看板（#96）：两条口径不相加、读不到显示「无法获取」、只读不改会话
+  （`test/hub-usage-quota.test.ts`、`test/hub-usage-quota-view.test.ts`、`test/hub-usage-quota-e2e.test.ts`）
