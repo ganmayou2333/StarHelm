@@ -6,6 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { AcpHandlers } from '../src/hub/index.js';
 import { AcpClient } from '../src/hub/index.js';
+import { runCleanup } from './helpers.js';
 
 /**
  * The M1-1 ACP client.
@@ -32,9 +33,17 @@ function startClient(t: { after(fn: () => void | Promise<void>): void }, options
     env: { FAKE_ACP_MODE: options.mode ?? 'normal' },
     ...(options.handlers ? { handlers: options.handlers } : {}),
   });
-  t.after(() => {
-    client.stop();
-    rmSync(home, { recursive: true, force: true });
+  t.after(async () => {
+    await runCleanup([
+      async () => {
+        client.stop();
+        const confirmation = await client.confirmExit(10_000);
+        if (!confirmation.exited) {
+          throw new Error('the fake ACP peer did not exit before its temporary directory is removed');
+        }
+      },
+      () => rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]);
   });
   return client;
 }
@@ -221,7 +230,10 @@ test('a process that reported its exit is not killed again', async (t) => {
     args: ['-e', 'process.exit(0)'],
     timeoutMs: 5000,
   });
-  t.after(() => client.stop());
+  t.after(async () => {
+    client.stop();
+    await client.confirmExit(10_000);
+  });
   await wait(500);
   assert.notEqual(client.exit, null, 'the exit of the process was seen');
 
@@ -243,7 +255,10 @@ test('the exit of the tree is confirmed only when the platform tool says so', as
     args: ['-e', 'setTimeout(() => {}, 60000)'],
     timeoutMs: 5000,
   });
-  t.after(() => client.stop());
+  t.after(async () => {
+    client.stop();
+    await client.confirmExit(10_000);
+  });
 
   client.stop();
   assert.equal(

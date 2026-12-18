@@ -7,11 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { Store } from '../src/db.js';
 import { HUB_MIGRATIONS, HUB_SCHEMA_VERSION, hubSchemaVersion, migrateHub } from '../src/hub/index.js';
 import type { HubMigration } from '../src/hub/index.js';
+import { runCleanup } from './helpers.js';
 
-function tempDir(t: { after(fn: () => void): void }): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-migrations-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function tempDir(): string {
+  return mkdtempSync(path.join(tmpdir(), 'starhelm-hub-migrations-'));
 }
 
 function tableNames(db: DatabaseSync): string[] {
@@ -22,9 +21,14 @@ function tableNames(db: DatabaseSync): string[] {
 }
 
 test('an empty database gets every hub table on first start', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const db = new DatabaseSync(path.join(dir, 'hub.db'));
-  t.after(() => db.close());
+  t.after(() =>
+    runCleanup([
+      () => db.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   assert.equal(migrateHub(db), HUB_SCHEMA_VERSION);
   const tables = tableNames(db);
@@ -35,9 +39,14 @@ test('an empty database gets every hub table on first start', (t) => {
 });
 
 test('running the migrator again changes nothing', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const db = new DatabaseSync(path.join(dir, 'hub.db'));
-  t.after(() => db.close());
+  t.after(() =>
+    runCleanup([
+      () => db.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   migrateHub(db);
   const applied = db.prepare('SELECT version, name FROM schema_version ORDER BY version').all();
@@ -50,7 +59,7 @@ test('running the migrator again changes nothing', (t) => {
 });
 
 test('an old v0.1 database is upgraded by adding tables only', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const dbPath = path.join(dir, 'instance.db');
 
   const legacy = new Store(dbPath);
@@ -82,7 +91,12 @@ test('an old v0.1 database is upgraded by adding tables only', (t) => {
   legacy.close();
 
   const db = new DatabaseSync(dbPath);
-  t.after(() => db.close());
+  t.after(() =>
+    runCleanup([
+      () => db.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
   const before = tableNames(db);
   assert.equal(migrateHub(db), HUB_SCHEMA_VERSION);
 
@@ -100,9 +114,14 @@ test('an old v0.1 database is upgraded by adding tables only', (t) => {
 });
 
 test('a failing migration leaves no half-built schema behind', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const db = new DatabaseSync(path.join(dir, 'hub.db'));
-  t.after(() => db.close());
+  t.after(() =>
+    runCleanup([
+      () => db.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   const failing: HubMigration[] = [
     { version: 1, name: 'first', up(db) { db.exec('CREATE TABLE first_table (id TEXT);'); } },
@@ -117,9 +136,14 @@ test('a failing migration leaves no half-built schema behind', (t) => {
 });
 
 test('the session event table reserves a place for the retention policy', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const db = new DatabaseSync(path.join(dir, 'hub.db'));
-  t.after(() => db.close());
+  t.after(() =>
+    runCleanup([
+      () => db.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
   migrateHub(db);
 
   const columns = (db.prepare('PRAGMA table_info(session_events)').all() as unknown as Array<{

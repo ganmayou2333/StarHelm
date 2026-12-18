@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { HubConfig, HubHost } from '../src/hub/index.js';
 import { startHubHost } from '../src/hub/index.js';
-import { createGitRepository } from './helpers.js';
+import { createGitRepository, runCleanup } from './helpers.js';
 
 /**
  * The M0-5 lifecycle: one hub per data directory, a port that is really
@@ -26,34 +26,52 @@ function makeConfig(home: string, port: number, repoPath?: string): HubConfig {
   };
 }
 
-function tempHome(prefix: string): string {
-  return mkdtempSync(path.join(tmpdir(), prefix));
+interface LifecycleCleanup {
+  home(prefix: string): string;
+  startHub(home: string, port: number, lines?: string[], repoPath?: string): Promise<HubHost>;
 }
 
 /**
- * Starts a hub and registers its teardown: the host is stopped first and the
- * temporary home is removed afterwards, so the shutdown record still has a
- * directory to be written to.
+ * Registers one teardown for a lifecycle test: every host is stopped first,
+ * then every temporary home is removed. The hosts are stopped in reverse
+ * start order, so a home shared by two hosts is removed only after both are
+ * closed. If one step fails, the remaining steps still run and the original
+ * error is kept by runCleanup.
  */
-async function startHub(
-  t: { after(fn: () => void | Promise<void>): void },
-  home: string,
-  port: number,
-  lines?: string[],
-  repoPath?: string,
-): Promise<HubHost> {
-  const host = await startHubHost({
-    config: makeConfig(home, port, repoPath),
-    home,
-    log: (line) => {
-      lines?.push(line);
-    },
-  });
+function createLifecycleCleanup(t: { after(fn: () => void | Promise<void>): void }): LifecycleCleanup {
+  const hosts: HubHost[] = [];
+  const homes: string[] = [];
   t.after(async () => {
-    await host.stop('test-teardown');
-    rmSync(home, { recursive: true, force: true });
+    await runCleanup([
+      ...hosts
+        .slice()
+        .reverse()
+        .map((host) => async () => {
+          await host.stop('test-teardown');
+        }),
+      ...homes.map((home) => () => {
+        rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+      }),
+    ]);
   });
-  return host;
+  return {
+    home(prefix: string): string {
+      const home = mkdtempSync(path.join(tmpdir(), prefix));
+      homes.push(home);
+      return home;
+    },
+    async startHub(home: string, port: number, lines?: string[], repoPath?: string): Promise<HubHost> {
+      const host = await startHubHost({
+        config: makeConfig(home, port, repoPath),
+        home,
+        log: (line) => {
+          lines?.push(line);
+        },
+      });
+      hosts.push(host);
+      return host;
+    },
+  };
 }
 
 /** Picks a port that is free right now. */
@@ -83,9 +101,10 @@ async function assertPortFree(port: number): Promise<void> {
 }
 
 test('a second hub on the same data directory is refused and says why', async (t) => {
-  const home = tempHome('starhelm-hub-life-');
+  const cleanup = createLifecycleCleanup(t);
+  const home = cleanup.home('starhelm-hub-life-');
   const lines: string[] = [];
-  const first = await startHub(t, home, 0, lines);
+  const first = await cleanup.startHub(home, 0, lines);
 
   await assert.rejects(
     () => startHubHost({ config: makeConfig(home, 0), home, log: () => {} }),
@@ -103,12 +122,13 @@ test('a second hub on the same data directory is refused and says why', async (t
 });
 
 test('a busy port falls back to a random port and the printed URL matches', async (t) => {
-  const firstHome = tempHome('starhelm-hub-life-');
-  const first = await startHub(t, firstHome, 0);
+  const cleanup = createLifecycleCleanup(t);
+  const firstHome = cleanup.home('starhelm-hub-life-');
+  const first = await cleanup.startHub(firstHome, 0);
 
-  const secondHome = tempHome('starhelm-hub-life-');
+  const secondHome = cleanup.home('starhelm-hub-life-');
   const lines: string[] = [];
-  const second = await startHub(t, secondHome, first.port, lines);
+  const second = await cleanup.startHub(secondHome, first.port, lines);
 
   assert.notEqual(second.port, first.port, 'the busy port was not reused');
   const printed = lines.join('\n');
@@ -120,15 +140,16 @@ test('a busy port falls back to a random port and the printed URL matches', asyn
 });
 
 test('a hub that fell back to a random port still records the api events', async (t) => {
-  const firstHome = tempHome('starhelm-hub-life-');
-  const first = await startHub(t, firstHome, 0);
+  const cleanup = createLifecycleCleanup(t);
+  const firstHome = cleanup.home('starhelm-hub-life-');
+  const first = await cleanup.startHub(firstHome, 0);
 
   // The second host asks for the port of the first one, so it falls back to
   // a random port. The events of the api must still be recorded.
-  const secondHome = tempHome('starhelm-hub-life-');
+  const secondHome = cleanup.home('starhelm-hub-life-');
   // The session cuts its work tree from a real repository.
   const repo = createGitRepository(t);
-  const second = await startHub(t, secondHome, first.port, undefined, repo.repoPath);
+  const second = await cleanup.startHub(secondHome, first.port, undefined, repo.repoPath);
   assert.notEqual(second.port, first.port, 'the busy port was not reused');
 
   const created = await fetch(second.url + '/api/sessions', {
@@ -148,16 +169,17 @@ test('a hub that fell back to a random port still records the api events', async
 });
 
 test('a stopped hub gives the port and the lock back', async (t) => {
-  const home = tempHome('starhelm-hub-life-');
+  const cleanup = createLifecycleCleanup(t);
+  const home = cleanup.home('starhelm-hub-life-');
   const port = await freePort();
-  const first = await startHub(t, home, port);
+  const first = await cleanup.startHub(home, port);
   await first.stop('SIGINT');
 
   assert.equal(first.stopped, true);
   await assertPortFree(port);
 
   // The lock was released too, so the next instance may take the same port.
-  const second = await startHub(t, home, port);
+  const second = await cleanup.startHub(home, port);
   assert.equal(second.port, port);
 
   const record = JSON.parse(
@@ -169,15 +191,52 @@ test('a stopped hub gives the port and the lock back', async (t) => {
 });
 
 test('Ctrl+C stops the hub, frees the port and leaves no process behind', { timeout: 30000 }, async (t) => {
-  const home = tempHome('starhelm-hub-life-');
+  if (process.platform === 'win32') {
+    // ChildProcess.kill('SIGINT') on Windows terminates the process directly
+    // instead of delivering a console Ctrl+C event. Verify the repository's
+    // graceful stop entry and its observable shutdown evidence here; the real
+    // console Ctrl+C path is reported separately as not exercised by this test.
+    t.diagnostic(
+      'Windows: verifying graceful stop through HubHost.stop("SIGINT"); real console Ctrl+C is not exercised by this automated test.',
+    );
+    const cleanup = createLifecycleCleanup(t);
+    const home = cleanup.home('starhelm-hub-life-');
+    const port = await freePort();
+    const host = await cleanup.startHub(home, port);
+
+    await host.stop('SIGINT');
+
+    assert.equal(host.stopped, true, 'the hub is marked stopped');
+    await assertPortFree(port);
+    const dataDir = path.join(home, 'data');
+    assert.equal(existsSync(path.join(dataDir, 'hub.lock')), false, 'the lock is gone');
+    const record = JSON.parse(
+      readFileSync(path.join(dataDir, 'hub.shutdown.json'), 'utf8'),
+    ) as { stoppedAt: string; reason: string; port: number };
+    assert.ok(record.stoppedAt, 'the shutdown time is recorded');
+    assert.equal(record.reason, 'SIGINT');
+    assert.equal(record.port, port);
+    return;
+  }
+
+  // POSIX: keep the real signal coverage through a child process.
+  const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-life-'));
   const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
   const child = spawn(process.execPath, [cli, 'hub', '--port', '0', '--no-open'], {
     env: { ...process.env, HOME: home },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => {
-    if (child.exitCode === null) child.kill('SIGKILL');
-    rmSync(home, { recursive: true, force: true });
+  t.after(async () => {
+    await runCleanup([
+      async () => {
+        if (child.exitCode === null && child.signalCode === null) {
+          const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+          child.kill('SIGKILL');
+          await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 5000))]);
+        }
+      },
+      () => rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]);
   });
 
   let stdout = '';

@@ -19,6 +19,26 @@ import {
   type TaskSnapshot,
 } from '../src/index.js';
 
+/**
+ * Runs cleanup steps in the given order, always attempting every step and
+ * keeping the original error(s). The first failure must not leave later
+ * resources (a server, a SQLite handle, a child process) open.
+ */
+export async function runCleanup(steps: ReadonlyArray<() => void | Promise<void>>): Promise<void> {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 0) return;
+  if (errors.length === 1) throw errors[0];
+  const messages = errors.map((error) => (error instanceof Error ? error.message : String(error)));
+  throw new AggregateError(errors, 'cleanup failed: ' + messages.join('; '));
+}
+
 export function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
     cwd,

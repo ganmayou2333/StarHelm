@@ -6,11 +6,10 @@ import test from 'node:test';
 import { Store } from '../src/db.js';
 import { HUB_SCHEMA_VERSION, HubStore } from '../src/hub/index.js';
 import type { HubSessionRow } from '../src/hub/index.js';
+import { runCleanup } from './helpers.js';
 
-function tempDir(t: { after(fn: () => void): void }): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-store-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function tempDir(): string {
+  return mkdtempSync(path.join(tmpdir(), 'starhelm-hub-store-'));
 }
 
 function sessionRow(id: string): HubSessionRow {
@@ -32,16 +31,26 @@ function sessionRow(id: string): HubSessionRow {
 }
 
 test('opening the hub store migrates the database', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const store = new HubStore(path.join(dir, 'hub.db'));
-  t.after(() => store.close());
+  t.after(() =>
+    runCleanup([
+      () => store.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
   assert.equal(store.schemaVersion(), HUB_SCHEMA_VERSION);
 });
 
 test('sessions are stored, read back and updated', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const store = new HubStore(path.join(dir, 'hub.db'));
-  t.after(() => store.close());
+  t.after(() =>
+    runCleanup([
+      () => store.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   store.createSession(sessionRow('s1'));
   const found = store.getSession('s1');
@@ -58,9 +67,14 @@ test('sessions are stored, read back and updated', (t) => {
 });
 
 test('session events keep their order and carry a retention placeholder', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const store = new HubStore(path.join(dir, 'hub.db'));
-  t.after(() => store.close());
+  t.after(() =>
+    runCleanup([
+      () => store.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   store.createSession(sessionRow('s1'));
   const first = store.appendEvent('s1', 'session.created', { harness: 'claude-code' }, '2026-12-06T00:00:01.000Z');
@@ -76,9 +90,14 @@ test('session events keep their order and carry a retention placeholder', (t) =>
 });
 
 test('profiles and provider snapshots are kept in their own tables', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const store = new HubStore(path.join(dir, 'hub.db'));
-  t.after(() => store.close());
+  t.after(() =>
+    runCleanup([
+      () => store.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
 
   store.upsertProfile({
     id: 'p1',
@@ -108,7 +127,7 @@ test('profiles and provider snapshots are kept in their own tables', (t) => {
 });
 
 test('the hub store and the v0.1 task store share one database file', (t) => {
-  const dir = tempDir(t);
+  const dir = tempDir();
   const dbPath = path.join(dir, 'instance.db');
 
   const legacy = new Store(dbPath);
@@ -140,12 +159,17 @@ test('the hub store and the v0.1 task store share one database file', (t) => {
   legacy.close();
 
   const hub = new HubStore(dbPath);
-  t.after(() => hub.close());
   hub.createSession(sessionRow('s1'));
   assert.equal(hub.listSessions().length, 1);
 
   const reopened = new Store(dbPath);
-  t.after(() => reopened.close());
+  t.after(() =>
+    runCleanup([
+      () => reopened.close(),
+      () => hub.close(),
+      () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]),
+  );
   assert.equal(reopened.listTasks().length, 1, 'the v0.1 task record is still there');
   assert.equal(reopened.getTask('task-1')?.goal, 'legacy task');
 });

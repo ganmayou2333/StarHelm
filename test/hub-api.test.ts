@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HubAuth, HubStore, createHubServer } from '../src/hub/index.js';
-import { createGitRepository } from './helpers.js';
+import { createGitRepository, runCleanup } from './helpers.js';
 
 interface Hub {
   url: string;
@@ -14,7 +14,6 @@ interface Hub {
 
 async function startHub(t: { after(fn: () => void | Promise<void>): void }): Promise<Hub> {
   const home = mkdtempSync(path.join(tmpdir(), 'starhelm-hub-api-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
   const auth = new HubAuth({ home });
   const store = new HubStore(path.join(home, 'hub.db'));
   // The sessions cut their work trees from a real repository.
@@ -26,8 +25,11 @@ async function startHub(t: { after(fn: () => void | Promise<void>): void }): Pro
     workspaces: { root: path.join(home, 'workspaces'), repoPath: repo.repoPath },
   });
   t.after(async () => {
-    await handle.close();
-    store.close();
+    await runCleanup([
+      () => handle.close(),
+      () => store.close(),
+      () => rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }),
+    ]);
   });
   return { url: handle.url, token: auth.ensureToken(), store };
 }
