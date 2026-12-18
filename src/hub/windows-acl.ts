@@ -185,21 +185,52 @@ function runIcacls(args: readonly string[], action: string): void {
 }
 
 /**
+ * Builds the single icacls invocation that replaces an existing token file's
+ * DACL directly:
+ *
+ * - `/inheritance:r` removes inherited ACEs and disables inheritance without
+ *   copying the parent's ACEs into the file;
+ * - `/remove *SID ...` removes every explicit ACE (allow, deny or a stale
+ *   entry) for every principal with an explicit entry in the current DACL;
+ *   inherited entries need no `/remove` (and may reference orphan SIDs that
+ *   `icacls` cannot map) because `/inheritance:r` removes them;
+ * - `/grant:r` grants FullControl only to the allowed principals.
+ *
+ * There is deliberately no `/reset`: resetting the DACL first would restore
+ * the parent directory's inherited permissions (which may be loose) for the
+ * window before the protection command runs.
+ */
+export function buildWindowsTokenProtectionArgs(filePath: string, acl: WindowsAcl): string[] {
+  const explicitSids = [
+    ...new Set(
+      acl.entries
+        .filter((entry) => !entry.flags.includes('ID'))
+        .map((entry) => '*' + entry.sid),
+    ),
+  ];
+  const grants = allowedWindowsTokenSids().map((sid) => '*' + sid + ':(F)');
+  const args = [filePath, '/inheritance:r'];
+  if (explicitSids.length > 0) args.push('/remove', ...explicitSids);
+  args.push('/grant:r', ...grants);
+  return args;
+}
+
+/**
  * Ensures the token file has the complete protected allow list:
  *
  * 1. verify the current DACL; if it already matches, leave it untouched;
- * 2. otherwise reset the DACL (removing inherited ACEs and any explicit
- *    grants left over from an older file or another principal);
- * 3. remove inheritance and grant FullControl only to the allowed principals;
- * 4. read the final DACL back and require the complete allow list to match.
+ * 2. otherwise rewrite the DACL in one icacls invocation that disables
+ *    inheritance, removes every explicit ACE (including explicit grants or
+ *    denies for non-allowed principals from an older file) and grants
+ *    FullControl only to the allowed principals;
+ * 3. read the final DACL back and require the complete allow list to match.
  *
- * The token content is never written before step 4 succeeds on the temporary
+ * The token content is never written before step 3 succeeds on the temporary
  * file, and the final file is verified again after the rename.
  */
 export function protectWindowsTokenFile(filePath: string): void {
-  if (isAllowedWindowsTokenAcl(readWindowsTokenAcl(filePath))) return;
-  runIcacls([filePath, '/reset'], 'reset the DACL of');
-  const grants = allowedWindowsTokenSids().map((sid) => '*' + sid + ':(F)');
-  runIcacls([filePath, '/inheritance:r', '/grant:r', ...grants], 'protect');
+  const acl = readWindowsTokenAcl(filePath);
+  if (isAllowedWindowsTokenAcl(acl)) return;
+  runIcacls(buildWindowsTokenProtectionArgs(filePath, acl), 'protect');
   verifyWindowsTokenFile(filePath);
 }

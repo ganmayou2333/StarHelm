@@ -8,7 +8,13 @@ import test from 'node:test';
 import { isStarHelmError } from '../src/index.js';
 import { ALLOWED_HUB_HOSTS, HubAuth, checkLocalRequest, startHubHost } from '../src/hub/index.js';
 import type { HubConfig, HubHost, TokenFileProtector } from '../src/hub/index.js';
-import { protectWindowsTokenFile } from '../src/hub/windows-acl.js';
+import {
+  buildWindowsTokenProtectionArgs,
+  isAllowedWindowsTokenAcl,
+  protectWindowsTokenFile,
+  readWindowsTokenAcl,
+  verifyWindowsTokenFile,
+} from '../src/hub/windows-acl.js';
 
 const windowsOnly = process.platform === 'win32';
 const SID_SYSTEM = 'S-1-5-18';
@@ -328,7 +334,7 @@ test('an existing token with loose inherited permissions is hardened before it i
   assertNoTempTokens(home);
 });
 
-test('an existing token with explicit grants for other principals is reset to the complete allow list', { skip: !windowsOnly }, (t) => {
+test('an existing token with explicit grants for other principals is rebuilt to the complete allow list', { skip: !windowsOnly }, (t) => {
   const home = tempHome(t);
   const tokenPath = path.join(home, 'hub.token');
   const legacyToken = 'legacy-explicit-token-0123456789abcdefghij';
@@ -359,6 +365,88 @@ test('an existing token with explicit grants for other principals is reset to th
   rejectsWithCode(() => auth.verifyBearer('Bearer ' + legacyToken), 'HUB_UNAUTHORIZED');
   assert.equal(auth.verifyBearer('Bearer ' + rotated), rotated);
   assertNoTempTokens(home);
+});
+
+test('a legacy token in a loose parent is rebuilt by one direct protected DACL update without reset', { skip: !windowsOnly }, (t) => {
+  const home = tempHome(t);
+  grantLooseParentAcl(home);
+  const tokenPath = path.join(home, 'hub.token');
+  const legacyToken = 'legacy-direct-dacl-token-0123456789abcdefghijklmn';
+  writeFileSync(tokenPath, legacyToken + '\n', 'utf8');
+  const loose = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [tokenPath, '/grant', '*' + SID_USERS + ':(R)', '*' + SID_EVERYONE + ':(F)', '*S-1-5-11:(R)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(loose.status, 0, 'the fixture could add explicit grants');
+  const denied = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [tokenPath, '/deny', '*' + SID_USERS + ':(W)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(denied.status, 0, 'the fixture could add an explicit deny');
+
+  const beforeAcl = readWindowsTokenAcl(tokenPath);
+  assert.equal(isAllowedWindowsTokenAcl(beforeAcl), false, 'the fixture is not protected');
+  assert.ok(
+    beforeAcl.entries.some((entry) => entry.flags.includes('ID')),
+    'the fixture inherits ACL entries from the loose parent',
+  );
+  const beforeRights = inspectWindowsToken(tokenPath, [SID_USERS, SID_EVERYONE]).rights;
+  assert.ok((beforeRights[SID_USERS] & 0x1) !== 0, 'the fixture lets Users read the token');
+  assert.ok((beforeRights[SID_EVERYONE] & 0x1) !== 0, 'the fixture lets Everyone read the token');
+
+  const args = buildWindowsTokenProtectionArgs(tokenPath, beforeAcl);
+  assert.equal(args.includes('/reset'), false, 'the update never resets the DACL to inherited permissions');
+  assert.equal(args[0], tokenPath);
+  assert.equal(args[1], '/inheritance:r', 'inheritance is removed in the same update');
+  const removeIndex = args.indexOf('/remove');
+  const grantIndex = args.indexOf('/grant:r');
+  assert.ok(removeIndex > 1, 'existing ACEs are removed in the same update');
+  assert.ok(grantIndex > removeIndex, 'the allow list is granted after removing old entries');
+  const explicitSids = [
+    ...new Set(
+      beforeAcl.entries
+        .filter((entry) => !entry.flags.includes('ID'))
+        .map((entry) => '*' + entry.sid),
+    ),
+  ];
+  assert.deepEqual(
+    args.slice(removeIndex + 1, grantIndex),
+    explicitSids,
+    'every explicit ACE in the DACL is removed by the same icacls invocation',
+  );
+  assert.ok(explicitSids.includes('*' + SID_USERS) || explicitSids.includes('*BU'), 'explicit Users grant is removed');
+  assert.ok(explicitSids.includes('*' + SID_EVERYONE) || explicitSids.includes('*WD'), 'explicit Everyone grant is removed');
+  assert.deepEqual(
+    args.slice(grantIndex + 1),
+    [currentUserSid(), SID_SYSTEM, SID_ADMINISTRATORS].map((sid) => '*' + sid + ':(F)'),
+    'only the allowed principals are granted FullControl',
+  );
+
+  protectWindowsTokenFile(tokenPath);
+  assertProtectedWindowsToken(tokenPath);
+  assert.ok(readFileSync(tokenPath, 'utf8').trim() === legacyToken, 'the token value is unchanged');
+  assert.ok(isAllowedWindowsTokenAcl(readWindowsTokenAcl(tokenPath)), 'the DACL reads back as the complete allow list');
+  const mtimeAfterProtect = statSync(tokenPath).mtimeMs;
+  protectWindowsTokenFile(tokenPath);
+  assert.equal(statSync(tokenPath).mtimeMs, mtimeAfterProtect, 'an already protected file is left untouched');
+  assertNoTempTokens(home);
+});
+
+test('the production DACL verifier rejects a drifted token file and reports missing files', { skip: !windowsOnly }, (t) => {
+  const home = tempHome(t);
+  const auth = new HubAuth({ home });
+  auth.ensureToken();
+  const grant = spawnSync(
+    windowsSystem32('icacls.exe'),
+    [auth.tokenPath, '/grant', '*' + SID_EVERYONE + ':(F)'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(grant.status, 0, 'the fixture could loosen the token DACL');
+  assert.equal(isAllowedWindowsTokenAcl(readWindowsTokenAcl(auth.tokenPath)), false);
+  assert.throws(() => verifyWindowsTokenFile(auth.tokenPath), /does not match the required allow list/);
+  assert.throws(() => protectWindowsTokenFile(path.join(home, 'missing.token')), /icacls could not read/);
 });
 
 test('a permission drift with unchanged content metadata is detected and repaired before bearer verification', { skip: !windowsOnly }, (t) => {
