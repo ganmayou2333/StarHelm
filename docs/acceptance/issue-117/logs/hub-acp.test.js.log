@@ -1,0 +1,235 @@
+✖ the handshake answers with the protocol version and the capabilities (146.1559ms)
+✖ a turn streams its updates and ends with a stop reason (207.4737ms)
+✖ the permission request is handed to the host and the answer goes back (155.7003ms)
+✖ the agent side file request is answered by the host (159.682ms)
+✖ a request the client cannot serve is answered with method not found (156.2137ms)
+✖ a newer protocol version is refused (173.5494ms)
+✖ a remote error is classified (179.8466ms)
+✖ a line that is not JSON is a protocol error (196.1567ms)
+✖ a request that is never answered times out (473.6744ms)
+✔ an agent that leaves is a transport error (142.6201ms)
+✖ the stderr of the agent is captured and never read as protocol (132.9735ms)
+✖ cancel interrupts the running turn (396.7648ms)
+✔ a process that reported its exit is not killed again (564.3412ms)
+✔ the exit of the tree is confirmed only when the platform tool says so (707.855ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 3
+ℹ fail 11
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3978.61
+
+✖ failing tests:
+
+test at dist\test\hub-acp.test.js:34:1
+✖ the handshake answers with the protocol version and the capabilities (146.1559ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-uvHtUX '\\?\[TEMP]\starhelm-acp-uvHtUX'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:41:1
+✖ a turn streams its updates and ends with a stop reason (207.4737ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-MD3Hj1 '\\?\[TEMP]\starhelm-acp-MD3Hj1'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:56:1
+✖ the permission request is handed to the host and the answer goes back (155.7003ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-fyGJh6 '\\?\[TEMP]\starhelm-acp-fyGJh6'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:76:1
+✖ the agent side file request is answered by the host (159.682ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-GOvrRM '\\?\[TEMP]\starhelm-acp-GOvrRM'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:87:1
+✖ a request the client cannot serve is answered with method not found (156.2137ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-UvEk6M '\\?\[TEMP]\starhelm-acp-UvEk6M'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:96:1
+✖ a newer protocol version is refused (173.5494ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-Geks6s '\\?\[TEMP]\starhelm-acp-Geks6s'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:104:1
+✖ a remote error is classified (179.8466ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-6Tbjmv '\\?\[TEMP]\starhelm-acp-6Tbjmv'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:114:1
+✖ a line that is not JSON is a protocol error (196.1567ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-Q9Xxox '\\?\[TEMP]\starhelm-acp-Q9Xxox'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:121:1
+✖ a request that is never answered times out (473.6744ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-VKbIrl '\\?\[TEMP]\starhelm-acp-VKbIrl'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:139:1
+✖ the stderr of the agent is captured and never read as protocol (132.9735ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-3Ov3wP '\\?\[TEMP]\starhelm-acp-3Ov3wP'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-acp.test.js:144:1
+✖ cancel interrupts the running turn (396.7648ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-acp-r0nuc3 '\\?\[TEMP]\starhelm-acp-r0nuc3'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-acp.test.js:27:9)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+--- STDERR ---

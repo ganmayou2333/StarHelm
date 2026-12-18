@@ -1,0 +1,472 @@
+[
+  {
+    "file": "approval.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 10707,
+    "tests": "4",
+    "pass": "4",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "checks-launch.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 1408,
+    "tests": "7",
+    "pass": "1",
+    "fail": "0",
+    "skipped": "6"
+  },
+  {
+    "file": "checks.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 42274,
+    "tests": "13",
+    "pass": "13",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "cleanup.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 15262,
+    "tests": "4",
+    "pass": "4",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "cli.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 24282,
+    "tests": "7",
+    "pass": "7",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "codex-calibration.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 262,
+    "tests": "7",
+    "pass": "7",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "codex-readonly-e2e.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 293,
+    "tests": "1",
+    "pass": "0",
+    "fail": "0",
+    "skipped": "1"
+  },
+  {
+    "file": "concurrency.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 11945,
+    "tests": "6",
+    "pass": "6",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "guard.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 15340,
+    "tests": "8",
+    "pass": "8",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "happy.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 7348,
+    "tests": "2",
+    "pass": "2",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-acp.test.js",
+    "status": "FAIL",
+    "exitCode": 1,
+    "durationMs": 4178,
+    "tests": "14",
+    "pass": "3",
+    "fail": "11",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-api.test.js",
+    "status": "TIMEOUT",
+    "exitCode": null,
+    "durationMs": 120722,
+    "tests": "",
+    "pass": "",
+    "fail": "",
+    "skipped": ""
+  },
+  {
+    "file": "hub-auth.test.js",
+    "status": "FAIL",
+    "exitCode": 1,
+    "durationMs": 425,
+    "tests": "6",
+    "pass": "5",
+    "fail": "1",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-claude-code-adapter.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 27058,
+    "tests": "52",
+    "pass": "52",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-claude-code-e2e.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 406,
+    "tests": "2",
+    "pass": "0",
+    "fail": "0",
+    "skipped": "2"
+  },
+  {
+    "file": "hub-config.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 384,
+    "tests": "4",
+    "pass": "4",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-events.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 601,
+    "tests": "18",
+    "pass": "18",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-lifecycle.test.js",
+    "status": "TIMEOUT",
+    "exitCode": null,
+    "durationMs": 120818,
+    "tests": "",
+    "pass": "",
+    "fail": "",
+    "skipped": ""
+  },
+  {
+    "file": "hub-migrations.test.js",
+    "status": "FAIL",
+    "exitCode": 1,
+    "durationMs": 454,
+    "tests": "5",
+    "pass": "0",
+    "fail": "5",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-permission-center.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 11861,
+    "tests": "5",
+    "pass": "5",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-permission-view.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 326,
+    "tests": "6",
+    "pass": "6",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-reminder-center.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 19413,
+    "tests": "13",
+    "pass": "13",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-reminder-notification.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 284,
+    "tests": "12",
+    "pass": "12",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-reminder-view.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 265,
+    "tests": "7",
+    "pass": "7",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-session-api.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 23191,
+    "tests": "13",
+    "pass": "13",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-session-runtime.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 1345,
+    "tests": "20",
+    "pass": "20",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-session-view.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 354,
+    "tests": "26",
+    "pass": "26",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-static.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 553,
+    "tests": "5",
+    "pass": "5",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-store.test.js",
+    "status": "FAIL",
+    "exitCode": 1,
+    "durationMs": 533,
+    "tests": "5",
+    "pass": "0",
+    "fail": "5",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-todo-center.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 23751,
+    "tests": "10",
+    "pass": "10",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-todo-view.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 325,
+    "tests": "7",
+    "pass": "7",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-usage-quota-e2e.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 335,
+    "tests": "1",
+    "pass": "0",
+    "fail": "0",
+    "skipped": "1"
+  },
+  {
+    "file": "hub-usage-quota-view.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 361,
+    "tests": "12",
+    "pass": "12",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-usage-quota.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 19159,
+    "tests": "12",
+    "pass": "12",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-web.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 433,
+    "tests": "4",
+    "pass": "3",
+    "fail": "0",
+    "skipped": "1"
+  },
+  {
+    "file": "hub-workspaces.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 21007,
+    "tests": "13",
+    "pass": "13",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "hub-ws.test.js",
+    "status": "TIMEOUT",
+    "exitCode": null,
+    "durationMs": 120686,
+    "tests": "",
+    "pass": "",
+    "fail": "",
+    "skipped": ""
+  },
+  {
+    "file": "job-only-binding.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 1303,
+    "tests": "4",
+    "pass": "1",
+    "fail": "0",
+    "skipped": "3"
+  },
+  {
+    "file": "launch-crash.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 297,
+    "tests": "3",
+    "pass": "0",
+    "fail": "0",
+    "skipped": "3"
+  },
+  {
+    "file": "launch-receipts.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 19541,
+    "tests": "19",
+    "pass": "19",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "org.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 3037,
+    "tests": "3",
+    "pass": "3",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "permissions.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 7590,
+    "tests": "7",
+    "pass": "7",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "recovery.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 10941,
+    "tests": "3",
+    "pass": "3",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "review.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 17278,
+    "tests": "4",
+    "pass": "4",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "rungraph.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 13962,
+    "tests": "4",
+    "pass": "4",
+    "fail": "0",
+    "skipped": "0"
+  },
+  {
+    "file": "windows-job.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 295,
+    "tests": "8",
+    "pass": "0",
+    "fail": "0",
+    "skipped": "8"
+  },
+  {
+    "file": "windows-launcher.test.js",
+    "status": "PASS",
+    "exitCode": 0,
+    "durationMs": 727,
+    "tests": "26",
+    "pass": "2",
+    "fail": "0",
+    "skipped": "24"
+  }
+]

@@ -1,0 +1,41 @@
+### commit: 42f8d3a
+### npm ci --omit=optional
+bridge manifest present: False
+
+### powershell.exe -NoProfile -File scripts/check-windows-dev.ps1
+Git: 2.56.0.windows.3
+Node.js: v24.18.0
+npm: 11.16.0
+TypeScript: 5.9.3
+@types/node: 24.19.2
+Claude Code ACP bridge (local package): missing; optional for ordinary regression. Install it with npm ci before bridge smoke tests or controlled-task acceptance.
+Preflight passed: required tools, development dependencies and repository pins are available. This only checks local availability; it does not start the Hub, install dependencies, call a model, or verify Claude Code login, permissions or controlled-task isolation.
+exit=0
+
+### pwsh.exe -NoProfile -File scripts/check-windows-dev.ps1
+Git: 2.56.0.windows.3
+Node.js: v24.18.0
+npm: 11.16.0
+TypeScript: 5.9.3
+@types/node: 24.19.2
+Claude Code ACP bridge (local package): missing; optional for ordinary regression. Install it with npm ci before bridge smoke tests or controlled-task acceptance.
+Preflight passed: required tools, development dependencies and repository pins are available. This only checks local availability; it does not start the Hub, install dependencies, call a model, or verify Claude Code login, permissions or controlled-task isolation.
+exit=0
+
+### powershell.exe -NoProfile -File scripts/check-windows-dev.ps1 -RequireClaudeBridge
+Git: 2.56.0.windows.3
+Node.js: v24.18.0
+npm: 11.16.0
+TypeScript: 5.9.3
+@types/node: 24.19.2
+Preflight failed: Claude Code ACP bridge (@agentclientprotocol/claude-agent-acp 0.117.0) is missing in [NO_BRIDGE_WORKTREE]. Run 'npm ci' in [NO_BRIDGE_WORKTREE] with optional dependencies included (do not pass --omit=optional).
+exit=1
+
+### pwsh.exe -NoProfile -File scripts/check-windows-dev.ps1 -RequireClaudeBridge
+Git: 2.56.0.windows.3
+Node.js: v24.18.0
+npm: 11.16.0
+TypeScript: 5.9.3
+@types/node: 24.19.2
+Preflight failed: Claude Code ACP bridge (@agentclientprotocol/claude-agent-acp 0.117.0) is missing in [NO_BRIDGE_WORKTREE]. Run 'npm ci' in [NO_BRIDGE_WORKTREE] with optional dependencies included (do not pass --omit=optional).
+exit=1

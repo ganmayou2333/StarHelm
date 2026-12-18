@@ -1,0 +1,50 @@
+✔ a second hub on the same data directory is refused and says why (98.0178ms)
+✔ a busy port falls back to a random port and the printed URL matches (139.3737ms)
+✔ a hub that fell back to a random port still records the api events (1697.8878ms)
+✖ a stopped hub gives the port and the lock back (87.5949ms)
+✖ Ctrl+C stops the hub, frees the port and leaves no process behind (324.3916ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 3
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2545.0029
+
+✖ failing tests:
+
+test at dist\test\hub-lifecycle.test.js:123:1
+✖ a stopped hub gives the port and the lock back (87.5949ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-life-iDWg5a '\\?\[TEMP]\starhelm-hub-life-iDWg5a'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-lifecycle.test.js:43:9)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestHook.run (node:internal/test_runner/test:1332:7)
+      at async Test.runHook (node:internal/test_runner/test:1212:9)
+      at async after (node:internal/test_runner/test:1265:9)
+      at async Test.run (node:internal/test_runner/test:1351:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-lifecycle.test.js:138:1
+✖ Ctrl+C stops the hub, frees the port and leaves no process behind (324.3916ms)
+  AssertionError [ERR_ASSERTION]: the hub exits cleanly on Ctrl+C
+
+  -1 !== 0
+
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-lifecycle.test.js:173:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1332:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

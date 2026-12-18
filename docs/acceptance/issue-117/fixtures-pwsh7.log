@@ -1,0 +1,30 @@
+### command: env STARHELM_TEST_POWERSHELL=pwsh.exe; node --test dist/test/windows-dev-preflight.test.js dist/test/windows-bridge-smoke.test.js
+✔ bridge smoke runs strict preflight, build and the write scenario with the repository bridge entry (938.4415ms)
+✔ bridge smoke runs the build and the test artifact from the script repository root when called outside it (785.9853ms)
+✔ bridge smoke login-failure scenario does not pass inherited Claude Code credential variables to the test child (853.5486ms)
+✔ bridge smoke write scenario keeps inherited Claude Code credential variables for the test child (755.0448ms)
+✔ bridge smoke stops before the build and the model when the strict preflight fails (520.8963ms)
+✔ bridge smoke stops before the model when the build fails (623.274ms)
+✔ bridge smoke runs the login-failure scenario as its own filtered run (772.3711ms)
+✔ bridge smoke reports a failing scenario and exits non-zero (891.638ms)
+✔ preflight reports the toolchain and the pinned bridge when everything is installed (1215.6825ms)
+✔ preflight passes without the optional bridge and says ordinary regression stays available (1119.3091ms)
+✔ preflight fails when the bridge is required and missing (999.8121ms)
+✔ preflight rejects an installed bridge whose version differs from the repository pin (996.3312ms)
+✔ preflight rejects an installed bridge without its entry point (1119.7842ms)
+✔ preflight fails with an actionable error when a development dependency is missing (781.1471ms)
+✔ preflight rejects a TypeScript install that has only a package manifest (669.7007ms)
+✔ preflight rejects an @types/node install that has only a package manifest (750.2865ms)
+✔ preflight fails when Node.js is older than 24 (649.8782ms)
+✔ preflight fails with an actionable error when Git is missing from PATH (570.8462ms)
+✔ preflight fails when package.json and package-lock.json disagree on the bridge pin (954.3929ms)
+✔ preflight reports a malformed lockfile instead of crashing (1069.1804ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11082.8556
+exit=0

@@ -1,0 +1,9 @@
+✖ the session CRUD works over real HTTP (1826.8813ms)
+✖ the event endpoint honours the cursor (1550.4072ms)
+✖ the api records the creation of a session even without a given bus (1673.0733ms)
+✖ a request without a token is refused with 401 (890.5446ms)
+✖ a request from a foreign origin is refused with 403 (939.7741ms)
+✖ every refusal answers with the same error shape (1010.2129ms)
+✖ the health probe answers without a token (900.3466ms)
+
+--- STDERR ---

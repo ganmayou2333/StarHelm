@@ -1,0 +1,112 @@
+✖ an empty database gets every hub table on first start (19.9758ms)
+✖ running the migrator again changes nothing (16.4051ms)
+✖ an old v0.1 database is upgraded by adding tables only (47.6635ms)
+✖ a failing migration leaves no half-built schema behind (17.9109ms)
+✖ the session event table reserves a place for the retention policy (13.2916ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 0
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 314.0061
+
+✖ failing tests:
+
+test at dist\test\hub-migrations.test.js:18:1
+✖ an empty database gets every hub table on first start (19.9758ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-migrations-35HCp6 '\\?\[TEMP]\starhelm-hub-migrations-35HCp6'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-migrations.test.js:11:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-migrations.test.js:29:1
+✖ running the migrator again changes nothing (16.4051ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-migrations-ZaPTsK '\\?\[TEMP]\starhelm-hub-migrations-ZaPTsK'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-migrations.test.js:11:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-migrations.test.js:38:1
+✖ an old v0.1 database is upgraded by adding tables only (47.6635ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-migrations-DrLHhH '\\?\[TEMP]\starhelm-hub-migrations-DrLHhH'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-migrations.test.js:11:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-migrations.test.js:76:1
+✖ a failing migration leaves no half-built schema behind (17.9109ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-migrations-4rColH '\\?\[TEMP]\starhelm-hub-migrations-4rColH'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-migrations.test.js:11:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-migrations.test.js:90:1
+✖ the session event table reserves a place for the retention policy (13.2916ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-migrations-Dg23Ij '\\?\[TEMP]\starhelm-hub-migrations-Dg23Ij'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-migrations.test.js:11:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+--- STDERR ---
