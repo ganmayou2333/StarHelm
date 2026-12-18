@@ -14,6 +14,7 @@ export const ErrorCode = {
   HubMethodNotAllowed: 'HUB_METHOD_NOT_ALLOWED',
   HubAlreadyRunning: 'HUB_ALREADY_RUNNING',
   HubStaticUnavailable: 'HUB_STATIC_UNAVAILABLE',
+  HubTokenProtectionFailed: 'HUB_TOKEN_PROTECTION_FAILED',
 
   // The v1 ACP client talks to an untrusted agent process over stdio.
   AcpTimeout: 'ACP_TIMEOUT',
