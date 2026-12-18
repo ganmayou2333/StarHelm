@@ -1,7 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ErrorCode, fail } from '../errors.js';
+import { protectWindowsTokenFile } from './windows-acl.js';
 
 export const HUB_TOKEN_FILE_NAME = 'hub.token';
 
@@ -13,11 +14,33 @@ export const ALLOWED_HUB_HOSTS: readonly string[] = ['127.0.0.1', 'localhost'];
 
 const TOKEN_BYTES = 32;
 
+/** Protects a token file (or its temporary file) so only allowed principals may read it. */
+export type TokenFileProtector = (filePath: string) => void;
+
 export interface HubAuthOptions {
   /** The hub home directory that holds hub.token. */
   home: string;
   /** When true the token is rotated on every start instead of being kept. */
   rotateToken?: boolean;
+  /** Overrides the platform token-file protection; used to test failure paths. */
+  protectTokenFile?: TokenFileProtector;
+}
+
+/**
+ * Applies the platform access restriction:
+ * - Windows: explicit DACL (current user, SYSTEM, Administrators), no inheritance;
+ * - POSIX: mode 0o600, checked after chmod.
+ */
+function protectPlatformTokenFile(filePath: string): void {
+  if (process.platform === 'win32') {
+    protectWindowsTokenFile(filePath);
+    return;
+  }
+  chmodSync(filePath, 0o600);
+  const mode = statSync(filePath).mode & 0o777;
+  if (mode !== 0o600) {
+    throw new Error('the hub token file permissions are not 0o600');
+  }
 }
 
 /** Extracts the host name from a Host header value. */
@@ -42,19 +65,28 @@ export class HubAuth {
   readonly home: string;
   readonly tokenPath: string;
   private readonly rotateOnStart: boolean;
+  private readonly protectFile: TokenFileProtector;
+  private protectedSignature: string | null = null;
+  private rotatedOnStart = false;
 
   constructor(options: HubAuthOptions) {
     this.home = path.resolve(options.home);
     this.tokenPath = path.join(this.home, HUB_TOKEN_FILE_NAME);
     this.rotateOnStart = options.rotateToken === true;
+    this.protectFile = options.protectTokenFile ?? protectPlatformTokenFile;
   }
 
   /**
    * Returns the token, generating it on first use. The token is kept across
-   * restarts unless the config asks for rotation.
+   * restarts unless the config asks for rotation. An existing token file from
+   * an older version is protected before its content is returned or used.
    */
   ensureToken(): string {
-    if (this.rotateOnStart) return this.rotateToken();
+    if (this.rotateOnStart && !this.rotatedOnStart) {
+      const rotated = this.rotateToken();
+      this.rotatedOnStart = true;
+      return rotated;
+    }
     const existing = this.readToken();
     if (existing !== null) return existing;
     return this.writeToken(this.generateToken());
@@ -62,7 +94,11 @@ export class HubAuth {
 
   /** Reads the stored token, or null when there is none yet. */
   readToken(): string | null {
-    if (!existsSync(this.tokenPath)) return null;
+    if (!existsSync(this.tokenPath)) {
+      this.protectedSignature = null;
+      return null;
+    }
+    this.protectExistingToken();
     const text = readFileSync(this.tokenPath, 'utf8').trim();
     return text === '' ? null : text;
   }
@@ -76,19 +112,74 @@ export class HubAuth {
     return randomBytes(TOKEN_BYTES).toString('base64url');
   }
 
+  private signatureOf(stat: { mtimeMs: number; size: number }): string {
+    return stat.mtimeMs + ':' + stat.size;
+  }
+
+  /**
+   * Hardens an existing token file before its value is read. The check is
+   * cached for an unchanged file so ordinary bearer verification does not
+   * spawn a platform tool on every request.
+   */
+  private protectExistingToken(): void {
+    const stat = statSync(this.tokenPath);
+    const signature = this.signatureOf(stat);
+    if (this.protectedSignature === signature) return;
+    try {
+      this.protectFile(this.tokenPath);
+    } catch (error) {
+      this.protectedSignature = null;
+      fail(ErrorCode.HubTokenProtectionFailed, 'cannot protect the hub token file', {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+    this.protectedSignature = signature;
+  }
+
   private writeToken(token: string): string {
     mkdirSync(this.home, { recursive: true });
-    const tempPath = this.tokenPath + '.' + process.pid + '.tmp';
-    try {
-      writeFileSync(tempPath, token + '\n', { mode: 0o600 });
-      chmodSync(tempPath, 0o600);
-      renameSync(tempPath, this.tokenPath);
-    } catch (error) {
+    const nonce = randomBytes(6).toString('hex');
+    const tempPath = this.tokenPath + '.' + process.pid + '.' + nonce + '.tmp';
+    let tempPathExists = false;
+    const cleanupTemp = (): void => {
+      if (!tempPathExists) return;
+      tempPathExists = false;
       try {
         unlinkSync(tempPath);
       } catch {
-        // Nothing to clean up.
+        // Best effort: the original error is the one reported to the caller.
       }
+    };
+
+    try {
+      // The temporary file is created empty first and stays empty until the
+      // platform protection succeeded: a token is never written unprotected.
+      writeFileSync(tempPath, '', { flag: 'wx', mode: 0o600 });
+      tempPathExists = true;
+    } catch (error) {
+      fail(ErrorCode.Internal, 'cannot write the hub token file', {
+        tokenPath: this.tokenPath,
+        cause: String(error),
+      });
+    }
+
+    try {
+      this.protectFile(tempPath);
+    } catch (error) {
+      cleanupTemp();
+      fail(ErrorCode.HubTokenProtectionFailed, 'cannot protect the hub token file', {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    try {
+      writeFileSync(tempPath, token + '\n', { flag: 'w', mode: 0o600 });
+      renameSync(tempPath, this.tokenPath);
+      tempPathExists = false;
+      this.protectedSignature = this.signatureOf(statSync(this.tokenPath));
+    } catch (error) {
+      cleanupTemp();
+      this.protectedSignature = null;
       fail(ErrorCode.Internal, 'cannot write the hub token file', {
         tokenPath: this.tokenPath,
         cause: String(error),

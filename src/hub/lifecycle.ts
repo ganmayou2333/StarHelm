@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { ErrorCode, fail } from '../errors.js';
 import { InstanceLock } from '../lock.js';
-import { HubAuth } from './auth.js';
+import { HubAuth, type TokenFileProtector } from './auth.js';
 import { CLAUDE_CODE_HARNESS, ClaudeCodeAdapter } from './adapters/claude-code/adapter.js';
 import { EventBus } from './events.js';
 import { SessionRuntime } from './session-runtime.js';
@@ -47,6 +47,8 @@ export interface HubHostOptions {
   now?: () => Date;
   /** Overrides the instance identity, for tests. */
   instanceId?: string;
+  /** Overrides the token file protection, for tests of failure paths. */
+  protectTokenFile?: TokenFileProtector;
 }
 
 export interface HubHost {
@@ -129,7 +131,11 @@ export async function startHubHost(options: HubHostOptions): Promise<HubHost> {
   let runtime: SessionRuntime | undefined;
   let token = '';
   try {
-    const auth = new HubAuth({ home: options.home, rotateToken: options.config.rotateToken });
+    const auth = new HubAuth({
+      home: options.home,
+      rotateToken: options.config.rotateToken,
+      ...(options.protectTokenFile ? { protectTokenFile: options.protectTokenFile } : {}),
+    });
     token = auth.ensureToken();
     store = new HubStore(path.join(dataDir, HUB_DB_FILE_NAME));
     // One bus for the whole host: the api and the websocket clients must
