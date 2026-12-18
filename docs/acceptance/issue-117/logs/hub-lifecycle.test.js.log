@@ -1,0 +1,7 @@
+✔ a second hub on the same data directory is refused and says why (89.272ms)
+✔ a busy port falls back to a random port and the printed URL matches (98.3701ms)
+✔ a hub that fell back to a random port still records the api events (1808.491ms)
+✖ a stopped hub gives the port and the lock back (77.7438ms)
+✖ Ctrl+C stops the hub, frees the port and leaves no process behind (244.2604ms)
+
+--- STDERR ---

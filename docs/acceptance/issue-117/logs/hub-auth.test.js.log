@@ -1,0 +1,37 @@
+✖ the first start generates a token file that only the user can read (9.3073ms)
+✔ the token survives a restart and is not rotated on its own (7.0357ms)
+✔ rotating the token invalidates the previous one (7.1072ms)
+✔ a request without a valid bearer token is refused with 401 (4.7515ms)
+✔ only loopback hosts and origins are accepted (1.7007ms)
+✔ a request from a foreign host is refused with 403 (1.8769ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 252.8348
+
+✖ failing tests:
+
+test at dist\test\hub-auth.test.js:25:1
+✖ the first start generates a token file that only the user can read (9.3073ms)
+  AssertionError [ERR_ASSERTION]: the token file is not readable by anyone else
+
+  438 !== 384
+
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-auth.test.js:32:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1325:25)
+      at Test.start (node:internal/test_runner/test:1191:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 384,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+--- STDERR ---

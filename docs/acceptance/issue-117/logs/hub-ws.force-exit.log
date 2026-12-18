@@ -1,0 +1,90 @@
+✖ a websocket client receives the live events of its session (1107.4967ms)
+✖ a reconnecting client neither misses nor repeats an event (1136.0144ms)
+✖ the http api and the websocket share one stream of a session (1720.4393ms)
+✖ a websocket without a token or with a foreign origin is refused (975.6885ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 0
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5153.9366
+
+✖ failing tests:
+
+test at dist\test\hub-ws.test.js:166:1
+✖ a websocket client receives the live events of its session (1107.4967ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-ws-ns7B88 '\\?\[TEMP]\starhelm-hub-ws-ns7B88'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-ws.test.js:128:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-ws.test.js:182:1
+✖ a reconnecting client neither misses nor repeats an event (1136.0144ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-ws-7IhRtk '\\?\[TEMP]\starhelm-hub-ws-7IhRtk'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-ws.test.js:128:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-ws.test.js:206:1
+✖ the http api and the websocket share one stream of a session (1720.4393ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-ws-xaX4QG '\\?\[TEMP]\starhelm-hub-ws-xaX4QG'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-ws.test.js:128:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-ws.test.js:223:1
+✖ a websocket without a token or with a foreign origin is refused (975.6885ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-ws-IEqvho '\\?\[TEMP]\starhelm-hub-ws-IEqvho'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-ws.test.js:128:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }

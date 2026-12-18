@@ -1,0 +1,150 @@
+✖ the session CRUD works over real HTTP (1834.072ms)
+✖ the event endpoint honours the cursor (1696.6148ms)
+✖ the api records the creation of a session even without a given bus (1549.3884ms)
+✖ a request without a token is refused with 401 (1000.3662ms)
+✖ a request from a foreign origin is refused with 403 (951.1715ms)
+✖ every refusal answers with the same error shape (1069.5784ms)
+✖ the health probe answers without a token (1041.7601ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 0
+ℹ fail 7
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9367.5399
+
+✖ failing tests:
+
+test at dist\test\hub-api.test.js:30:1
+✖ the session CRUD works over real HTTP (1834.072ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-AmR3h1 '\\?\[TEMP]\starhelm-hub-api-AmR3h1'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:65:1
+✖ the event endpoint honours the cursor (1696.6148ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-oIgkEd '\\?\[TEMP]\starhelm-hub-api-oIgkEd'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:88:1
+✖ the api records the creation of a session even without a given bus (1549.3884ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-FtbM7m '\\?\[TEMP]\starhelm-hub-api-FtbM7m'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:103:1
+✖ a request without a token is refused with 401 (1000.3662ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-hdo49V '\\?\[TEMP]\starhelm-hub-api-hdo49V'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:112:1
+✖ a request from a foreign origin is refused with 403 (951.1715ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-6OIPKK '\\?\[TEMP]\starhelm-hub-api-6OIPKK'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:120:1
+✖ every refusal answers with the same error shape (1069.5784ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-Z4S0Gh '\\?\[TEMP]\starhelm-hub-api-Z4S0Gh'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-api.test.js:141:1
+✖ the health probe answers without a token (1041.7601ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-api-ymjo6E '\\?\[TEMP]\starhelm-hub-api-ymjo6E'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-api.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }

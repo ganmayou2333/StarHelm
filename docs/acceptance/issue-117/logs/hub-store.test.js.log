@@ -1,0 +1,112 @@
+✖ opening the hub store migrates the database (21.5949ms)
+✖ sessions are stored, read back and updated (21.2973ms)
+✖ session events keep their order and carry a retention placeholder (23.5217ms)
+✖ profiles and provider snapshots are kept in their own tables (22.924ms)
+✖ the hub store and the v0.1 task store share one database file (47.4668ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 0
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 396.4388
+
+✖ failing tests:
+
+test at dist\test\hub-store.test.js:30:1
+✖ opening the hub store migrates the database (21.5949ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-store-mpDr3L '\\?\[TEMP]\starhelm-hub-store-mpDr3L'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-store.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-store.test.js:36:1
+✖ sessions are stored, read back and updated (21.2973ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-store-t4jUm5 '\\?\[TEMP]\starhelm-hub-store-t4jUm5'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-store.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-store.test.js:51:1
+✖ session events keep their order and carry a retention placeholder (23.5217ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-store-4eeU1u '\\?\[TEMP]\starhelm-hub-store-4eeU1u'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-store.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-store.test.js:66:1
+✖ profiles and provider snapshots are kept in their own tables (22.924ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-store-Sa15ih '\\?\[TEMP]\starhelm-hub-store-Sa15ih'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-store.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+test at dist\test\hub-store.test.js:95:1
+✖ the hub store and the v0.1 task store share one database file (47.4668ms)
+  Error: EPERM, Permission denied: \\?\[TEMP]\starhelm-hub-store-Xjh5qf '\\?\[TEMP]\starhelm-hub-store-Xjh5qf'
+      at rmSync (node:fs:1222:18)
+      at TestContext.<anonymous> (file:///[WORKTREE]/dist/test/hub-store.test.js:10:19)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1325:25)
+      at TestHook.run (node:internal/test_runner/test:1669:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Test.runHook (node:internal/test_runner/test:1212:20)
+      at after (node:internal/test_runner/test:1265:20)
+      at Test.run (node:internal/test_runner/test:1351:13)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:911:7) {
+    errno: 1,
+    code: 'EPERM',
+    path: '\\\\?\\[TEMP]',
+    syscall: 'rm'
+  }
+
+--- STDERR ---

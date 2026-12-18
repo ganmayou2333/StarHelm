@@ -1,0 +1,81 @@
+
+> starhelm@0.2.0 test
+> npm run build && node --test "dist/test/**/*.test.js"
+
+
+> starhelm@0.2.0 build
+> tsc -p tsconfig.json
+
+✔ no approval means no write-capable execution (5633.2605ms)
+✔ approval is bound to the plan hash and the formal checks shown at confirmation (12717.3884ms)
+✔ a rejected task never executes and preserves its plan for history (8218.8594ms)
+✔ approval requires a human identity and a terminal task cannot run again (10715.3036ms)
+✔ checksLaunchPath is validated as an absolute, repo-external trusted snapshot (2583.2668ms)
+﹣ a real required check runs through the verified launch path and binds its evidence (0.4224ms) # SKIP
+﹣ a real required check failure is failed / CHECK_FAILED and preserves the scene (0.2114ms) # SKIP
+﹣ a check that runs out of time records a timeout, not a cancellation (0.1996ms) # SKIP
+﹣ an ESM check runs through the verified launch path (0.2298ms) # SKIP
+﹣ a nested test runner never becomes a silent pass inside the boundary (0.1812ms) # SKIP
+﹣ a command outside the launcher allowlist is refused before any process starts (0.1688ms) # SKIP
+✔ a failing required check fails the task and no acceptance happens (12833.2984ms)
+✔ a failing non-required check does not block review (11572.3456ms)
+✔ no required formal check means unverified, not passed and not "check failed" (10995.2646ms)
+✔ a required check without persisted log evidence leaves the task unverified (8653.7021ms)
+✔ a required launcher error is not a test failure even when it produced a diagnostic log (7238.1454ms)
+✔ contradictory check status and exit code cannot count as passing evidence (6319.008ms)
+✔ a worktree change after the checks leaves the task unverified (4429.7274ms)
+✔ acceptance that reviewed a different diff leaves the task unverified (3391.4618ms)
+✔ malformed acceptance output leaves the task unverified (3561.2867ms)
+✔ acceptance missing a criterion assessment leaves the task unverified (3526.1524ms)
+✔ Helm may refuse even when every check passed (3907.5206ms)
+✔ an acceptance call without a structured answer leaves the task unverified (3595.1232ms)
+✔ a truncated diff is never sent for acceptance and stays unverified (3468.9827ms)
+✔ cleanup refuses a worktree with unsaved changes and never deletes reports (16259.3883ms)
+✔ cleanup requires explicit confirmation and a terminal task (5909.2619ms)
+✔ a branch with no commits can be deleted on explicit request (14120.4287ms)
+✔ cleanup refuses to delete a worktree with brand-new unsaved files (9234.3702ms)
+✔ run shows a demo plan for approval and show reads its persisted review report (15223.6835ms)
+✔ run without --demo refuses before creating worktrees or writing task state (4208.6463ms)
+✔ EOF is not approval; declined tasks never write demo changes (8676.7893ms)
+✔ clean requires confirmation, refuses dirty worktrees and retains reports and branches (13875.8624ms)
+✔ review renders a read-only view and leaves Git state untouched (10126.5334ms)
+✔ graph renders the event trajectory without inventing unexecuted steps (8276.8629ms)
+✔ org shows the built-in example, saves a definition and keeps presentation separate (1831.7151ms)
+✔ a codex 0.172.0 JSONL event stream yields the structured answer inside the agent message (4.9088ms)
+✔ a fenced agent message still parses (0.5294ms)
+✔ a single raw JSON object without an event stream still parses (legacy shape) (0.2397ms)
+✔ a stream without an agent message is a typed failure, not a crash (1.2327ms)
+✔ non-JSON noise alone is a typed failure (0.3484ms)
+✔ pinned flags match the calibrated codex-cli 0.172.0 surface (0.6453ms)
+✔ a real event stream whose agent message is not JSON is a typed failure (0.3178ms)
+﹣ real codex draft and acceptance are two independent constrained read-only calls (1.0754ms) # SKIP
+✔ a second task is refused while one is active, and history stays readable (6258.5964ms)
+✔ a second task is refused while the first one is running (13058.9996ms)
+✔ cancelling stops the run and frees the instance for the next task (8238.2323ms)
+✔ an existing live lock from another process is honoured (3459.4211ms)
+✔ a stale lock from a dead process is cleared before work starts (5634.2897ms)
+✔ an unreadable lock blocks instead of guessing (2380.535ms)
+✔ entry workspace with uncommitted changes is rejected (7846.2658ms)
+✔ dataDir and config file inside the target repository are rejected (4146.8834ms)
+✔ non-git target and repository without a commit are rejected (2523.7002ms)
+✔ changes outside the approved scope fail the task (8906.8697ms)
+✔ an execution agent that moves HEAD is rejected (9205.6259ms)
+✔ an execution that produces no changes is not a success (6982.6599ms)
+✔ an invalid Helm draft fails the task without starting execution (4182.1911ms)
+✔ a draft scope that escapes the worktree is rejected (3913.7204ms)
+✔ normal delivery: approved task reaches ready_for_review with consistent evidence (14530.9304ms)
+✔ executor self-reported passes do not replace StarHelm check evidence (11209.2679ms)
+✖ the handshake answers with the protocol version and the capabilities (395.0292ms)
+✖ a turn streams its updates and ends with a stop reason (369.0639ms)
+✖ the permission request is handed to the host and the answer goes back (569.2282ms)
+✖ the agent side file request is answered by the host (677.422ms)
+✖ a request the client cannot serve is answered with method not found (690.1119ms)
+✖ a newer protocol version is refused (467.1669ms)
+✖ a remote error is classified (489.2806ms)
+✖ a line that is not JSON is a protocol error (822.7151ms)
+✖ a request that is never answered times out (709.1009ms)
+✔ an agent that leaves is a transport error (451.182ms)
+✖ the stderr of the agent is captured and never read as protocol (403.3794ms)
+✖ cancel interrupts the running turn (473.1405ms)
+✔ a process that reported its exit is not killed again (637.1506ms)
+✔ the exit of the tree is confirmed only when the platform tool says so (3670.1694ms)

@@ -1,0 +1,6 @@
+✖ a websocket client receives the live events of its session (1068.2441ms)
+✖ a reconnecting client neither misses nor repeats an event (1060.9217ms)
+✖ the http api and the websocket share one stream of a session (1563.5687ms)
+✖ a websocket without a token or with a foreign origin is refused (1056.8298ms)
+
+--- STDERR ---

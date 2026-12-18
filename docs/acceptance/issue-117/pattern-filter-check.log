@@ -1,0 +1,23 @@
+### E2E switch is unset; tests must be skipped and no bridge/model is started
+### write pattern
+﹣ a real Claude Code session changes a file in a temporary repository (0.6305ms) # SKIP
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 190.541
+exit=0
+### login-failure pattern
+﹣ the real bridge without an account is a readable error, not a crash (0.6087ms) # SKIP
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 174.7005
+exit=0
