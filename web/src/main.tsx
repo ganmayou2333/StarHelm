@@ -92,24 +92,31 @@ function App() {
   const [defaultRepo, setDefaultRepo] = useState<string>('');
   const [blockers, setBlockers] = useState<ExitEvidence[]>([]);
   const [retrying, setRetrying] = useState(false);
-  // Only the newest read may write the connection, the sessions or the token
-  // state: a poll that answered later than a retry wins over the retry's
-  // stale refusal, and an old answer never replaces a newer list.
+  // A response may write the connection, the sessions or the token state only
+  // when it belongs to the current token and is newer than every response
+  // already applied. A slow poll therefore still recovers the page, while an
+  // older refusal, 401 or empty list never replaces a newer applied result.
   const requestSeq = useRef(0);
+  const appliedSeq = useRef(0);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   const load = useCallback(async (value: string, silent = false) => {
     const seq = ++requestSeq.current;
     if (!silent) setState('loading');
+    const canApply = (): boolean => seq > appliedSeq.current && value === tokenRef.current;
     try {
       const body = await listSessions(value);
-      if (seq !== requestSeq.current) return;
+      if (!canApply()) return;
+      appliedSeq.current = seq;
       setSessions(body.sessions);
       setDefaultRepo(body.defaults.repoPath ?? '');
       setBlockers(body.blockers);
       setDetail('');
       setState('ready');
     } catch (error) {
-      if (seq !== requestSeq.current) return;
+      if (!canApply()) return;
+      appliedSeq.current = seq;
       if (error instanceof ApiError && error.status === 401) {
         setState('unauthorized');
         return;
