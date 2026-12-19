@@ -1,0 +1,58 @@
+name: DACL diagnostic (temporary)
+
+# Temporary read-only diagnostic for issue #125. It only runs on manual
+# dispatch and never checks out or runs untrusted PR code with secrets.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dacl:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Redacted DACL diagnostic
+        shell: bash
+        run: |
+          set -u
+          node -e "
+            import('./dist/src/hub/windows-acl.js').then((acl) => {
+              const { writeFileSync, mkdtempSync, rmSync } = require('node:fs');
+              const { tmpdir } = require('node:os');
+              const path = require('node:path');
+              const dir = mkdtempSync(path.join(tmpdir(), 'dacl-diag-'));
+              const file = path.join(dir, 'synthetic.tmp');
+              try {
+                writeFileSync(file, 'synthetic-not-a-token', { mode: 0o600 });
+                const allowed = acl.allowedWindowsTokenSids();
+                const before = acl.readWindowsTokenAcl(file);
+                console.log('ALLOWED_COUNT=' + allowed.length);
+                console.log('ALLOWED_KINDS=' + allowed.map((s) => (s.startsWith('S-1-5-21') ? 'user' : s)).join(','));
+                console.log('ENTRY_COUNT_BEFORE=' + before.entries.length + ' protected=' + before.protected);
+                before.entries.forEach((e, i) => console.log('BEFORE_ACE' + i + ' kind=' + (e.sid.startsWith('S-1-5-21') ? 'user' : e.sid) + ' type=' + e.type + ' flags=' + e.flags + ' rights=' + e.rights + ' inAllow=' + allowed.includes(e.sid)));
+                acl.protectWindowsTokenFile(file);
+                const after = acl.readWindowsTokenAcl(file);
+                console.log('ENTRY_COUNT_AFTER=' + after.entries.length + ' protected=' + after.protected + ' matches=' + acl.isAllowedWindowsTokenAcl(after));
+                after.entries.forEach((e, i) => console.log('AFTER_ACE' + i + ' kind=' + (e.sid.startsWith('S-1-5-21') ? 'user' : e.sid) + ' type=' + e.type + ' flags=' + e.flags + ' rights=' + e.rights + ' inAllow=' + allowed.includes(e.sid)));
+              } catch (err) {
+                console.log('DIAG_ERROR=' + (err && err.message ? err.message : 'unknown').replace(/[A-Za-z]:\\\\[^ ]*/g, '<path>'));
+              } finally {
+                rmSync(dir, { recursive: true, force: true });
+              }
+            });
+          "
