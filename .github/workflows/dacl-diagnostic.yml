@@ -28,5 +28,5 @@ jobs:
           npm ci
           npm run build
 
-      - name: Redacted DACL diagnostic
+      - name: Redacted DACL diagnostic (natural, unseeded)
         run: node diag/dacl-redacted.mjs

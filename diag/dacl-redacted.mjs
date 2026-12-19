@@ -18,11 +18,11 @@ try {
     ['-NoProfile', '-NonInteractive', '-Command', "(Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1).SID.Value"],
     { encoding: 'utf8' });
   const rid500 = (ps.stdout || '').trim();
-  if (/^S-1-5-21-[0-9-]+-500$/.test(rid500)) {
+  if (process.env.DACL_SEED === '1' && /^S-1-5-21-[0-9-]+-500$/.test(rid500)) {
     spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe'), [file, '/grant', '*' + rid500 + ':(R)'], { encoding: 'utf8' });
     console.log('SEED_RID500_ACE=applied');
   } else {
-    console.log('SEED_RID500_ACE=unresolved');
+    console.log('SEED_RID500_ACE=not-seeded');
   }
   const allowed = acl.allowedWindowsTokenSids();
   console.log('ALLOWED_KINDS=' + allowed.map(kind).join(','));
