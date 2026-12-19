@@ -55,7 +55,7 @@ jobs:
         run: npm --prefix web run build
 
       - name: Targeted regression tests
-        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js
+        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js dist/test/hub-auth.test.js
 
   summarize:
     name: PR CI summary
@@ -80,24 +80,30 @@ jobs:
             const runId = context.runId;
             const runAttempt = context.runAttempt;
             const runUrl = context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + runId;
+            const attemptUrl = runUrl + '/attempts/' + runAttempt;
             const prNumber = context.payload.pull_request && context.payload.pull_request.number;
             const headSha = process.env.TESTED_HEAD_SHA || '';
             if (!prNumber || !headSha) {
               console.log('No pull request number or tested head SHA; skipping CI summary.');
               return;
             }
+            const EXPECTED_PLATFORMS = ['ubuntu-latest', 'windows-latest'];
+            const BOT_LOGIN = 'github-actions[bot]';
             const marker = '<!-- starhelm-pr-ci-summary:' + headSha + ' -->';
             const trigger = (process.env.TRIGGER_EVENT || context.eventName) + (process.env.TRIGGER_ACTION ? ' (' + process.env.TRIGGER_ACTION + ')' : '');
             const jobs = [];
             for (let page = 1; ; page += 1) {
-              const response = await github.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, per_page: 100, page });
-              jobs.push(...response.data.jobs);
-              if (response.data.jobs.length < 100) break;
+              const response = await github.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, filter: 'latest', per_page: 100, page });
+              const pageJobs = response.data && Array.isArray(response.data.jobs) ? response.data.jobs : [];
+              jobs.push(...pageJobs);
+              if (pageJobs.length < 100) break;
             }
-            const builds = jobs.filter((job) => job.name.startsWith('build-and-smoke ('));
-            function platformOf(name) {
-              const match = /^build-and-smoke \(([^)]+)\)$/.exec(name);
-              return match ? match[1] : name;
+            const jobByPlatform = new Map();
+            for (const job of jobs) {
+              if (!job || typeof job.name !== 'string') continue;
+              const match = /^build-and-smoke \(([^)]+)\)$/.exec(job.name);
+              if (!match || !EXPECTED_PLATFORMS.includes(match[1])) continue;
+              if (!jobByPlatform.has(match[1])) jobByPlatform.set(match[1], job);
             }
             function failedStepsOf(job) {
               if (!Array.isArray(job.steps)) return '';
@@ -129,11 +135,18 @@ jobs:
             }
             const rows = [];
             const failedJobs = [];
-            let overall = 'success';
-            for (const job of builds) {
-              const platform = platformOf(job.name);
+            const missingPlatforms = [];
+            const conclusions = [];
+            for (const platform of EXPECTED_PLATFORMS) {
+              const job = jobByPlatform.get(platform);
+              if (!job) {
+                missingPlatforms.push(platform);
+                conclusions.push('missing');
+                rows.push('| ' + platform + ' | missing | 日志计数不可用 | 预期作业缺失 |');
+                continue;
+              }
               const conclusion = job.conclusion || job.status || 'unknown';
-              if (conclusion !== 'success') overall = conclusion === 'cancelled' ? 'cancelled' : 'failure';
+              conclusions.push(conclusion);
               const failedSteps = failedStepsOf(job);
               if (conclusion === 'failure' || conclusion === 'timed_out') failedJobs.push({ platform, job });
               const counts = await testCountsOf(job);
@@ -142,6 +155,12 @@ jobs:
               if (failedSteps) detail.push('失败步骤：' + failedSteps);
               detail.push('[作业](' + job.html_url + ')');
               rows.push('| ' + platform + ' | ' + conclusion + ' | ' + countText + ' | ' + detail.join('；') + ' |');
+            }
+            let overall = 'success';
+            if (missingPlatforms.length > 0 || conclusions.some((conclusion) => conclusion !== 'success' && conclusion !== 'cancelled')) {
+              overall = 'failure';
+            } else if (conclusions.some((conclusion) => conclusion === 'cancelled')) {
+              overall = 'cancelled';
             }
             const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
             const currentHead = pr.data.head.sha;
@@ -157,11 +176,21 @@ jobs:
             lines.push('- **触发事件**：`' + trigger + '`（运行第 ' + runAttempt + ' 次尝试）');
             lines.push('- **总体结论**：`' + overall + '`');
             lines.push('- **Actions 运行**：' + runUrl);
+            lines.push('- **本次尝试**：第 ' + runAttempt + ' 次尝试 — ' + attemptUrl);
+            lines.push('- **预期平台**：`' + EXPECTED_PLATFORMS.join('`、`') + '`；缺少任一预期平台作业时，表中结论记为 `missing`，并按 `failure` 计入总体结论。');
+            lines.push('- **总体结论规则**：任一预期平台缺失、失败或为其他非 `success`/`cancelled` 结论时记为 `failure`；否则存在 `cancelled` 时记为 `cancelled`；全部预期平台均为 `success` 时记为 `success`（与作业返回顺序无关）。');
             if (staleLine) lines.push(staleLine);
             lines.push('');
             lines.push('| 平台 | 作业结论 | 定向回归测试计数 | 失败步骤 / 作业链接 |');
             lines.push('| --- | --- | --- | --- |');
             for (const row of rows) lines.push(row);
+            if (missingPlatforms.length > 0) {
+              lines.push('');
+              lines.push('**缺失的预期平台作业**：');
+              for (const platform of missingPlatforms) {
+                lines.push('- ' + platform + '：未在本次运行中找到 `build-and-smoke (' + platform + ')` 作业（结论 `missing`，总体结论不能为 `success`）。');
+              }
+            }
             if (failedJobs.length > 0) {
               lines.push('');
               lines.push('**失败作业链接**：');
@@ -176,7 +205,10 @@ jobs:
               comments.push(...response.data);
               if (response.data.length < 100) break;
             }
-            const existing = comments.find((comment) => typeof comment.body === 'string' && comment.body.includes(marker));
+            const existing = comments.find((comment) => {
+              const login = comment && comment.user && typeof comment.user.login === 'string' ? comment.user.login.toLowerCase() : '';
+              return login === BOT_LOGIN && typeof comment.body === 'string' && comment.body.includes(marker);
+            });
             if (existing) {
               const updated = await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
               console.log('Updated CI summary comment: ' + updated.data.html_url);
