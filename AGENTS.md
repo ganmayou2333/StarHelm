@@ -8,3 +8,4 @@
 6. **审计**：以 GitHub 远端 PR、分支或提交为准，按[行动准则](docs/principles.md#7-所有审计在远端仓库进行)留档。PR 审计按[贡献与验收](CONTRIBUTING.md#远端审计检查)中的格式提交。
 7. **子 Agent**：只有 mcode 可以调用子 Agent。Codex、Claude 和其他执行方自行完成核对、审计和回执，不得通过其他工具间接委派给子 Agent。
 8. **交付回执**：核对 GitHub 证据后，按[任务收尾规则](docs/principles.md#8-任务收尾按实际贡献汇总)归类参与方，由 Lead 校对并简报。
+9. **Codex 职责**：只负责 GitHub PR 审核与 Lead 协调。发现问题，在 PR 留下审计意见并派给对应执行方。除非用户明确授权本次具体操作，否则 Codex 不得修改仓库内容、提交或推送改动、变更 PR 状态、合入或关闭 Issue。详见 [Codex 职责和修改授权](docs/principles.md#9-codex-职责和修改授权)。
