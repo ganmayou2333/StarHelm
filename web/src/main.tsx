@@ -31,8 +31,49 @@ type LoadState = 'loading' | 'ready' | 'unauthorized' | 'error';
 /** The bearer token is kept in the browser only; the hub never sees it twice. */
 const TOKEN_KEY = 'starhelm.hub.token';
 
-/** The navigation of the later milestones; M0 only marks the places. */
-const NAV_PLACEHOLDERS = ['Workspaces', 'Providers', 'Tasks', 'Settings'];
+function projectOf(session: SessionRow): string {
+  if (session.workspace_mode === 'directory') return session.workspace_path ?? '';
+  return session.workspace_repo_path ?? session.workspace_path ?? '';
+}
+
+function SessionNavigation({ sessions }: { sessions: readonly SessionRow[] }) {
+  const [showHistory, setShowHistory] = useState(false);
+  const projects = new Map<string, SessionRow[]>();
+  for (const session of sessions) {
+    const project = projectOf(session);
+    const entries = projects.get(project);
+    if (entries) entries.push(session);
+    else projects.set(project, [session]);
+  }
+  if (sessions.length === 0) return null;
+
+  return (
+    <section className="app-history" aria-label="项目和会话" data-show-history={showHistory}>
+      <button className="button history-toggle" type="button" aria-expanded={showHistory}
+        aria-controls="project-sessions" onClick={() => setShowHistory((shown) => !shown)}>
+        {showHistory ? '收起项目会话' : '查看项目会话'}
+      </button>
+      <div className="project-sessions" id="project-sessions">
+        <h2>项目</h2>
+        {[...projects].map(([project, entries]) => (
+          <details key={project} open>
+            <summary title={project}>{project.split(/[\\/]/).filter(Boolean).at(-1) || '无项目'}</summary>
+            <ul>
+              {entries.map((entry) => (
+                <li key={entry.id}>
+                  <NavLink className="project-session-link" to={'/sessions/' + entry.id} end
+                    onClick={() => setShowHistory(false)} title={entry.title || '未命名会话'}>
+                    {entry.title || '未命名会话'}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 function storedToken(): string {
   try {
@@ -101,30 +142,30 @@ function App() {
       <div className="app">
         <ReminderWatcher token={token} unauthorized={state === 'unauthorized'} />
         <aside className="sidebar">
-          <div className="brand">星枢</div>
-          <nav className="nav">
+          <div className="brand"><span className="brand-mark" aria-hidden="true" />星枢</div>
+          <nav className="nav" aria-label="星枢导航">
             {NAV_ITEMS.map((item) => (
               <NavLink key={item.path} className="nav-item" to={item.path} end={item.end}>
                 {item.label}
               </NavLink>
             ))}
-            {NAV_PLACEHOLDERS.map((item) => (
-              <span className="nav-item nav-item-disabled" key={item} title="尚未开放">
-                {item}
-              </span>
-            ))}
           </nav>
-          <p className="sidebar-note">M1 · 会话、事件流与工作区</p>
+          {state === 'ready' && <SessionNavigation sessions={sessions} />}
+          <p className="sidebar-note">
+            <span className="hub-indicator" data-connected={state === 'ready'} aria-hidden="true" />
+            {state === 'ready' ? '本机 Hub 已连接' : state === 'loading' ? '正在连接本机 Hub' : '本机 Hub 未连接'}
+          </p>
         </aside>
 
         <main className="content">
           {state === 'unauthorized' && (
             <form className="token-panel" onSubmit={connect}>
               <p>
-                这个中枢需要本地令牌。把 <code>~/.starhelm/hub.token</code> 里的内容粘贴到下面。
+              粘贴本机 <code>~/.starhelm/hub.token</code> 中的令牌以连接星枢。
               </p>
               <div className="token-row">
                 <input
+                type="password"
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
                   placeholder="hub token"
@@ -150,8 +191,9 @@ function App() {
                   token={token}
                   sessions={sessions}
                   defaultRepo={defaultRepo}
-                  onChanged={() => void load(token)}
+                  onChanged={() => void load(token, true)}
                   loading={state === 'loading'}
+                  ready={state === 'ready'}
                   unauthorized={state === 'unauthorized'}
                   blockers={blockers}
                 />
@@ -183,7 +225,7 @@ function App() {
               element={
                 <SessionDetail
                   token={token}
-                  onChanged={() => void load(token)}
+                  onChanged={() => void load(token, true)}
                 />
               }
             />
