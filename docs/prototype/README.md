@@ -144,6 +144,7 @@
 - 工具栏左侧“查看项目会话”打开左抽屉，可切换项目分组下的会话；右侧“查看工作区”打开右抽屉，可查看文件改动与详情。遮罩、关闭按钮或 `Esc` 关闭；选择会话后左抽屉自动关闭。
 - 单栏阅读列宽 `calc(100% - 28px)`，正文 15px / 1.68，用户气泡最大宽 90%；代码块在自身容器内横向滚动，不撑宽页面。
 - 输入栏贴底并适配 `env(safe-area-inset-bottom)`；输入框字号 16px、发送按钮高 44px；运行中不可发送，完成后可继续输入发送。
+- 公开预览托管方会在页面右下角注入 “Created by MiniMax Code” 浮层角标（本地预览没有）；原型检测到 `#minimax-floating-ball` 时给移动端输入栏预留底部避让（`data-host-badge='true'`，padding-bottom 68px），避免 390px 下发送按钮被角标遮挡；提醒栈与 toast 通过 `--composer-clearance` 自动跟随上移。
 - 提醒栈左右各 12px，位于输入栏上方（`bottom: calc(var(--composer-clearance, 132px) + env(safe-area-inset-bottom, 0px))`），最大高 `min(190px, calc(100dvh - var(--composer-clearance, 132px) - 72px))` 且纵向滚动；卡片按钮最小高 44px，可滚动到第二张卡片并点按 `去看看`。
 - 移动端抽屉关闭、会话行、菜单项与表单控件等命中区域放大到 40–44px；输入框字号 16px 以避免移动浏览器自动缩放。
 

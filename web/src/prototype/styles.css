@@ -1098,6 +1098,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .markdown h3 { font-size: 1.0625rem; }
 
   .composer-dock { padding: 0 12px calc(12px + env(safe-area-inset-bottom)); }
+  .workbench[data-host-badge='true'] .composer-dock { padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)); }
   .composer { padding: 10px 10px 8px 14px; border-radius: 18px; }
   .composer-input { font-size: 1rem; min-height: 44px; }
   .composer-hint { display: none; }

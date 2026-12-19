@@ -1237,6 +1237,7 @@ function App() {
     initialParams.get('reminders') === '1' ? [...initialFixture.reminders] : [],
   );
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>(null);
+  const [hostBadge, setHostBadge] = useState(false);
   const [notice, setNotice] = useState('');
   const [prompt, setPrompt] = useState('');
 
@@ -1267,6 +1268,17 @@ function App() {
   const lastCountRef = useRef(0);
   const timers = useRef<Set<number>>(new Set());
   const noticeTimer = useRef<number | undefined>(undefined);
+
+  // The static preview host injects a floating badge at the bottom-right; on a
+  // 390px screen it sits on top of the send button, so reserve clearance there.
+  useEffect(() => {
+    const detect = (): void => setHostBadge(document.getElementById('minimax-floating-ball') !== null);
+    detect();
+    if (typeof MutationObserver === 'undefined' || !document.body) return;
+    const observer = new MutationObserver(detect);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let media: MediaQueryList | null = null;
@@ -1642,7 +1654,7 @@ function App() {
   const draftProject = activeProject ?? projects[0];
 
   return (
-    <div className="workbench" ref={workbenchRef} data-draft={draftOpen ? 'true' : 'false'} data-reduced-transparency={reducedTransparency ? 'true' : 'false'}>
+    <div className="workbench" ref={workbenchRef} data-draft={draftOpen ? 'true' : 'false'} data-host-badge={hostBadge ? 'true' : 'false'} data-reduced-transparency={reducedTransparency ? 'true' : 'false'}>
       <Sidebar
         projects={projects}
         sessions={sessions}
