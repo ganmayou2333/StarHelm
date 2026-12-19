@@ -1,0 +1,57 @@
+name: PR CI
+
+# Runs on pull requests that target main, including drafts. The workflow uses
+# the pull_request event (not pull_request_target), so PR code never runs with
+# write permissions or repository secrets. Only trusted workflow code is
+# defined here; the PR's files are checked out and executed read-only.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke:
+    name: build-and-smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      # actions/checkout v7.0.1 (official, https://github.com/actions/checkout/releases/tag/v7.0.1)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actions/setup-node v7.2.0 (official, https://github.com/actions/setup-node/releases/tag/v7.2.0)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build root
+        run: npm run build
+
+      - name: Targeted regression tests
+        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js
+
+      - name: Install web dependencies
+        run: npm --prefix web install
+
+      - name: Web typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Web build
+        run: npm --prefix web run build
