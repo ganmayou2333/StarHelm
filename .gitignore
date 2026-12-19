@@ -11,5 +11,8 @@ src/windows-launcher/obj/
 # every transitive dependency is not kept in the repository.
 web/package-lock.json
 
+# The prototype preview build is generated locally for gate checks.
+web/dist-prototype/
+
 # StarHelm local test instances
 .starhelm/
