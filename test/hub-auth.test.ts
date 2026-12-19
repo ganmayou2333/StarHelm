@@ -75,24 +75,17 @@ let cachedAdministratorSid: string | undefined;
 
 /**
  * SID of the built-in Administrator account (RID 500). Win32 SDDL output names
- * this account with the alias LA; the production code maps it the same way.
+ * this account LA, whereas icacls /save uses the full SID.
  */
 function administratorSid(): string {
   if (cachedAdministratorSid !== undefined) return cachedAdministratorSid;
-  const result = spawnSync(
-    windowsSystem32(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe')),
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      "$a = Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1; if ($null -eq $a) { exit 2 }; [Console]::Out.Write($a.SID.Value)",
-    ],
-    { encoding: 'utf8', windowsHide: true },
-  );
-  const match = /^S-1-5-21-[0-9-]+-500$/.exec((result.stdout || '').trim());
-  assert.equal(result.status, 0, 'the built-in Administrator SID resolves');
-  assert.ok(match, 'the built-in Administrator SID has the RID 500 form');
-  cachedAdministratorSid = match[0];
+  const sid = runPowerShell([
+    "$account = Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1",
+    'if ($null -eq $account) { exit 2 }',
+    '$account.SID.Value',
+  ].join('\n'));
+  assert.match(sid, /^S-1-5-21-[0-9-]+-500$/, 'the built-in Administrator SID has the RID 500 form');
+  cachedAdministratorSid = sid;
   return cachedAdministratorSid;
 }
 
@@ -123,9 +116,9 @@ function parseWindowsDacl(sddl: string): DaclInfo {
       BA: SID_ADMINISTRATORS,
       BU: SID_USERS,
       WD: SID_EVERYONE,
-      LA: administratorSid(),
     };
-    const sid = sidAliases[fields[5]] ?? fields[5];
+    const trustee = fields[5];
+    const sid = trustee === 'LA' ? administratorSid() : (sidAliases[trustee] ?? trustee);
     entries.push({ type: fields[0], flags: fields[1], rights: fields[2], sid });
   }
   return { protected: flags.includes('P'), entries };
