@@ -44,6 +44,13 @@ try {
     .filter((l) => l.trim() !== '');
   console.log('ICACLS_OUT_LINES=' + out.length);
   out.slice(0, 12).forEach((l, i) => console.log('ICACLS_OUT' + i + '=' + l.replace(/[^\x20-\x7e]/g, '?')));
+  // Compare the production read (icacls /save) with the .NET read used by the test helper.
+  const psSddl = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', "(Get-Acl -LiteralPath '" + file.replace(/'/g, "''") + "').Sddl"],
+    { encoding: 'utf8' });
+  const dOnly = ((psSddl.stdout || '').match(/D:[^\r\n]*/) || [''])[0];
+  console.log('NET_SDDL_HAS_LA=' + /;LA\)/.test(dOnly) + ' NET_SDDL_ACE_COUNT=' + (dOnly.match(/\(A;/g) || []).length);
+  console.log('ICACLS_SAVE_HAS_LA=' + acl.readWindowsTokenAcl(file).entries.some((e) => e.sid.startsWith('S-1-5-21') && e.sid.endsWith('-500')));
   try {
     acl.verifyWindowsTokenFile(file);
     console.log('VERIFY=ok');
