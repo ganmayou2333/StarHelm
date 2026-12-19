@@ -47,6 +47,13 @@ jobs:
                 console.log('ALLOWED_KINDS=' + allowed.map((s) => (s.startsWith('S-1-5-21') ? 'user' : s)).join(','));
                 console.log('ENTRY_COUNT_BEFORE=' + before.entries.length + ' protected=' + before.protected);
                 before.entries.forEach((e, i) => console.log('BEFORE_ACE' + i + ' kind=' + (e.sid.startsWith('S-1-5-21') ? 'user' : e.sid) + ' type=' + e.type + ' flags=' + e.flags + ' rights=' + e.rights + ' inAllow=' + allowed.includes(e.sid)));
+                const args = acl.buildWindowsTokenProtectionArgs(file, before);
+                const redact = (t) => t.replace(/[A-Za-z]:\\[^\s"]*/g, '<path>').replace(/\\\\[^\s"]*/g, '<user>').replace(/S-1-5-21-[0-9-]+/g, '<user-sid>');
+                console.log('PLAN_ARGS_SHAPE=' + redact(args.slice(1).join(' ')));
+                const { spawnSync } = require('node:child_process');
+                const r = spawnSync(process.env.SystemRoot + '\\System32\\icacls.exe', [file, ...args.slice(1)], { encoding: 'utf8' });
+                console.log('ICACLS_EXIT=' + r.status);
+                console.log('ICACLS_OUT=' + redact((r.stdout||'') + (r.stderr||'')).replace(/\r?\n/g, ' | '));
                 acl.protectWindowsTokenFile(file);
                 const after = acl.readWindowsTokenAcl(file);
                 console.log('ENTRY_COUNT_AFTER=' + after.entries.length + ' protected=' + after.protected + ' matches=' + acl.isAllowedWindowsTokenAcl(after));
