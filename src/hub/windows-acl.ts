@@ -38,25 +38,31 @@ function system32(tool: string): string {
 }
 
 let cachedAdministratorSid: string | undefined;
+const ADMINISTRATOR_SID_TIMEOUT_MS = 10_000;
 
 /**
  * Resolves the SID of the built-in Administrator account (RID 500). The SDDL
  * alias `LA` names this account, and `icacls /remove *LA` cannot remove its
  * explicit ACE, so the alias is mapped to the full SID before comparison.
- * Failure throws, so an unresolved alias never passes the allow-list check.
+ * The lookup requires Windows PowerShell with Microsoft.PowerShell.LocalAccounts
+ * (unavailable in 32-bit Windows PowerShell on 64-bit Windows). If the module
+ * is missing or the lookup fails, the unresolved alias fails verification.
  */
 function resolveAdministratorSid(): string {
   if (cachedAdministratorSid !== undefined) return cachedAdministratorSid;
   const script =
-    "$a = Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1; " +
+    "$a = Get-LocalUser -ErrorAction Stop | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1; " +
     "if ($null -eq $a) { exit 2 }; [Console]::Out.Write($a.SID.Value)";
   const result = spawnSync(
     system32(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe')),
     ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', windowsHide: true },
+    { encoding: 'utf8', windowsHide: true, timeout: ADMINISTRATOR_SID_TIMEOUT_MS, killSignal: 'SIGKILL' },
   );
-  const match = /^S-1-5-21-[0-9-]+-500$/.exec((result.stdout ?? '').trim());
-  if (result.error || result.status !== 0 || !match) {
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    throw new Error('timed out resolving the built-in Administrator SID for the LA alias');
+  }
+  const match = /^S-1-5-21-(\d{1,10})-(\d{1,10})-(\d{1,10})-500$/.exec((result.stdout ?? '').trim());
+  if (result.error || result.status !== 0 || !match || match.slice(1).some((part) => Number(part) > 0xffffffff)) {
     throw new Error('cannot resolve the built-in Administrator SID for the LA alias');
   }
   cachedAdministratorSid = match[0];
