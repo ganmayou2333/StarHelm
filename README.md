@@ -302,3 +302,7 @@ test/            真实临时仓库上的端到端测试
 - 真实子进程崩溃：`interrupted`、不重派、存活子进程阻塞、确认退出后解除
 - 清理拒绝未保存改动、保留报告、显式删分支
 - Codex 参数边界、真实子进程存活与树杀
+
+## 贡献与致谢
+
+- **StarHelm 自动审计 Bot**（GitHub Actions）核对 PR 当前提交的远端审计记录，并回写 `starhelm/remote-audit` 状态。[审计记录格式](CONTRIBUTING.md#远端审计检查) · [工作流](.github/workflows/remote-audit.yml)
