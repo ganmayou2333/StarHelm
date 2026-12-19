@@ -71,6 +71,24 @@ function currentUserSid(): string {
   return match[1];
 }
 
+let cachedAdministratorSid: string | undefined;
+
+/**
+ * SID of the built-in Administrator account (RID 500). Win32 SDDL can show
+ * this account as LA, while the expected DACL contains the full SID.
+ */
+function administratorSid(): string {
+  if (cachedAdministratorSid !== undefined) return cachedAdministratorSid;
+  const sid = runPowerShell([
+    "$account = Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1",
+    'if ($null -eq $account) { exit 2 }',
+    '$account.SID.Value',
+  ].join('\n'));
+  assert.match(sid, /^S-1-5-21-[0-9-]+-500$/, 'the built-in Administrator SID has the RID 500 form');
+  cachedAdministratorSid = sid;
+  return cachedAdministratorSid;
+}
+
 interface DaclEntry {
   type: string;
   flags: string;
@@ -99,7 +117,8 @@ function parseWindowsDacl(sddl: string): DaclInfo {
       BU: SID_USERS,
       WD: SID_EVERYONE,
     };
-    const sid = sidAliases[fields[5]] ?? fields[5];
+    const trustee = fields[5];
+    const sid = trustee === 'LA' ? administratorSid() : (sidAliases[trustee] ?? trustee);
     entries.push({ type: fields[0], flags: fields[1], rights: fields[2], sid });
   }
   return { protected: flags.includes('P'), entries };
