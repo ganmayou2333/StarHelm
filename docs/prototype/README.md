@@ -173,7 +173,7 @@
 
 - 预览时可直接带参数：`http://127.0.0.1:4173/?data=worst`、`http://127.0.0.1:4173/?reminders=1`、`http://127.0.0.1:4173/?data=worst&reminders=1`；开发端口同理（`http://127.0.0.1:5174/`）。
 - 远端静态预览：将 `web/dist-prototype/` 整体作为静态站点根目录发布即可；构建入口 index.html、资源使用相对路径，原型没有前端 path 路由，查询参数在静态托管下可直接工作。
-- 本次公开预览（脱敏静态构建，任何拿到链接的人可访问）：https://275zswhz3krsf.space.mcode.cn/ （发布自提交 `18a029f` 的构建产物；后续仅调整文档不改页面代码）。
+- 本次公开预览（脱敏静态构建，任何拿到链接的人可访问）：https://275zswhz3krsf.space.mcode.cn/ （由分支 `feat/session-workbench-prototype` 的 `web/dist-prototype` 构建产物发布；当前页面代码包含“原型 · 模拟会话”底部状态与 390px 宿主角标避让）。
 - `web/dist-prototype/` 已在 `.gitignore` 中忽略。命令来自 `web/package.json` 与 `web/vite.prototype.config.ts`；本文档不记录构建或运行实测结果，验证见 PR #130 正文 / 回执。
 
 ## 9. 目录与文件清单
