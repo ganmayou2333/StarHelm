@@ -1,0 +1,104 @@
+:root {
+  --sh-boot-background: #fbfbfc;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+html {
+  background: #fbfbfc;
+  color-scheme: light;
+  overflow: hidden;
+}
+
+html.dark {
+  background: #18191b;
+  color-scheme: dark;
+}
+
+body {
+  background: var(--chakra-colors-bg-canvas, #fbfbfc);
+  color: var(--chakra-colors-fg, #18191b);
+  font-family: var(--chakra-fonts-body);
+  font-size: 1rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
+  overflow: hidden;
+}
+
+html.dark body {
+  background: var(--chakra-colors-bg-canvas, #18191b);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--chakra-colors-accent-solid) 26%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--chakra-colors-border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: var(--chakra-spacing-ui-2);
+  height: var(--chakra-spacing-ui-2);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--chakra-colors-border-strong);
+  border-radius: var(--chakra-radii-full, 999px);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--chakra-colors-accent-ring) !important;
+  outline-offset: 2px !important;
+}
+
+.sh-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-contrast: more) {
+  :where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+    outline-width: 3px !important;
+    outline-offset: 3px !important;
+  }
+}
