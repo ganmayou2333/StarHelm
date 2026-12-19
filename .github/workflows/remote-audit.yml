@@ -1,0 +1,100 @@
+name: Remote audit
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Pull request number to recheck
+        required: true
+        type: string
+
+permissions:
+  issues: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  verify:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+       (contains(github.event.comment.body, '## 审计记录') ||
+        contains(github.event.changes.body.from, '## 审计记录')))
+    concurrency:
+      group: remote-audit-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull_request }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Run only trusted workflow code. Never check out or run the PR's files.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const repo = context.repo;
+            const input = context.payload.pull_request?.number ??
+              context.payload.issue?.number ?? context.payload.inputs?.pull_request;
+            if (!/^[1-9]\d*$/.test(String(input))) throw new Error('Expected a PR number.');
+            const pull_number = Number(input);
+            if (!Number.isSafeInteger(pull_number)) throw new Error('Invalid PR number.');
+            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number });
+            if (pr.state !== 'open') return;
+
+            const sha = pr.head.sha;
+            const status = {
+              ...repo, sha,
+              context: 'starhelm/remote-audit',
+              target_url: pr.html_url,
+              state: 'pending',
+              description: 'Waiting for an audit of the current PR head',
+            };
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...repo, issue_number: pull_number, per_page: 100,
+              });
+              const permissions = new Map();
+              for (const comment of comments.sort((first, second) => second.id - first.id)) {
+                const body = comment.body ?? '';
+                if (!/^## 审计记录[ \t]*\r?$/m.test(body)) continue;
+                const audited = /^审计提交[:：][ \t]*([0-9a-f]{40})[ \t]*\r?$/im.exec(body);
+                if (audited?.[1].toLowerCase() !== sha) continue;
+                const author = comment.user;
+                if (author?.type !== 'User') continue;
+                if (!permissions.has(author.login)) {
+                  try {
+                    const result = await github.rest.repos.getCollaboratorPermissionLevel({
+                      ...repo, username: author.login,
+                    });
+                    permissions.set(author.login, result.data.permission);
+                  } catch (error) {
+                    if (error.status !== 404) throw error;
+                    permissions.set(author.login, 'none');
+                  }
+                }
+                if (!['admin', 'maintain', 'write'].includes(permissions.get(author.login))) continue;
+
+                status.target_url = comment.html_url;
+                const decision = /^结论[:：][ \t]*(通过|待修复)[ \t]*\r?$/m.exec(body);
+                const evidence = /^证据[:：][ \t]*\S[^\r\n]*\r?$/m.test(body);
+                if (decision?.[1] === '待修复') {
+                  status.state = 'failure';
+                  status.description = 'The audit requests changes';
+                } else if (decision?.[1] === '通过' && evidence) {
+                  status.state = 'success';
+                  status.description = 'Audit recorded for the current PR head';
+                } else {
+                  status.description = 'Audit record needs a decision and evidence';
+                }
+                break;
+              }
+            } catch (error) {
+              status.state = 'error';
+              status.description = 'Unable to verify the remote audit';
+              await github.rest.repos.createCommitStatus(status);
+              throw error;
+            }
+            await github.rest.repos.createCommitStatus(status);
