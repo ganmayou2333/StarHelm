@@ -1,0 +1,944 @@
+/* StarHelm skeleton shell — reads Chakra semantic tokens and fallbacks only. */
+
+.sh-app {
+  height: 100dvh;
+  width: 100%;
+  display: grid;
+  grid-template-columns: var(--chakra-sizes-layout-sidebar) minmax(0, 1fr) var(--chakra-sizes-layout-panel);
+  background: var(--chakra-colors-bg-canvas);
+  color: var(--chakra-colors-fg);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.sh-sidebar,
+.sh-panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-3);
+  overflow-y: auto;
+}
+
+.sh-sidebar {
+  padding: var(--chakra-spacing-ui-3) var(--chakra-spacing-ui-2);
+  background: var(--chakra-colors-bg-sidebar);
+  border-right: 1px solid var(--chakra-colors-border);
+}
+
+.sh-panel {
+  padding: var(--chakra-spacing-ui-4);
+  background: var(--chakra-colors-bg-panel);
+  border-left: 1px solid var(--chakra-colors-border);
+}
+
+.sh-center {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--chakra-colors-bg-canvas);
+  overflow: hidden;
+}
+
+.sh-toolbar {
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  height: var(--chakra-sizes-layout-toolbar);
+  min-height: var(--chakra-sizes-layout-toolbar);
+  padding: 0 var(--chakra-spacing-ui-4) 0 var(--chakra-spacing-ui-5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--chakra-spacing-ui-3);
+  border-width: 0 0 1px 0;
+  border-radius: 0;
+}
+
+.sh-toolbar-lead {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-2);
+}
+
+.sh-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-1);
+  flex-shrink: 0;
+}
+
+.sh-center-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--chakra-spacing-ui-6) var(--chakra-spacing-ui-5) var(--chakra-spacing-ui-9);
+}
+
+.sh-page-inner {
+  width: min(100%, var(--chakra-sizes-layout-reading));
+  margin: 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-5);
+}
+
+.sh-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-2);
+  padding: var(--chakra-spacing-ui-hair) var(--chakra-spacing-ui-1) 0;
+  min-width: 0;
+}
+
+.sh-brand-name {
+  font-size: var(--chakra-font-sizes-ui-title);
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: var(--chakra-colors-fg);
+}
+
+.sh-brand-latin {
+  margin-left: auto;
+  font-size: var(--chakra-font-sizes-ui-caption);
+  color: var(--chakra-colors-fg-muted);
+  letter-spacing: 0.02em;
+}
+
+.sh-section-label {
+  margin: 0;
+  padding: 0 var(--chakra-spacing-ui-1);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-ui-caption);
+  font-weight: 600;
+}
+
+.sh-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sh-nav-link {
+  display: flex;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-2);
+  min-height: var(--chakra-spacing-ui-8);
+  padding: 0 var(--chakra-spacing-ui-2);
+  border-radius: var(--chakra-radii-md);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-control);
+  text-decoration: none;
+  transition: background-color var(--chakra-durations-fast) var(--chakra-easings-standard),
+    color var(--chakra-durations-fast) var(--chakra-easings-standard);
+}
+
+.sh-nav-link:hover {
+  background: var(--chakra-colors-bg-hover);
+  color: var(--chakra-colors-fg);
+}
+
+.sh-nav-link[aria-current='page'] {
+  background: var(--chakra-colors-accent-tint);
+  color: var(--chakra-colors-fg);
+  font-weight: 600;
+  box-shadow: inset var(--chakra-spacing-ui-hair) 0 0 var(--chakra-colors-accent-edge);
+}
+
+.sh-sidebar-card,
+.sh-placeholder-item {
+  padding: var(--chakra-spacing-ui-2);
+  border: 1px solid var(--chakra-colors-border-subtle);
+  border-radius: var(--chakra-radii-lg);
+  background: var(--chakra-colors-bg-raised);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.sh-sidebar-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-2);
+  padding-top: var(--chakra-spacing-ui-2);
+  border-top: 1px solid var(--chakra-colors-border);
+}
+
+.sh-icon-action {
+  flex-shrink: 0;
+  width: var(--chakra-spacing-ui-9) !important;
+  height: var(--chakra-spacing-ui-9) !important;
+  min-width: var(--chakra-spacing-ui-9) !important;
+  padding: 0 !important;
+  border-radius: var(--chakra-radii-lg) !important;
+  color: var(--chakra-colors-fg-secondary) !important;
+  background: transparent !important;
+}
+
+.sh-icon-action:hover {
+  background: var(--chakra-colors-bg-hover) !important;
+  color: var(--chakra-colors-fg) !important;
+}
+
+.sh-control-button {
+  min-height: var(--chakra-spacing-ui-9);
+  border-radius: var(--chakra-radii-lg) !important;
+  font-size: var(--chakra-font-sizes-ui-control) !important;
+  line-height: var(--chakra-line-heights-ui-normal) !important;
+  transition: background-color var(--chakra-durations-fast) var(--chakra-easings-standard),
+    color var(--chakra-durations-fast) var(--chakra-easings-standard),
+    border-color var(--chakra-durations-fast) var(--chakra-easings-standard),
+    opacity var(--chakra-durations-fast) var(--chakra-easings-standard);
+}
+
+.sh-primary-button {
+  background: var(--chakra-colors-accent-solid) !important;
+  color: var(--chakra-colors-accent-ink) !important;
+  border-color: transparent !important;
+}
+
+.sh-primary-button:hover {
+  opacity: 0.9;
+}
+
+.sh-quiet-button {
+  background: transparent !important;
+  color: var(--chakra-colors-fg-secondary) !important;
+}
+
+.sh-quiet-button:hover {
+  background: var(--chakra-colors-bg-hover) !important;
+  color: var(--chakra-colors-fg) !important;
+}
+
+.sh-input {
+  font-size: var(--chakra-font-sizes-ui-control) !important;
+  line-height: var(--chakra-line-heights-ui-normal) !important;
+}
+
+.sh-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-3);
+  min-width: 0;
+}
+
+.sh-prefs-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-control);
+  font-weight: 600;
+  color: var(--chakra-colors-fg);
+}
+
+.sh-prefs-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-2);
+  min-width: 0;
+}
+
+.sh-prefs-label {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-label);
+  font-weight: 600;
+  color: var(--chakra-colors-fg-secondary);
+}
+
+.sh-prefs-hint {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.45;
+  color: var(--chakra-colors-fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.sh-segment {
+  display: flex !important;
+  width: 100%;
+  border-radius: var(--chakra-radii-lg) !important;
+  background: var(--chakra-colors-bg-sunken) !important;
+  min-width: 0 !important;
+  flex-wrap: nowrap !important;
+}
+
+.sh-segment-item {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--chakra-spacing-ui-8);
+  padding: 0 var(--chakra-spacing-ui-1) !important;
+  border-radius: var(--chakra-radii-md) !important;
+  font-size: var(--chakra-font-sizes-ui-label) !important;
+  line-height: 1 !important;
+  color: var(--chakra-colors-fg-secondary) !important;
+  white-space: nowrap;
+}
+
+.sh-segment-item[data-state='checked'] {
+  color: var(--chakra-colors-fg) !important;
+  font-weight: 600;
+}
+
+.sh-segment-indicator {
+  background: var(--chakra-colors-bg-raised) !important;
+  box-shadow: var(--chakra-shadows-control) !important;
+  border-radius: var(--chakra-radii-md) !important;
+}
+
+.sh-segment-item:has(input:focus-visible) {
+  outline: 2px solid var(--chakra-colors-accent-ring) !important;
+  outline-offset: var(--chakra-spacing-ui-hair) !important;
+}
+
+.sh-accent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--chakra-spacing-ui-1);
+}
+
+.sh-accent-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-1);
+  min-width: 0;
+  min-height: var(--chakra-spacing-ui-8);
+  padding: 0 var(--chakra-spacing-ui-2);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-raised);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-label);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--chakra-durations-fast) var(--chakra-easings-standard),
+    background-color var(--chakra-durations-fast) var(--chakra-easings-standard);
+}
+
+.sh-accent-swatch:hover {
+  background: var(--chakra-colors-bg-hover);
+  color: var(--chakra-colors-fg);
+}
+
+.sh-accent-swatch[aria-pressed='true'] {
+  border-color: var(--chakra-colors-accent-edge);
+  background: var(--chakra-colors-accent-tint);
+  color: var(--chakra-colors-fg);
+}
+
+.sh-accent-swatch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sh-swatch-dot {
+  width: var(--chakra-spacing-ui-3);
+  height: var(--chakra-spacing-ui-3);
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--chakra-colors-border-strong);
+  background: var(--swatch-color, var(--chakra-colors-accent-solid));
+}
+
+.sh-custom-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-ui-2);
+  min-width: 0;
+}
+
+.sh-color-input {
+  width: var(--chakra-spacing-ui-9);
+  height: var(--chakra-spacing-ui-9);
+  flex-shrink: 0;
+  padding: 2px;
+  border: 1px solid var(--chakra-colors-border-strong);
+  border-radius: var(--chakra-radii-md);
+  background: var(--chakra-colors-bg-raised);
+  cursor: pointer;
+}
+
+.sh-custom-row .sh-input {
+  min-width: 0;
+}
+
+.sh-switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--chakra-spacing-ui-2);
+  min-width: 0;
+}
+
+.sh-switch-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sh-switch-label {
+  font-size: var(--chakra-font-sizes-ui-label);
+  font-weight: 600;
+  color: var(--chakra-colors-fg-secondary);
+}
+
+.sh-prefs-note {
+  margin: 0;
+  padding-top: var(--chakra-spacing-ui-2);
+  border-top: 1px solid var(--chakra-colors-border-subtle);
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-ui-caption);
+  line-height: 1.5;
+}
+
+.sh-placeholder-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: var(--chakra-spacing-ui-hair) var(--chakra-spacing-ui-2);
+  border: 1px solid var(--chakra-colors-border-strong);
+  border-radius: var(--chakra-radii-full);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.sh-toolbar-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--chakra-font-sizes-ui-title);
+  line-height: var(--chakra-line-heights-ui-snug);
+  font-weight: 650;
+  color: var(--chakra-colors-fg);
+}
+
+.sh-toolbar-note {
+  font-size: var(--chakra-font-sizes-ui-caption);
+  color: var(--chakra-colors-fg-muted);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.sh-switch-root {
+  display: flex !important;
+  width: 100%;
+  align-items: flex-start;
+}
+
+.sh-switch-control {
+  background: var(--chakra-colors-bg-sunken) !important;
+}
+
+.sh-switch-control[data-state='checked'] {
+  background: var(--chakra-colors-accent-solid) !important;
+}
+
+.sh-switch-thumb {
+  background: var(--chakra-colors-bg-raised) !important;
+}
+
+.sh-switch-root:focus-within .sh-switch-control {
+  outline: 2px solid var(--chakra-colors-accent-ring) !important;
+  outline-offset: var(--chakra-spacing-ui-hair);
+}
+
+.sh-page-title:focus {
+  outline: none;
+}
+
+.sh-center-title {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-title);
+  line-height: var(--chakra-line-heights-ui-snug);
+  color: var(--chakra-colors-fg);
+  overflow-wrap: anywhere;
+}
+
+.sh-center-title-long {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-reading);
+  line-height: var(--chakra-line-heights-ui-reading);
+  font-weight: 600;
+  color: var(--chakra-colors-fg);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sh-reading {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-reading);
+  line-height: var(--chakra-line-heights-ui-reading);
+  color: var(--chakra-colors-fg);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sh-kicker {
+  margin: 0;
+  font-size: var(--chakra-font-sizes-ui-caption);
+  letter-spacing: 0.08em;
+  font-weight: 600;
+  color: var(--chakra-colors-fg-muted);
+}
+
+.sh-card {
+  padding: var(--chakra-spacing-ui-3);
+  border: 1px solid var(--chakra-colors-border-subtle);
+  border-radius: var(--chakra-radii-2xl);
+  background: var(--chakra-colors-bg-raised);
+  color: var(--chakra-colors-fg);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-2);
+}
+
+.sh-state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--chakra-spacing-ui-3);
+  min-width: 0;
+}
+
+.sh-state-samples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-2);
+  min-width: 0;
+}
+
+.sh-status-badge {
+  display: inline-flex !important;
+  align-items: center;
+  gap: var(--chakra-spacing-ui-1);
+  max-width: 100%;
+  min-height: var(--chakra-spacing-ui-6);
+  padding: var(--chakra-spacing-ui-hair) var(--chakra-spacing-ui-2) !important;
+  border: 1px solid currentColor;
+  border-radius: var(--chakra-radii-full) !important;
+  background: transparent !important;
+  font-size: var(--chakra-font-sizes-ui-label) !important;
+  line-height: 1.35 !important;
+  font-weight: 600 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.sh-status-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.sh-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chakra-spacing-ui-1) var(--chakra-spacing-ui-2);
+  align-items: baseline;
+  min-width: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.45;
+}
+
+.sh-meta-label {
+  flex-shrink: 0;
+  color: var(--chakra-colors-fg-muted);
+  font-weight: 600;
+}
+
+.sh-meta-value {
+  min-width: 0;
+  color: var(--chakra-colors-fg-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sh-mono {
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-ui-label);
+}
+
+.sh-code {
+  margin: 0;
+  padding: var(--chakra-spacing-ui-3);
+  border: 1px solid var(--chakra-colors-border-subtle);
+  border-radius: var(--chakra-radii-xl);
+  background: var(--chakra-colors-bg-code);
+  color: var(--chakra-colors-fg);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: var(--chakra-line-heights-ui-code);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.sh-code code {
+  white-space: pre;
+}
+
+.sh-diff {
+  margin: 0;
+  padding: var(--chakra-spacing-ui-2) var(--chakra-spacing-ui-3);
+  border: 1px solid var(--chakra-colors-border-subtle);
+  border-radius: var(--chakra-radii-xl);
+  background: var(--chakra-colors-bg-raised);
+  color: var(--chakra-colors-fg-secondary);
+  font-family: var(--chakra-fonts-mono);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: var(--chakra-line-heights-ui-code);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sh-diff-add {
+  color: var(--chakra-colors-status-done);
+}
+
+.sh-diff-del {
+  color: var(--chakra-colors-status-failed);
+}
+
+/* Glass material: controls and overlays only. Body, code and Diff stay solid. */
+
+.sh-glass,
+.sh-glass-strong {
+  border: 1px solid var(--chakra-colors-glass-border) !important;
+  -webkit-backdrop-filter: blur(var(--chakra-blurs-glass, 28px)) saturate(170%) !important;
+  backdrop-filter: blur(var(--chakra-blurs-glass, 28px)) saturate(170%) !important;
+}
+
+.sh-glass {
+  background: var(--chakra-colors-glass-bg) !important;
+  box-shadow: var(--chakra-shadows-control) !important;
+}
+
+.sh-glass-strong {
+  background: var(--chakra-colors-glass-strong) !important;
+  box-shadow: var(--chakra-shadows-glass) !important;
+  -webkit-backdrop-filter: blur(var(--chakra-blurs-glass-strong, 30px)) saturate(170%) !important;
+  backdrop-filter: blur(var(--chakra-blurs-glass-strong, 30px)) saturate(170%) !important;
+}
+
+.sh-glass-card {
+  padding: var(--chakra-spacing-ui-3);
+  border-radius: var(--chakra-radii-2xl);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--chakra-spacing-ui-2);
+}
+
+.sh-edge-sample {
+  min-height: var(--chakra-spacing-ui-7);
+  padding: var(--chakra-spacing-ui-1) var(--chakra-spacing-ui-2);
+  border-radius: var(--chakra-radii-sm);
+  box-shadow: inset var(--chakra-spacing-ui-hair) 0 0 var(--chakra-colors-accent-edge);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.sh-drawer-content {
+  color: var(--chakra-colors-fg) !important;
+  max-width: 100vw !important;
+}
+
+.sh-drawer-start {
+  width: min(86vw, var(--chakra-sizes-layout-drawer-start)) !important;
+  background: var(--chakra-colors-bg-sidebar) !important;
+  border-right: 1px solid var(--chakra-colors-border-strong) !important;
+  box-shadow: var(--chakra-shadows-drawer-start) !important;
+}
+
+.sh-drawer-end {
+  width: min(88vw, var(--chakra-sizes-layout-drawer-end)) !important;
+  background: var(--chakra-colors-bg-panel) !important;
+  border-left: 1px solid var(--chakra-colors-border-strong) !important;
+  box-shadow: var(--chakra-shadows-drawer-end) !important;
+}
+
+.sh-drawer-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sh-dialog-content {
+  border-radius: var(--chakra-radii-2xl) !important;
+  padding: var(--chakra-spacing-ui-1) !important;
+  max-width: min(92vw, var(--chakra-sizes-layout-dialog)) !important;
+}
+
+.sh-dialog-content button:focus {
+  outline: 2px solid var(--chakra-colors-accent-ring) !important;
+  outline-offset: var(--chakra-spacing-ui-hair) !important;
+}
+
+@media (prefers-contrast: more) {
+  .sh-dialog-content button:focus {
+    outline-width: 3px !important;
+    outline-offset: 3px !important;
+  }
+}
+
+.sh-menu-content {
+  border-radius: var(--chakra-radii-xl) !important;
+  padding: var(--chakra-spacing-ui-1) !important;
+  min-width: var(--chakra-sizes-layout-menu-min);
+  max-width: min(90vw, var(--chakra-sizes-layout-menu-max));
+}
+
+.sh-menu-item {
+  min-height: var(--chakra-spacing-ui-9);
+  border-radius: var(--chakra-radii-md) !important;
+  padding: var(--chakra-spacing-ui-2) var(--chakra-spacing-ui-2) !important;
+  font-size: var(--chakra-font-sizes-ui-control) !important;
+  line-height: 1.4 !important;
+  color: var(--chakra-colors-fg) !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+
+.sh-menu-item[data-highlighted] {
+  background: var(--chakra-colors-bg-hover) !important;
+}
+
+.sh-menu-item-danger {
+  color: var(--chakra-colors-status-failed) !important;
+}
+
+.sh-menu-item-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--chakra-colors-fg-muted);
+  font-size: var(--chakra-font-sizes-ui-caption);
+  line-height: 1.4;
+}
+
+.sh-notice {
+  margin: 0;
+  padding: var(--chakra-spacing-ui-2) var(--chakra-spacing-ui-3);
+  border: 1px solid var(--chakra-colors-border);
+  border-radius: var(--chakra-radii-lg);
+  background: var(--chakra-colors-bg-raised);
+  color: var(--chakra-colors-fg-secondary);
+  font-size: var(--chakra-font-sizes-ui-label);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Solid fallback: app toggle, OS preference, unsupported backdrop-filter, forced colors. */
+
+:root[data-glass='solid'] .sh-glass,
+:root[data-glass='solid'] .sh-glass-strong {
+  background: var(--chakra-colors-glass-solid) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+  border-color: var(--chakra-colors-border-strong) !important;
+}
+
+:root[data-glass='solid'] .sh-glass-strong {
+  background: var(--chakra-colors-glass-solid-strong) !important;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sh-glass,
+  .sh-glass-strong {
+    background: var(--chakra-colors-glass-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+    border-color: var(--chakra-colors-border-strong) !important;
+  }
+
+  .sh-glass-strong {
+    background: var(--chakra-colors-glass-solid-strong) !important;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sh-glass,
+  .sh-glass-strong {
+    background: var(--chakra-colors-glass-solid) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+    border-color: var(--chakra-colors-border-strong) !important;
+  }
+
+  .sh-glass-strong {
+    background: var(--chakra-colors-glass-solid-strong) !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .sh-glass,
+  .sh-glass-strong {
+    background: Canvas !important;
+    border-color: CanvasText !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .sh-status-dot {
+    forced-color-adjust: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .sh-glass,
+  .sh-glass-strong {
+    background: var(--chakra-colors-bg-raised) !important;
+    border-color: var(--chakra-colors-fg-muted) !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+@media (max-width: 1180px) and (min-width: 961px) {
+  .sh-app {
+    grid-template-columns: var(--chakra-sizes-layout-sidebar-compact) minmax(0, 1fr) var(--chakra-sizes-layout-panel-compact);
+  }
+
+  .sh-center-body {
+    padding: var(--chakra-spacing-ui-5) var(--chakra-spacing-ui-4) var(--chakra-spacing-ui-8);
+  }
+}
+
+@media (max-width: 960px) {
+  .sh-app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sh-toolbar {
+    height: var(--chakra-sizes-layout-toolbar-mobile);
+    min-height: var(--chakra-sizes-layout-toolbar-mobile);
+    padding: 0 var(--chakra-spacing-ui-2);
+  }
+
+  .sh-center-body {
+    padding: var(--chakra-spacing-ui-4) var(--chakra-spacing-ui-3) calc(var(--chakra-spacing-ui-6) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .sh-icon-action {
+    width: var(--chakra-sizes-layout-touch) !important;
+    height: var(--chakra-sizes-layout-touch) !important;
+    min-width: var(--chakra-sizes-layout-touch) !important;
+  }
+
+  .sh-control-button {
+    min-height: var(--chakra-sizes-layout-touch);
+  }
+
+  .sh-nav-link {
+    min-height: var(--chakra-sizes-layout-touch);
+  }
+
+  .sh-accent-swatch {
+    min-height: var(--chakra-sizes-layout-touch);
+  }
+
+  .sh-input {
+    font-size: var(--chakra-font-sizes-ui-input) !important;
+  }
+
+  .sh-state-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sh-segment-item {
+    min-height: var(--chakra-spacing-ui-9);
+  }
+
+  .sh-toolbar-title {
+    font-size: var(--chakra-font-sizes-ui-control);
+  }
+
+  .sh-toolbar-note {
+    display: none;
+  }
+
+  .sh-menu-item {
+    min-height: var(--chakra-sizes-layout-touch);
+  }
+
+  .sh-reading {
+    line-height: var(--chakra-line-heights-ui-reading);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .sh-accent-swatch,
+  .sh-nav-link,
+  .sh-control-button {
+    transition: none !important;
+  }
+}
+
+.sh-center-lead {
+  margin-top: var(--chakra-spacing-ui-2);
+}
+
+.sh-top-row {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.sh-card-inset {
+  padding: var(--chakra-spacing-ui-3);
+}
+
+.sh-label-gap {
+  margin-bottom: var(--chakra-spacing-ui-2);
+}
+
+.sh-sidebar-card-note {
+  margin-top: var(--chakra-spacing-ui-1);
+  color: var(--chakra-colors-fg-muted);
+}
+
+.sh-drawer-header {
+  padding: var(--chakra-spacing-ui-3) !important;
+}
+
+.sh-drawer-body-pad {
+  padding: var(--chakra-spacing-ui-2) var(--chakra-spacing-ui-3) !important;
+}
+
+.sh-dialog-footer {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--chakra-spacing-ui-2) !important;
+}
