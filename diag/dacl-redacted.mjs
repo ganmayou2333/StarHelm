@@ -12,6 +12,18 @@ const dir = mkdtempSync(path.join(tmpdir(), 'dacl-diag-'));
 const file = path.join(dir, 'synthetic.tmp');
 try {
   writeFileSync(file, 'synthetic-not-a-token', { mode: 0o600 });
+  // Reproduce the runner condition: an explicit ACE for the built-in
+  // Administrator (RID 500) that the protection step must remove.
+  const ps = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', "(Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1).SID.Value"],
+    { encoding: 'utf8' });
+  const rid500 = (ps.stdout || '').trim();
+  if (/^S-1-5-21-[0-9-]+-500$/.test(rid500)) {
+    spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe'), [file, '/grant', '*' + rid500 + ':(R)'], { encoding: 'utf8' });
+    console.log('SEED_RID500_ACE=applied');
+  } else {
+    console.log('SEED_RID500_ACE=unresolved');
+  }
   const allowed = acl.allowedWindowsTokenSids();
   console.log('ALLOWED_KINDS=' + allowed.map(kind).join(','));
   console.log('NODE_VERSION=' + process.version);

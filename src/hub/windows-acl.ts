@@ -37,7 +37,34 @@ function system32(tool: string): string {
   return path.join(root, 'System32', tool);
 }
 
+let cachedAdministratorSid: string | undefined;
+
+/**
+ * Resolves the SID of the built-in Administrator account (RID 500). The SDDL
+ * alias `LA` names this account, and `icacls /remove *LA` cannot remove its
+ * explicit ACE, so the alias is mapped to the full SID before comparison.
+ * Failure throws, so an unresolved alias never passes the allow-list check.
+ */
+function resolveAdministratorSid(): string {
+  if (cachedAdministratorSid !== undefined) return cachedAdministratorSid;
+  const script =
+    "$a = Get-LocalUser | Where-Object { $_.SID.Value -like 'S-1-5-21-*-500' } | Select-Object -First 1; " +
+    "if ($null -eq $a) { exit 2 }; [Console]::Out.Write($a.SID.Value)";
+  const result = spawnSync(
+    system32(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe')),
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  const match = /^S-1-5-21-[0-9-]+-500$/.exec((result.stdout ?? '').trim());
+  if (result.error || result.status !== 0 || !match) {
+    throw new Error('cannot resolve the built-in Administrator SID for the LA alias');
+  }
+  cachedAdministratorSid = match[0];
+  return cachedAdministratorSid;
+}
+
 function normalizeSid(raw: string): string {
+  if (raw === 'LA') return resolveAdministratorSid();
   return SID_ALIASES[raw] ?? raw;
 }
 
