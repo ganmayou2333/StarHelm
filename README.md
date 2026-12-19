@@ -305,4 +305,5 @@ test/            真实临时仓库上的端到端测试
 
 ## 贡献与致谢
 
+- **GitHub Actions Bot**（github-actions[bot]）在 PR #137 自动发布了 Windows 和 Ubuntu 的 CI 作业结果、测试计数及运行链接。CI 汇总和 Lead 的正式审计分别记录。[查看 Bot 发布的汇总](https://github.com/ganmayou2333/StarHelm/pull/137#issuecomment-7873527344)
 - **StarHelm 自动审计 Bot**（GitHub Actions）核对 PR 当前提交的远端审计记录，并回写 `starhelm/remote-audit` 状态。[审计记录格式](CONTRIBUTING.md#远端审计检查) · [工作流](.github/workflows/remote-audit.yml)
