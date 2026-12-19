@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -30,7 +30,85 @@ import {
   type StreamItem,
 } from '../session-events';
 import { canSwitchWorkspace, workspaceFormValues } from '../workspace-form';
+import { TODO_ROUTE } from '../routes';
 import { DeleteSession } from './delete-session';
+
+/**
+ * A keyboard-accessible expandable actions panel ("More" button).
+ *
+ * Uses a plain disclosure pattern — no ARIA menu role — so Tab order works
+ * naturally and no arrow-key roving-tabindex implementation is required.
+ * Items are ordinary buttons in document order.
+ *
+ * Rules:
+ *  - Escape closes the panel and returns focus to the trigger.
+ *  - Tab past the last item closes the panel (focus leaves naturally).
+ *  - Click outside closes the panel.
+ *  - `aria-expanded` on the trigger reflects open state.
+ */
+function MoreMenu({
+  children,
+  onClose,
+}: {
+  readonly children: React.ReactNode;
+  /** Called when the panel is closed so parents can reset state if needed. */
+  readonly onClose?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    onClose?.();
+    // Return focus to the trigger so keyboard users don't get lost.
+    // Use rAF to let React re-render first.
+    requestAnimationFrame(() => triggerRef.current?.focus());
+  }, [onClose]);
+
+  // Close on click outside the container.
+  useEffect(() => {
+    if (!open) return;
+    const handler = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [open]);
+
+  function handleKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  }
+
+  return (
+    <div className="more-menu" ref={containerRef} onKeyDown={handleKeyDown}>
+      <button
+        ref={triggerRef}
+        className="button"
+        type="button"
+        aria-expanded={open}
+        aria-controls="more-menu-panel"
+        onClick={() => setOpen((v) => !v)}
+      >
+        更多…
+      </button>
+      {open && (
+        <div
+          id="more-menu-panel"
+          className="more-menu-panel"
+          aria-label="更多操作"
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * The detail page of a session (M1-5).
@@ -58,8 +136,11 @@ export interface SessionDetailProps {
 }
 
 export function SessionDetail({ token, onChanged }: SessionDetailProps) {
-  const params = useParams();
-  const sessionId = params.sessionId ?? '';
+  const { sessionId = '' } = useParams();
+  return <SessionConversation key={sessionId} sessionId={sessionId} token={token} onChanged={onChanged} />;
+}
+
+function SessionConversation({ token, onChanged, sessionId }: SessionDetailProps & { sessionId: string }) {
   const navigate = useNavigate();
 
   const [session, setSession] = useState<SessionRow | null>(null);
@@ -72,6 +153,11 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   const [busy, setBusy] = useState('');
   const [stopping, setStopping] = useState(false);
   const [promptText, setPromptText] = useState('');
+  const [view, setView] = useState<'chat' | 'activity'>('chat');
+  const [workspaceShown, setWorkspaceShown] = useState(true);
+  const streamRef = useRef<HTMLOListElement>(null);
+  const followLatest = useRef(true);
+  const pendingFirstMessage = useRef<{ cancelled: boolean } | null>(null);
 
   // The number of the last event the page has seen. It is the cursor of the
   // websocket subscription and of the poll.
@@ -100,6 +186,16 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
     setWorkspace(body.workspace);
     setExit(body.exit ?? null);
   }, [sessionId, token]);
+
+  const lastFinishedTurn = useMemo(() => events.reduce((last, event) =>
+    event.kind === 'turn.finished' ? Math.max(last, event.seq) : last, 0), [events]);
+  useEffect(() => {
+    if (loaded && lastFinishedTurn > 0) {
+      void refresh().catch(() => {
+        // The next turn or a reload can refresh the workspace again.
+      });
+    }
+  }, [lastFinishedTurn, loaded, refresh]);
 
   // The whole stream is read once when the page opens: a page that is
   // opened again shows what happened before it was opened.
@@ -201,6 +297,15 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
     () => mergeStreamItems(events.map((event) => toStreamItem(event))),
     [events],
   );
+  const visibleItems = useMemo(() => items.filter((item) => {
+    const isMessage = item.kind === 'user-message' || item.kind === 'agent-message';
+    return view === 'chat' ? isMessage || item.kind === 'error' : !isMessage;
+  }), [items, view]);
+
+  useEffect(() => {
+    const list = streamRef.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, [visibleItems]);
 
   // The state of the session is in the stream as well: it changes while the
   // session runs.
@@ -235,6 +340,7 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   const stop = (): Promise<void> => {
     // A second click must not reach the harness again.
     if (stoppingRef.current) return Promise.resolve();
+    if (pendingFirstMessage.current) pendingFirstMessage.current.cancelled = true;
     stoppingRef.current = true;
     setStopping(true);
     return run('stop', async () => {
@@ -251,15 +357,34 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
   // A session that is starting can be stopped: the hub waits for the
   // harness and takes it down as soon as it is up. The button must not
   // be greyed out while the start is on its way.
-  const starting = busy === 'start';
+  const starting = busy === 'start' || busy === 'start-and-send';
+  const awaitingPermission = status === 'waiting_approval';
+  const responding = isAliveStatus(status) && items.reduce((latest, item) => {
+    if (item.kind !== 'user-message' && item.kind !== 'turn' && item.kind !== 'error' && item.kind !== 'exit') return latest;
+    return !latest || item.seq > latest.seq ? item : latest;
+  }, undefined as StreamItem | undefined)?.kind === 'user-message';
+  const canSend = session !== null && loaded && !awaitingPermission && !responding && !stopping && busy === '' && promptText.trim() !== '';
 
   const send = (event: FormEvent): void => {
     event.preventDefault();
-    const text = promptText.trim();
-    if (text === '') return;
-    void run('prompt', async () => {
-      await promptSession(token, sessionId, text);
-      setPromptText('');
+    if (!canSend) return;
+    const text = promptText;
+    const needsStart = status !== 'running';
+    const attempt = { cancelled: false };
+    if (needsStart) pendingFirstMessage.current = attempt;
+    setView('chat');
+    followLatest.current = true;
+    void run(needsStart ? 'start-and-send' : 'prompt', async () => {
+      try {
+        if (needsStart) {
+          await startSession(token, sessionId);
+          if (attempt.cancelled) return;
+        }
+        await promptSession(token, sessionId, text);
+        setPromptText('');
+      } finally {
+        if (pendingFirstMessage.current === attempt) pendingFirstMessage.current = null;
+      }
     });
   };
 
@@ -293,17 +418,13 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
           <Link className="back-link" to="/">
             ← 会话列表
           </Link>
-          <h1>{session?.title || sessionId || '会话'}</h1>
+          <h1>{session ? session.title || '未命名会话' : '会话'}</h1>
           <span className={'status-badge status-' + status}>{statusText(status)}</span>
         </div>
         <div className="detail-actions">
-          <button
-            className="button"
-            type="button"
-            disabled={busy !== '' || isAliveStatus(status)}
-            onClick={() => void start()}
-          >
-            启动
+          <button className="button button-quiet" type="button" aria-expanded={workspaceShown}
+            aria-controls="session-workspace" onClick={() => setWorkspaceShown((shown) => !shown)}>
+            {workspaceShown ? '收起工作区' : '显示工作区'}
           </button>
           <button
             className="button"
@@ -318,33 +439,41 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
           >
             {stopping ? '停止中…' : '停止'}
           </button>
-          <button
-            className="button"
-            type="button"
-            disabled={busy !== '' || !workspace?.path}
-            onClick={() => void open()}
-          >
-            打开工作区
-          </button>
-          <DeleteSession
-            token={token}
-            sessionId={sessionId}
-            onDeleted={() => {
-              // The wall has to be read again: a session that was deleted
-              // must not stay on it until the page is reloaded.
-              onChanged?.();
-              navigate('/', { replace: true });
-            }}
-          />
+          <MoreMenu>
+            <button
+              className="button button-quiet more-menu-item"
+              type="button"
+              disabled={!session || busy !== '' || isAliveStatus(status)}
+              onClick={() => void start()}
+            >
+              仅启动 Agent
+            </button>
+            <button
+              className="button button-quiet more-menu-item"
+              type="button"
+              disabled={busy !== '' || !workspace?.path}
+              onClick={() => void open()}
+            >
+              打开工作区
+            </button>
+            <DeleteSession
+              token={token}
+              sessionId={sessionId}
+              menuItem
+              onDeleted={() => {
+                onChanged?.();
+                navigate('/', { replace: true });
+              }}
+            />
+          </MoreMenu>
         </div>
       </header>
 
       <div className="detail-meta">
-        <span className="muted">执行代理：{session?.harness ?? 'claude-code'}</span>
-        <span className="session-path">{workspace?.path ?? '未设置工作区'}</span>
+        <span className="agent-provider">{!session?.harness || session.harness === 'claude-code' ? 'Claude Code' : session.harness}</span>
       </div>
 
-      {notice && <p className="error">{notice}</p>}
+      {notice && <p className="error" role="alert">{notice}</p>}
       {info && <p className="ok">{info}</p>}
 
       {exit && (
@@ -391,17 +520,25 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
         </section>
       )}
 
-      <div className="detail-body">
-        <div className="stream-panel">
-          <h2>事件流</h2>
+      <div className="detail-body" data-workspace-shown={workspaceShown}>
+        <section className="stream-panel" aria-label="Agent 会话内容">
+          <div className="agent-view-switch" role="group" aria-label="会话视图">
+            <button type="button" aria-pressed={view === 'chat'} onClick={() => { followLatest.current = true; setView('chat'); }}>对话</button>
+            <button type="button" aria-pressed={view === 'activity'} onClick={() => { followLatest.current = true; setView('activity'); }}>事件流</button>
+          </div>
           {!loaded && <p className="muted">读取中…</p>}
-          {loaded && items.length === 0 && (
+          {loaded && visibleItems.length === 0 && (
             <p className="muted" data-testid="empty-stream">
-              这个会话还没有事件。
+              {view === 'chat' ? (session ? '给 Agent 发一条消息，开始处理这个项目。' : '会话无法读取。') : '这个会话还没有事件。'}
             </p>
           )}
-          <ol className="stream">
-            {items.map((entry, index) => (
+          {visibleItems.length > 0 && <ol className="stream" ref={streamRef}
+            aria-label={view === 'chat' ? '对话记录' : '运行事件'}
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              followLatest.current = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+            }}>
+            {visibleItems.map((entry, index) => (
               <li key={entry.seq + '-' + index} className={'stream-item stream-' + entry.kind}>
                 <div className="stream-head">
                   <span className="stream-title">{entry.title}</span>
@@ -423,32 +560,36 @@ export function SessionDetail({ token, onChanged }: SessionDetailProps) {
                 )}
               </li>
             ))}
-          </ol>
+          </ol>}
 
           <form className="prompt-form" onSubmit={send}>
+            {awaitingPermission && <p className="agent-permission">Agent 正在等待权限确认。<Link to={TODO_ROUTE}>查看待办</Link></p>}
+            {responding && !awaitingPermission && <p className="muted" role="status">Agent 正在处理…</p>}
+            <label className="sr-only" htmlFor="agent-message">发送给 Agent 的消息</label>
             <textarea
+              id="agent-message"
               value={promptText}
               onChange={(event) => setPromptText(event.target.value)}
-              placeholder="给这个会话发一句话"
+              placeholder="描述你想让 Agent 完成的事…"
               rows={3}
+              disabled={!session || busy === 'start-and-send' || busy === 'prompt'}
               spellCheck={false}
             />
             <div className="form-actions">
-              <button className="button" type="submit" disabled={busy !== '' || promptText.trim() === ''}>
-                发送
+              <button className="button button-primary" type="submit" disabled={!canSend}>
+                {busy === 'start-and-send' ? '正在启动 Agent…' : busy === 'prompt' ? '发送中…' : status === 'running' ? '发送' : '启动并发送'}
               </button>
-              <span className="muted">这一轮的结果会出现在上面的事件流里。</span>
             </div>
           </form>
-        </div>
+        </section>
 
-        <WorkspacePanel
+        {workspaceShown && <WorkspacePanel
           token={token}
           sessionId={sessionId}
           workspace={workspace}
-          locked={isAliveStatus(status)}
+          locked={isAliveStatus(status) || starting || stopping}
           onSwitched={refresh}
-        />
+        />}
       </div>
     </section>
   );
@@ -529,10 +670,12 @@ function WorkspacePanel({
   }
 
   return (
-    <aside className="workspace-panel">
+    <aside className="workspace-panel" id="session-workspace" aria-label="工作区摘要">
       <h2>工作区</h2>
       <p className="session-path">{workspace?.path ?? '未设置工作区'}</p>
       {workspace?.branch && <p className="muted">分支：{workspace.branch}</p>}
+      {workspace?.mode === 'worktree' && <h3>文件改动</h3>}
+      {workspace?.mode === 'worktree' && workspace.changes.length === 0 && <p className="muted">暂无改动</p>}
       {workspace && workspace.changes.length > 0 && (
         <ul className="changes">
           {workspace.changes.map((entry) => (

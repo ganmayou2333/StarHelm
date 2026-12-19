@@ -148,15 +148,13 @@ test('the hub opens on the empty session wall and a deep link opens the detail p
 
   const dom = await dumpDom(binary, url + '/', profileDir);
   assert.match(dom, /data-testid="empty-session-wall"/, 'the empty session wall is rendered');
-  assert.match(dom, /还没有会话/);
-  assert.match(dom, />Sessions</);
-  assert.match(dom, /Workspaces/);
-  assert.match(dom, /Providers/);
-  assert.match(dom, /Tasks/);
-  assert.match(dom, /Settings/);
+  assert.match(dom, /连接后查看会话/);
+  assert.match(dom, />Agent 会话</);
+  assert.match(dom, /最近会话/);
   // The new session button is there; since M1-4 it opens the form that
   // creates a session with its own workspace.
   assert.match(dom, /新建会话/);
+  assert.match(dom, /创建会话/);
   assert.match(dom, /disabled/);
   // The workspace mode of a session is marked on the wall.
   assert.match(dom, /工作树/);
@@ -170,4 +168,5 @@ test('the hub opens on the empty session wall and a deep link opens the detail p
   const deep = await dumpDom(binary, url + '/sessions/abc', profileDir);
   assert.match(deep, /data-testid="session-detail"/, 'a deep link opens the session detail page');
   assert.match(deep, /事件流/, 'the detail page shows the event stream');
+  assert.match(deep, /对话/, 'the detail page opens on the conversation');
 });
