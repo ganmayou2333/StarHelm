@@ -44,13 +44,33 @@ try {
     .filter((l) => l.trim() !== '');
   console.log('ICACLS_OUT_LINES=' + out.length);
   out.slice(0, 12).forEach((l, i) => console.log('ICACLS_OUT' + i + '=' + l.replace(/[^\x20-\x7e]/g, '?')));
-  // Compare the production read (icacls /save) with the .NET read used by the test helper.
-  const psSddl = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', "(Get-Acl -LiteralPath '" + file.replace(/'/g, "''") + "').Sddl"],
-    { encoding: 'utf8' });
-  const dOnly = ((psSddl.stdout || '').match(/D:[^\r\n]*/) || [''])[0];
-  console.log('NET_SDDL_HAS_LA=' + /;LA\)/.test(dOnly) + ' NET_SDDL_ACE_COUNT=' + (dOnly.match(/\(A;/g) || []).length);
-  console.log('ICACLS_SAVE_HAS_LA=' + acl.readWindowsTokenAcl(file).entries.some((e) => e.sid.startsWith('S-1-5-21') && e.sid.endsWith('-500')));
+  // Compare the production read (icacls /save) with a Win32 SDDL read
+  // (ConvertSecurityDescriptorToStringSecurityDescriptorW), as the test helper does.
+  // Report counts and whether the alias LA appears. No names, paths or token values.
+  const probeLines = [
+    "$csharp = @'",
+    "using System; using System.Runtime.InteropServices;",
+    "public static class SddlProbe {",
+    "  [DllImport(\"advapi32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] static extern uint GetNamedSecurityInfoW(string p, int t, uint i, out IntPtr o, out IntPtr g, out IntPtr d, out IntPtr s, out IntPtr sd);",
+    "  [DllImport(\"advapi32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint info, out IntPtr str, out uint len);",
+    "  [DllImport(\"kernel32.dll\")] static extern IntPtr LocalFree(IntPtr h);",
+    "  public static string Read(string path) { IntPtr o,g,d,s,sd; GetNamedSecurityInfoW(path,1,4,out o,out g,out d,out s,out sd); IntPtr t; uint l; ConvertSecurityDescriptorToStringSecurityDescriptorW(sd,1,4,out t,out l); string r = Marshal.PtrToStringUni(t); LocalFree(t); return r; }",
+    "}",
+    "'@",
+    "Add-Type -TypeDefinition $csharp",
+    "[SddlProbe]::Read('" + "__PATH__" + "')",
+  ].join("\n");
+  const probeScript = probeLines.replace("__PATH__", file.replace(/'/g, "''"));
+  const probe = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', probeScript], { encoding: 'utf8' });
+  const win32Sddl = (probe.stdout || '').trim();
+  const dPart = (win32Sddl.match(/D:[^\r\n]*/) || [''])[0];
+  console.log('WIN32_SDDL_OK=' + (probe.status === 0 && dPart.length > 0));
+  console.log('WIN32_SDDL_ACE_COUNT=' + (dPart.match(/\(A;/g) || []).length);
+  console.log('WIN32_SDDL_HAS_LA=' + /;LA\)/.test(dPart));
+  const icaclsRead = acl.readWindowsTokenAcl(file);
+  console.log('ICACLS_SAVE_ACE_COUNT=' + icaclsRead.entries.length);
+  console.log('ICACLS_SAVE_HAS_RID500=' + icaclsRead.entries.some((e) => /^S-1-5-21-[0-9-]+-500$/.test(e.sid)));
   try {
     acl.verifyWindowsTokenFile(file);
     console.log('VERIFY=ok');
