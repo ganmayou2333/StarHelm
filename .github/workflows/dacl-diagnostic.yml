@@ -3,6 +3,8 @@ name: DACL diagnostic (temporary)
 # Temporary read-only diagnostic for issue #125. It only runs on manual
 # dispatch and never checks out or runs untrusted PR code with secrets.
 on:
+  push:
+    branches: [fix/issue-125-runner-dacl]
   workflow_dispatch:
 
 permissions:
