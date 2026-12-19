@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
-import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
+import { ApiError, hubErrorText, listSessions, type ExitEvidence, type SessionRow } from './api';
 import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
 import { TodoCenter } from './views/todo-center';
@@ -91,6 +91,7 @@ function App() {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [defaultRepo, setDefaultRepo] = useState<string>('');
   const [blockers, setBlockers] = useState<ExitEvidence[]>([]);
+  const [retrying, setRetrying] = useState(false);
 
   const load = useCallback(async (value: string, silent = false) => {
     if (!silent) setState('loading');
@@ -99,13 +100,14 @@ function App() {
       setSessions(body.sessions);
       setDefaultRepo(body.defaults.repoPath ?? '');
       setBlockers(body.blockers);
+      setDetail('');
       setState('ready');
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         setState('unauthorized');
         return;
       }
-      setDetail(error instanceof Error ? error.message : String(error));
+      setDetail(hubErrorText(error));
       setState('error');
     }
   }, []);
@@ -124,6 +126,22 @@ function App() {
     }, 2500);
     return () => clearInterval(timer);
   }, [load, token]);
+
+  /**
+   * Tries the hub again without dropping the sessions that were read before.
+   *
+   * The poll keeps running on its own; this button lets the person ask right
+   * away when the hub came back.
+   */
+  async function retry(): Promise<void> {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await load(token, true);
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   function connect(event: FormEvent) {
     event.preventDefault();
@@ -180,7 +198,22 @@ function App() {
             </form>
           )}
 
-          {state === 'error' && <p className="error">无法连接中枢：{detail}</p>}
+          {state === 'error' && (
+            <div className="hub-offline" data-testid="hub-offline" role="alert">
+              <p className="error">{detail}</p>
+              <p className="muted">
+                {sessions.length > 0
+                  ? '下面保留的是上一次读到的会话，可能不是最新。'
+                  : '连接恢复后这里会显示会话。'}
+                点「重试」再连一次。
+              </p>
+              <div className="form-actions">
+                <button className="button" type="button" disabled={retrying} onClick={() => void retry()}>
+                  {retrying ? '重试中…' : '重试'}
+                </button>
+              </div>
+            </div>
+          )}
           {state === 'loading' && <p className="muted">读取中…</p>}
 
           <Routes>

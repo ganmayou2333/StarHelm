@@ -131,6 +131,21 @@ test('the built application carries the actions of the session detail page', () 
   assert.match(text, /切换工作区/, 'the detail page can point a session at another workspace');
 });
 
+test('the built application carries the wall instruction entry and the offline notice', () => {
+  const root = defaultWebRoot();
+  if (!existsSync(path.join(root, 'index.html'))) {
+    return;
+  }
+  const assets = path.join(root, 'assets');
+  const files = existsSync(assets) ? readdirSync(assets).filter((name) => name.endsWith('.js')) : [];
+  const text = files.map((name) => readFileSync(path.join(assets, name), 'utf8')).join('\n');
+  assert.match(text, /wall-instruction/, 'the wall has the instruction entry');
+  assert.match(text, /发指令/, 'the wall entry is named in words');
+  assert.match(text, /这个会话没有在运行：先启动它，再发指令。/, 'a stopped session says to start it first');
+  assert.match(text, /hub-offline/, 'the offline notice is rendered in the main column');
+  assert.match(text, /中枢没有响应：它可能没有启动，或者网络断了。/, 'the offline notice is in words of the person');
+});
+
 test('the hub opens on the empty session wall and a deep link opens the detail page', { timeout: 180000 }, async (t) => {
   const binary = findChromium();
   if (!binary) {
