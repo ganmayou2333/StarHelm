@@ -84,6 +84,35 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The failure of the hub in the words of the person in front of the screen.
+ *
+ * A request that never reached the hub (the hub is not running, or the
+ * network is gone) throws a TypeError; a refusal of the hub throws an
+ * ApiError. The two are kept apart, and an expired token says so instead of
+ * looking like an offline hub.
+ */
+export function hubErrorText(error: unknown): string {
+  if (error instanceof TypeError) {
+    return '中枢没有响应：它可能没有启动，或者网络断了。';
+  }
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.code === 'HUB_UNAUTHORIZED') {
+      return '令牌无效或已经过期，请重新连接中枢。';
+    }
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The failure of sending an instruction to a session. */
+export function promptErrorText(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'TASK_WRONG_STATE') {
+    return '这个会话没有在运行：先启动它，再发指令。';
+  }
+  return hubErrorText(error);
+}
+
 /** What the delete of a session does with its work tree. */
 export type RecyclePolicy = 'keep' | 'remove';
 

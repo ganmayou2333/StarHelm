@@ -325,6 +325,37 @@ h2 {
 .agent-recent { margin-top: 8px; }
 .agent-recent h2 { margin-bottom: 10px; }
 
+/* The wall entry that sends an instruction to a running session (#106). */
+.wall-instruction {
+  width: min(100%, 840px);
+  margin-top: 8px;
+  padding: 20px 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.wall-instruction .prompt-form { margin-top: 0; padding-top: 0; }
+.wall-instruction .field { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.wall-instruction :is(select, textarea) { width: 100%; }
+.wall-instruction select { min-height: 42px; }
+.wall-instruction .prompt-form .form-actions { justify-content: flex-start; }
+
+/* The hub could not be reached: the message stays in the main column. */
+.hub-offline {
+  width: min(100%, 840px);
+  padding: 14px 16px;
+  border: 1px solid var(--danger);
+  border-left: 3px solid var(--danger);
+  border-radius: 8px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hub-offline p { margin: 0; }
+
 .sessions {
   list-style: none;
   margin: 0;
@@ -742,6 +773,9 @@ h2 {
   .nav-item { display: inline-flex; min-height: 44px; align-items: center; }
   .content { padding: 18px 12px; }
   .agent-create { padding: 15px; }
+  .wall-instruction { padding: 15px; }
+  .wall-instruction :is(select, textarea) { font-size: 16px; }
+  .hub-offline { padding: 12px 14px; }
   .agent-create-grid { grid-template-columns: minmax(0, 1fr); }
   .stream-panel { height: clamp(330px, 62dvh, 540px); }
   .app :is(button, select) { min-height: 44px; }

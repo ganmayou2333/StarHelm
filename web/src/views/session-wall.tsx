@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { acknowledgeExit, createSession, type ExitEvidence, type SessionRow, type WorkspaceMode } from '../api';
+import {
+  acknowledgeExit,
+  createSession,
+  promptErrorText,
+  promptSession,
+  type ExitEvidence,
+  type SessionRow,
+  type WorkspaceMode,
+} from '../api';
 import { describeBlockerSession, describeExitMode, statusText } from '../session-events';
 import { DeleteSession } from './delete-session';
 
@@ -61,15 +69,55 @@ export function SessionWall({
   // The blocker that is being handled right now, and what went wrong.
   const [handling, setHandling] = useState('');
   const [blockerNotice, setBlockerNotice] = useState('');
+  // The instruction that is being sent from the wall to one session.
+  const instructing = useRef(false);
+  const [instructionSessionId, setInstructionSessionId] = useState('');
+  const [instructionText, setInstructionText] = useState('');
+  const [sendingInstruction, setSendingInstruction] = useState(false);
+  const [instructionNotice, setInstructionNotice] = useState('');
+  const [instructionSent, setInstructionSent] = useState<{ id: string; title: string } | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
+  // A session that was deleted while it was picked cannot be the target of
+  // the next instruction any more.
+  useEffect(() => {
+    if (instructionSessionId !== '' && !sessions.some((session) => session.id === instructionSessionId)) {
+      setInstructionSessionId('');
+    }
+  }, [sessions, instructionSessionId]);
+
+  // When the hub comes back, the offline refusal of the last attempt is no
+  // longer what the person needs to read; the typed text stays.
+  const wasReady = useRef(ready);
+  useEffect(() => {
+    if (ready && !wasReady.current) setInstructionNotice('');
+    wasReady.current = ready;
+  }, [ready]);
+
   const repository = repoPath ?? defaultRepo;
   const location = mode === 'worktree' ? repository : directoryPath;
   const canCreate = ready && blockers.length === 0;
+  const instructionTarget = sessions.find((session) => session.id === instructionSessionId) ?? null;
+  const canSendInstruction =
+    !unauthorized && !sendingInstruction && instructionTarget !== null && instructionText.trim() !== '';
+
+  // The words of the instruction entry follow the state of the connection and
+  // of the read: an empty list means "no sessions" only after a successful read.
+  const instructionCopy = unauthorized
+    ? { placeholder: '连接后查看会话', hint: '连接中枢后才能发指令。' }
+    : loading
+      ? { placeholder: '正在读取会话…', hint: '正在读取会话，读完后才能选择会话。' }
+      : sessions.length === 0 && ready
+        ? { placeholder: '还没有会话', hint: '先新建一个会话，再给它发指令。' }
+        : sessions.length === 0
+          ? { placeholder: '无法读取会话', hint: '无法读取会话：中枢可能没有启动，或者网络断了。' }
+          : !ready
+            ? { placeholder: '选一个会话', hint: '中枢未连接：下面是上一次读到的会话；连接恢复后再发送。' }
+            : { placeholder: '选一个会话', hint: '只能发给运行中的会话；结果在会话详情的事件流里。' };
 
   async function create(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -88,6 +136,33 @@ export function SessionWall({
     } finally {
       submitting.current = false;
       setCreating(false);
+    }
+  }
+
+  /**
+   * Sends the instruction to the selected session.
+   *
+   * The wall only hands the instruction to the running session; it never
+   * starts a session. The typed text stays in the field when the hub refuses
+   * or cannot be reached, so the person can read why and try again.
+   */
+  async function sendInstruction(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (instructing.current || !canSendInstruction || instructionTarget === null) return;
+    instructing.current = true;
+    setSendingInstruction(true);
+    setInstructionNotice('');
+    setInstructionSent(null);
+    const text = instructionText;
+    try {
+      await promptSession(token, instructionTarget.id, text);
+      setInstructionText('');
+      setInstructionSent({ id: instructionTarget.id, title: instructionTarget.title || '未命名会话' });
+    } catch (error) {
+      setInstructionNotice(promptErrorText(error));
+    } finally {
+      instructing.current = false;
+      setSendingInstruction(false);
     }
   }
 
@@ -194,6 +269,67 @@ export function SessionWall({
         </fieldset>
         {notice && <p className="error" role="alert">{notice}</p>}
       </form>
+
+      <section className="wall-instruction" data-testid="wall-instruction" aria-labelledby="wall-instruction-title">
+        <header className="agent-section-heading">
+          <h2 id="wall-instruction-title">发指令</h2>
+          <span className="agent-provider">给运行中的会话</span>
+        </header>
+        <form className="prompt-form wall-instruction-form" onSubmit={(event) => void sendInstruction(event)}>
+          <div className="field">
+            <label htmlFor="wall-instruction-session">会话</label>
+            <select
+              id="wall-instruction-session"
+              value={instructionSessionId}
+              onChange={(event) => {
+                setInstructionSessionId(event.target.value);
+                setInstructionNotice('');
+                setInstructionSent(null);
+              }}
+              disabled={sendingInstruction || unauthorized || sessions.length === 0}
+            >
+              <option value="">{instructionCopy.placeholder}</option>
+              {sessions.map((session) => (
+                <option key={session.id} value={session.id}>
+                  {(session.title || '未命名会话') + ' · ' + statusText(session.status)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="wall-instruction-text">指令</label>
+            <textarea
+              id="wall-instruction-text"
+              value={instructionText}
+              onChange={(event) => {
+                setInstructionText(event.target.value);
+                setInstructionNotice('');
+              }}
+              placeholder="给这个会话发一句话"
+              rows={3}
+              spellCheck={false}
+              disabled={sendingInstruction || unauthorized}
+            />
+          </div>
+          <div className="form-actions">
+            <button className="button button-primary" type="submit" disabled={!canSendInstruction}>
+              {sendingInstruction ? '发送中…' : '发送'}
+            </button>
+            <span className="muted">{instructionCopy.hint}</span>
+          </div>
+          {instructionNotice !== '' && (
+            <p className="error" role="alert" data-testid="wall-instruction-error">
+              {instructionNotice}
+            </p>
+          )}
+          {instructionSent !== null && (
+            <p className="ok" role="status" data-testid="wall-instruction-sent">
+              指令已发出。这一轮的结果会出现在会话详情的事件流里。{' '}
+              <Link to={'/sessions/' + instructionSent.id}>查看「{instructionSent.title}」</Link>
+            </p>
+          )}
+        </form>
+      </section>
 
       <section className="agent-recent" aria-labelledby="agent-recent-title">
         <h2 id="agent-recent-title">最近会话</h2>
