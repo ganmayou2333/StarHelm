@@ -1,10 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { IconAction } from '../components/ui/icon-action';
 import { AppDrawer } from '../components/ui/app-drawer';
 import { MenuIcon, PanelRightIcon, StarMark } from '../components/ui/icons';
 import { useI18n } from '../i18n/I18nProvider';
 import { PreferencesPanel } from './PreferencesPanel';
+
+interface PendingNavFocus {
+  readonly id: number;
+  readonly targetPath: string;
+  readonly fromPath: string;
+  readonly fromKey: string;
+}
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState<boolean>(() => {
@@ -29,8 +42,21 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-function SidebarContent({ onNavigate }: { readonly onNavigate?: () => void }) {
+/** Only an unmodified primary click/Enter navigates this tab and may close the drawer. */
+function isCurrentTabNavigation(event: ReactMouseEvent<HTMLAnchorElement>): boolean {
+  if (event.defaultPrevented) return false;
+  if (event.button !== 0) return false;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+  const target = event.currentTarget.getAttribute('target');
+  return !target || target === '_self';
+}
+
+function SidebarContent({ onNavigate }: { readonly onNavigate?: (targetPath: string) => void }) {
   const { t } = useI18n();
+  const handleNavigateClick = (event: ReactMouseEvent<HTMLAnchorElement>, targetPath: string) => {
+    if (!isCurrentTabNavigation(event)) return;
+    onNavigate?.(targetPath);
+  };
   return (
     <>
       <div className="sh-brand">
@@ -40,13 +66,13 @@ function SidebarContent({ onNavigate }: { readonly onNavigate?: () => void }) {
       </div>
       <span className="sh-placeholder-badge">{t('app.placeholderBadge')}</span>
       <nav className="sh-nav" aria-label={t('nav.sessions')}>
-        <NavLink to="/" end className="sh-nav-link" onClick={() => onNavigate?.()}>
+        <NavLink to="/" end className="sh-nav-link" onClick={(event) => handleNavigateClick(event, '/')}>
           {t('nav.sessions')}
         </NavLink>
-        <NavLink to="/todos" className="sh-nav-link" onClick={() => onNavigate?.()}>
+        <NavLink to="/todos" className="sh-nav-link" onClick={(event) => handleNavigateClick(event, '/todos')}>
           {t('nav.todos')}
         </NavLink>
-        <NavLink to="/usage" className="sh-nav-link" onClick={() => onNavigate?.()}>
+        <NavLink to="/usage" className="sh-nav-link" onClick={(event) => handleNavigateClick(event, '/usage')}>
           {t('nav.usage')}
         </NavLink>
       </nav>
@@ -79,11 +105,27 @@ export function AppShell() {
   const narrow = useMediaQuery('(max-width: 960px)');
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
-  const [focusPageRequest, setFocusPageRequest] = useState(0);
+  const [pendingNavFocus, setPendingNavFocus] = useState<PendingNavFocus | null>(null);
   const leftTriggerRef = useRef<HTMLButtonElement>(null);
   const rightTriggerRef = useRef<HTMLButtonElement>(null);
   const leftNavPendingRef = useRef(false);
-  const handledFocusKeyRef = useRef('');
+  const focusRequestSeqRef = useRef(0);
+  const focusCancelTimerRef = useRef<number | undefined>(undefined);
+
+  const clearPendingNavFocus = useCallback(() => {
+    if (focusCancelTimerRef.current !== undefined) {
+      window.clearTimeout(focusCancelTimerRef.current);
+      focusCancelTimerRef.current = undefined;
+    }
+    setPendingNavFocus(null);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (focusCancelTimerRef.current !== undefined) window.clearTimeout(focusCancelTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!narrow) {
@@ -95,46 +137,85 @@ export function AppShell() {
   const openLeftDrawer = useCallback(() => {
     setRightOpen(false);
     leftNavPendingRef.current = false;
+    clearPendingNavFocus();
     setLeftOpen(true);
-  }, []);
+  }, [clearPendingNavFocus]);
 
   const openRightDrawer = useCallback(() => {
     setLeftOpen(false);
     setRightOpen(true);
   }, []);
 
-  const handleLeftOpenChange = useCallback((nextOpen: boolean) => {
-    if (nextOpen) leftNavPendingRef.current = false;
-    setLeftOpen(nextOpen);
-  }, []);
+  const handleLeftOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        leftNavPendingRef.current = false;
+        clearPendingNavFocus();
+      }
+      setLeftOpen(nextOpen);
+    },
+    [clearPendingNavFocus],
+  );
 
-  const handleDrawerNavigate = useCallback(() => {
-    leftNavPendingRef.current = true;
-    setLeftOpen(false);
-    setFocusPageRequest((value) => value + 1);
-  }, []);
+  const handleDrawerNavigate = useCallback(
+    (targetPath: string) => {
+      focusRequestSeqRef.current += 1;
+      const id = focusRequestSeqRef.current;
+      leftNavPendingRef.current = true;
+      setLeftOpen(false);
+      setPendingNavFocus({
+        id,
+        targetPath,
+        fromPath: location.pathname,
+        fromKey: location.key,
+      });
+      if (focusCancelTimerRef.current !== undefined) window.clearTimeout(focusCancelTimerRef.current);
+      // A navigation that never commits (or is canceled) is consumed after a short wait.
+      focusCancelTimerRef.current = window.setTimeout(() => {
+        focusCancelTimerRef.current = undefined;
+        leftNavPendingRef.current = false;
+        setPendingNavFocus((current) => (current && current.id === id ? null : current));
+      }, 1500);
+    },
+    [location.pathname, location.key],
+  );
 
   useEffect(() => {
-    if (focusPageRequest === 0 || leftOpen) return;
-    const requestKey = focusPageRequest + ':' + location.key;
-    if (handledFocusKeyRef.current === requestKey) return;
+    if (!pendingNavFocus || leftOpen) return;
+    const committed =
+      location.key !== pendingNavFocus.fromKey || location.pathname !== pendingNavFocus.fromPath;
+    if (!committed) return;
+    const finish = () => {
+      if (focusCancelTimerRef.current !== undefined) {
+        window.clearTimeout(focusCancelTimerRef.current);
+        focusCancelTimerRef.current = undefined;
+      }
+      setPendingNavFocus((current) => (current && current.id === pendingNavFocus.id ? null : current));
+    };
+    if (location.pathname !== pendingNavFocus.targetPath) {
+      leftNavPendingRef.current = false;
+      finish();
+      return;
+    }
     let frame = 0;
     let attempts = 0;
     const tryFocus = () => {
       const heading = document.querySelector<HTMLElement>('#main-content h1');
       heading?.focus({ preventScroll: false });
       if (document.activeElement === heading && heading?.closest('#main-content')) {
-        handledFocusKeyRef.current = requestKey;
+        finish();
         return;
       }
       if (attempts < 60) {
         attempts += 1;
         frame = requestAnimationFrame(tryFocus);
+        return;
       }
+      finish();
     };
     frame = requestAnimationFrame(tryFocus);
     return () => cancelAnimationFrame(frame);
-  }, [focusPageRequest, leftOpen, location.key]);
+  }, [pendingNavFocus, leftOpen, location.key, location.pathname]);
 
   return (
     <div className="sh-app" data-testid="app-shell">
