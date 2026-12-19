@@ -1,0 +1,48 @@
+// Temporary diagnostic for #125. Reports DACL structure of a synthetic file.
+// Prints SID kinds, ACE types/flags/rights and icacls exit only.
+// Never prints user names, paths, or any token value.
+import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import * as acl from '../dist/src/hub/windows-acl.js';
+
+const kind = (sid) => (sid.startsWith('S-1-5-21') ? 'user' : sid);
+const dir = mkdtempSync(path.join(tmpdir(), 'dacl-diag-'));
+const file = path.join(dir, 'synthetic.tmp');
+try {
+  writeFileSync(file, 'synthetic-not-a-token', { mode: 0o600 });
+  const allowed = acl.allowedWindowsTokenSids();
+  console.log('ALLOWED_KINDS=' + allowed.map(kind).join(','));
+  console.log('NODE_VERSION=' + process.version);
+  const before = acl.readWindowsTokenAcl(file);
+  console.log('BEFORE protected=' + before.protected + ' count=' + before.entries.length);
+  before.entries.forEach((e, i) => console.log(
+    'BEFORE_ACE' + i + ' kind=' + kind(e.sid) + ' type=' + e.type + ' flags=' + e.flags +
+    ' rights=' + e.rights + ' inAllow=' + allowed.includes(e.sid)));
+  const args = acl.buildWindowsTokenProtectionArgs(file, before);
+  // Show only the shape of the plan: flags and SID kinds, not paths.
+  console.log('PLAN_SHAPE=' + args.slice(1).map((a) => (a.startsWith('*') ? '*' + kind(a.slice(1)) : a)).join(' '));
+  const system32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+  const r = spawnSync(system32, [file, ...args.slice(1)], { encoding: 'utf8' });
+  console.log('ICACLS_EXIT=' + r.status + ' err=' + (r.error ? 'spawn' : 'none'));
+  const out = ((r.stdout || '') + (r.stderr || '')).split(/\r?\n/)
+    .map((l) => l.replace(/[A-Za-z]:\\[^\s"]*/g, '<path>'))
+    .map((l) => l.replace(/S-1-5-21-[0-9-]+/g, '<user-sid>'))
+    .filter((l) => l.trim() !== '');
+  console.log('ICACLS_OUT_LINES=' + out.length);
+  out.slice(0, 12).forEach((l, i) => console.log('ICACLS_OUT' + i + '=' + l.replace(/[^\x20-\x7e]/g, '?')));
+  try {
+    acl.verifyWindowsTokenFile(file);
+    console.log('VERIFY=ok');
+  } catch (err) {
+    console.log('VERIFY=fail');
+  }
+  const after = acl.readWindowsTokenAcl(file);
+  console.log('AFTER protected=' + after.protected + ' count=' + after.entries.length + ' matches=' + acl.isAllowedWindowsTokenAcl(after));
+  after.entries.forEach((e, i) => console.log(
+    'AFTER_ACE' + i + ' kind=' + kind(e.sid) + ' type=' + e.type + ' flags=' + e.flags +
+    ' rights=' + e.rights + ' inAllow=' + allowed.includes(e.sid)));
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
