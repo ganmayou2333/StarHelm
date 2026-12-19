@@ -6,7 +6,7 @@ function Placeholder({ title, body, testId }: { title: string; body: string; tes
   return (
     <div className="sh-page-inner" data-testid={testId}>
       <span className="sh-placeholder-badge">{t('common.placeholderBadge')}</span>
-      <h1 className="sh-center-title">{title}</h1>
+      <h1 className="sh-center-title sh-page-title" tabIndex={-1}>{title}</h1>
       <p className="sh-reading">{body}</p>
     </div>
   );
@@ -29,7 +29,7 @@ export function SessionDetailPage() {
   return (
     <div className="sh-page-inner" data-testid="session-page">
       <span className="sh-placeholder-badge">{t('common.placeholderBadge')}</span>
-      <h1 className="sh-center-title">{t('page.session.title')}</h1>
+      <h1 className="sh-center-title sh-page-title" tabIndex={-1}>{t('page.session.title')}</h1>
       <div className="sh-card">
         <p className="sh-meta-row">
           <span className="sh-meta-label">{t('page.session.paramLabel')}</span>
@@ -48,7 +48,7 @@ export function NotFoundPage() {
   return (
     <div className="sh-page-inner" data-testid="not-found-page">
       <span className="sh-placeholder-badge">404</span>
-      <h1 className="sh-center-title">{t('page.notFound.title')}</h1>
+      <h1 className="sh-center-title sh-page-title" tabIndex={-1}>{t('page.notFound.title')}</h1>
       <p className="sh-reading">{t('page.notFound.body')}</p>
       <Link to="/" className="sh-nav-link" style={{ alignSelf: 'flex-start' }}>
         {t('page.notFound.home')}

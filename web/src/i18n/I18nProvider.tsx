@@ -10,8 +10,8 @@ import {
 import {
   DEFAULT_LOCALE,
   STORAGE_KEYS,
-  detectBrowserLocale,
-  parseLocalePreference,
+  SUPPORTED_LOCALES,
+  resolveLocalePreference,
   safeGetItem,
   safeSetItem,
   type Locale,
@@ -28,9 +28,10 @@ interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 function readInitialLocale(): Locale {
-  const stored = parseLocalePreference(safeGetItem(STORAGE_KEYS.locale));
-  if (stored) return stored;
-  return detectBrowserLocale(typeof navigator !== 'undefined' ? navigator.languages : []) ?? DEFAULT_LOCALE;
+  const stored = safeGetItem(STORAGE_KEYS.locale);
+  const languages = typeof navigator !== 'undefined' && Array.isArray(navigator.languages) ? navigator.languages : [];
+  const language = typeof navigator !== 'undefined' && typeof navigator.language === 'string' ? navigator.language : '';
+  return resolveLocalePreference(stored, languages, language, SUPPORTED_LOCALES, DEFAULT_LOCALE);
 }
 
 export function I18nProvider({ children }: { readonly children: ReactNode }) {

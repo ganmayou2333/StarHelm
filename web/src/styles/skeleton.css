@@ -455,6 +455,10 @@
   outline-offset: var(--chakra-spacing-ui-hair);
 }
 
+.sh-page-title:focus {
+  outline: none;
+}
+
 .sh-center-title {
   margin: 0;
   font-size: var(--chakra-font-sizes-ui-title);

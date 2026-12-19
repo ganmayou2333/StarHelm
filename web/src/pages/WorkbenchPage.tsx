@@ -50,7 +50,7 @@ export function WorkbenchPage() {
       </div>
       <div>
         <p className="sh-kicker">{t('shell.centerKicker')}</p>
-        <h1 className="sh-center-title">{t('shell.centerTitle')}</h1>
+        <h1 className="sh-center-title sh-page-title" tabIndex={-1}>{t('shell.centerTitle')}</h1>
         <p className="sh-reading sh-center-lead">{t('shell.centerLead')}</p>
       </div>
 

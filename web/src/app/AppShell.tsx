@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { IconAction } from '../components/ui/icon-action';
 import { AppDrawer } from '../components/ui/app-drawer';
 import { MenuIcon, PanelRightIcon, StarMark } from '../components/ui/icons';
@@ -29,7 +29,7 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-function SidebarContent() {
+function SidebarContent({ onNavigate }: { readonly onNavigate?: () => void }) {
   const { t } = useI18n();
   return (
     <>
@@ -40,13 +40,13 @@ function SidebarContent() {
       </div>
       <span className="sh-placeholder-badge">{t('app.placeholderBadge')}</span>
       <nav className="sh-nav" aria-label={t('nav.sessions')}>
-        <NavLink to="/" end className="sh-nav-link">
+        <NavLink to="/" end className="sh-nav-link" onClick={() => onNavigate?.()}>
           {t('nav.sessions')}
         </NavLink>
-        <NavLink to="/todos" className="sh-nav-link">
+        <NavLink to="/todos" className="sh-nav-link" onClick={() => onNavigate?.()}>
           {t('nav.todos')}
         </NavLink>
-        <NavLink to="/usage" className="sh-nav-link">
+        <NavLink to="/usage" className="sh-nav-link" onClick={() => onNavigate?.()}>
           {t('nav.usage')}
         </NavLink>
       </nav>
@@ -75,9 +75,15 @@ function WorkspaceContent() {
 
 export function AppShell() {
   const { t } = useI18n();
+  const location = useLocation();
   const narrow = useMediaQuery('(max-width: 960px)');
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(false);
+  const [focusPageRequest, setFocusPageRequest] = useState(0);
+  const leftTriggerRef = useRef<HTMLButtonElement>(null);
+  const rightTriggerRef = useRef<HTMLButtonElement>(null);
+  const leftNavPendingRef = useRef(false);
+  const handledFocusKeyRef = useRef('');
 
   useEffect(() => {
     if (!narrow) {
@@ -86,72 +92,117 @@ export function AppShell() {
     }
   }, [narrow]);
 
+  const openLeftDrawer = useCallback(() => {
+    setRightOpen(false);
+    leftNavPendingRef.current = false;
+    setLeftOpen(true);
+  }, []);
+
+  const openRightDrawer = useCallback(() => {
+    setLeftOpen(false);
+    setRightOpen(true);
+  }, []);
+
+  const handleLeftOpenChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) leftNavPendingRef.current = false;
+    setLeftOpen(nextOpen);
+  }, []);
+
+  const handleDrawerNavigate = useCallback(() => {
+    leftNavPendingRef.current = true;
+    setLeftOpen(false);
+    setFocusPageRequest((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    if (focusPageRequest === 0 || leftOpen) return;
+    const requestKey = focusPageRequest + ':' + location.key;
+    if (handledFocusKeyRef.current === requestKey) return;
+    let frame = 0;
+    let attempts = 0;
+    const tryFocus = () => {
+      const heading = document.querySelector<HTMLElement>('#main-content h1');
+      heading?.focus({ preventScroll: false });
+      if (document.activeElement === heading && heading?.closest('#main-content')) {
+        handledFocusKeyRef.current = requestKey;
+        return;
+      }
+      if (attempts < 60) {
+        attempts += 1;
+        frame = requestAnimationFrame(tryFocus);
+      }
+    };
+    frame = requestAnimationFrame(tryFocus);
+    return () => cancelAnimationFrame(frame);
+  }, [focusPageRequest, leftOpen, location.key]);
+
   return (
     <div className="sh-app" data-testid="app-shell">
       {!narrow ? (
-        <>
-          <aside className="sh-sidebar" aria-label={t('nav.projects')} data-testid="sidebar">
-            <SidebarContent />
-          </aside>
-          <div className="sh-center">
-            <header className="sh-glass sh-toolbar">
-              <div className="sh-toolbar-lead">
-                <StarMark size={17} />
-                <span className="sh-toolbar-title">{t('shell.centerTitle')}</span>
-              </div>
-              <div className="sh-toolbar-actions">
-                <span className="sh-toolbar-note">{t('brand.latin')}</span>
-              </div>
-            </header>
-            <main className="sh-center-body" id="main-content">
-              <Outlet />
-            </main>
-          </div>
-          <aside className="sh-panel" aria-label={t('nav.workspace')} data-testid="workspace-panel">
-            <WorkspaceContent />
-          </aside>
-        </>
-      ) : (
-        <div className="sh-center">
-          <header className="sh-glass sh-toolbar">
-            <div className="sh-toolbar-lead">
+        <aside className="sh-sidebar" aria-label={t('nav.projects')} data-testid="sidebar">
+          <SidebarContent />
+        </aside>
+      ) : null}
+
+      <div className="sh-center">
+        <header className="sh-glass sh-toolbar">
+          <div className="sh-toolbar-lead">
+            {narrow ? (
               <IconAction
+                ref={leftTriggerRef}
                 label={t('nav.openProjects')}
                 data-testid="open-left-drawer"
-                onClick={() => {
-                  setRightOpen(false);
-                  setLeftOpen(true);
-                }}
+                onClick={openLeftDrawer}
               >
                 <MenuIcon size={17} />
               </IconAction>
-              <span className="sh-toolbar-title">{t('shell.centerTitle')}</span>
-            </div>
-            <div className="sh-toolbar-actions">
+            ) : (
+              <StarMark size={17} />
+            )}
+            <span className="sh-toolbar-title">{t('shell.centerTitle')}</span>
+          </div>
+          <div className="sh-toolbar-actions">
+            {narrow ? (
               <IconAction
+                ref={rightTriggerRef}
                 label={t('nav.openWorkspace')}
                 data-testid="open-right-drawer"
-                onClick={() => {
-                  setLeftOpen(false);
-                  setRightOpen(true);
-                }}
+                onClick={openRightDrawer}
               >
                 <PanelRightIcon size={17} />
               </IconAction>
-            </div>
-          </header>
-          <main className="sh-center-body" id="main-content">
-            <Outlet />
-          </main>
+            ) : (
+              <span className="sh-toolbar-note">{t('brand.latin')}</span>
+            )}
+          </div>
+        </header>
+        <main className="sh-center-body" id="main-content">
+          <Outlet />
+        </main>
+      </div>
+
+      {!narrow ? (
+        <aside className="sh-panel" aria-label={t('nav.workspace')} data-testid="workspace-panel">
+          <WorkspaceContent />
+        </aside>
+      ) : null}
+
+      {narrow ? (
+        <>
           <AppDrawer
             open={leftOpen}
-            onOpenChange={setLeftOpen}
+            onOpenChange={handleLeftOpenChange}
             placement="start"
             title={t('nav.projects')}
             closeLabel={t('nav.close')}
             testId="left-drawer"
+            finalFocusEl={() =>
+              leftNavPendingRef.current
+                ? document.querySelector<HTMLElement>('#main-content h1')
+                : leftTriggerRef.current
+            }
           >
-            <SidebarContent />
+            <SidebarContent onNavigate={handleDrawerNavigate} />
           </AppDrawer>
           <AppDrawer
             open={rightOpen}
@@ -160,11 +211,12 @@ export function AppShell() {
             title={t('nav.workspace')}
             closeLabel={t('nav.close')}
             testId="right-drawer"
+            finalFocusEl={() => rightTriggerRef.current}
           >
             <WorkspaceContent />
           </AppDrawer>
-        </div>
-      )}
+        </>
+      ) : null}
     </div>
   );
 }

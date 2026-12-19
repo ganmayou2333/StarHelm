@@ -27,11 +27,48 @@ export const BOOT_PREFERENCE_CONFIG: BootPreferenceConfig = {
 };
 
 /**
- * Self-contained first-paint preference resolver. Its source is serialized into
- * web/skeleton/index.html by vite.skeleton.config.ts, so it must not reference
- * helpers outside this function.
+ * Shared language resolution used by both the first-paint script and I18nProvider.
+ * It is serialized into the inline boot script, so it must remain self-contained.
  */
-export function bootPreferences(config: BootPreferenceConfig): void {
+export function resolveLocalePreference(
+  stored: string | null | undefined,
+  languages: readonly string[] | null | undefined,
+  language: string | null | undefined,
+  supportedLocales: readonly Locale[],
+  defaultLocale: Locale,
+): Locale {
+  if (typeof stored === 'string' && (supportedLocales as readonly string[]).includes(stored)) {
+    return stored as Locale;
+  }
+  const candidates: string[] = [];
+  if (Array.isArray(languages) && languages.length > 0) {
+    for (let index = 0; index < languages.length; index += 1) candidates.push(String(languages[index]));
+  } else if (typeof language === 'string' && language.length > 0) {
+    candidates.push(language);
+  }
+  for (let index = 0; index < candidates.length; index += 1) {
+    const code = candidates[index].toLowerCase();
+    if (code === 'zh' || code.indexOf('zh-') === 0) return 'zh-CN';
+    if (code === 'en' || code.indexOf('en-') === 0) return 'en';
+  }
+  return defaultLocale;
+}
+
+/**
+ * Self-contained first-paint preference resolver. Its source is serialized into
+ * web/skeleton/index.html by vite.skeleton.config.ts; locale resolution is
+ * injected as the shared resolver argument so both phases cannot drift.
+ */
+export function bootPreferences(
+  config: BootPreferenceConfig,
+  localeResolver: (
+    stored: string | null | undefined,
+    languages: readonly string[] | null | undefined,
+    language: string | null | undefined,
+    supportedLocales: readonly Locale[],
+    defaultLocale: Locale,
+  ) => Locale,
+): void {
   const root = document.documentElement;
   let storage: Storage | null = null;
   try {
@@ -87,42 +124,30 @@ export function bootPreferences(config: BootPreferenceConfig): void {
   root.dataset.glass = reduce ? 'solid' : 'clear';
 
   const localeKey = config.keys.locale;
-  let storedLocale = read(localeKey);
-  if (storedLocale !== null && (config.locales as readonly string[]).indexOf(storedLocale) === -1) {
-    remove(localeKey);
-    storedLocale = null;
+  const storedLocale = read(localeKey);
+  let browsers: readonly string[] = [];
+  let browserLanguage = '';
+  try {
+    browsers = Array.isArray(navigator.languages) ? navigator.languages : [];
+    browserLanguage = typeof navigator.language === 'string' ? navigator.language : '';
+  } catch {
+    browsers = [];
+    browserLanguage = '';
   }
-  let locale = storedLocale ?? '';
-  if (locale === '') {
-    let languages: readonly string[] = [];
-    try {
-      languages =
-        Array.isArray(navigator.languages) && navigator.languages.length > 0
-          ? navigator.languages
-          : navigator.language
-            ? [navigator.language]
-            : [];
-    } catch {
-      languages = [];
-    }
-    locale = config.defaultLocale;
-    for (let index = 0; index < languages.length; index += 1) {
-      const code = String(languages[index]).toLowerCase();
-      if (code === 'zh' || code.indexOf('zh-') === 0) {
-        locale = 'zh-CN';
-        break;
-      }
-      if (code === 'en' || code.indexOf('en-') === 0) {
-        locale = 'en';
-        break;
-      }
-    }
-  }
+  const locale = localeResolver(storedLocale, browsers, browserLanguage, config.locales, config.defaultLocale);
+  if (storedLocale !== null && storedLocale !== locale) remove(localeKey);
   root.lang = locale;
 }
 
 export function createPreferenceBootScript(): string {
-  return '(' + bootPreferences.toString() + ')(' + JSON.stringify(BOOT_PREFERENCE_CONFIG) + ');';
+  const resolverSource = resolveLocalePreference.toString();
+  const bootSource = bootPreferences.toString();
+  return (
+    '(function(){\n' +
+    '  const resolveLocalePreference = ' + resolverSource + ';\n' +
+    '  (' + bootSource + ')(' + JSON.stringify(BOOT_PREFERENCE_CONFIG) + ', resolveLocalePreference);\n' +
+    '})();'
+  );
 }
 
 export function safeGetItem(key: string): string | null {
@@ -163,15 +188,10 @@ export function parseReduceTransparency(raw: string | null): boolean | null {
   return null;
 }
 
-export function detectBrowserLocale(languages?: readonly string[]): Locale {
-  const source = languages ?? (typeof navigator !== 'undefined' ? navigator.languages : []);
-  const list = Array.isArray(source) && source.length > 0 ? source : [];
-  for (const raw of list) {
-    const code = String(raw).toLowerCase();
-    if (code === 'zh' || code.startsWith('zh-')) return 'zh-CN';
-    if (code === 'en' || code.startsWith('en-')) return 'en';
-  }
-  return DEFAULT_LOCALE;
+export function detectBrowserLocale(languages?: readonly string[], language?: string): Locale {
+  const navLanguages = languages ?? (typeof navigator !== 'undefined' ? navigator.languages : []);
+  const navLanguage = language ?? (typeof navigator !== 'undefined' ? navigator.language : '');
+  return resolveLocalePreference(null, navLanguages, navLanguage, SUPPORTED_LOCALES, DEFAULT_LOCALE);
 }
 
 export function prefersReducedTransparency(): boolean {

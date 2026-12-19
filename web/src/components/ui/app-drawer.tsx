@@ -11,12 +11,28 @@ export interface AppDrawerProps {
   readonly closeLabel: string;
   readonly children: ReactNode;
   readonly testId?: string;
+  readonly finalFocusEl?: () => HTMLElement | null;
 }
 
-export function AppDrawer({ open, onOpenChange, placement, title, closeLabel, children, testId }: AppDrawerProps) {
+export function AppDrawer({
+  open,
+  onOpenChange,
+  placement,
+  title,
+  closeLabel,
+  children,
+  testId,
+  finalFocusEl,
+}: AppDrawerProps) {
   const sideClass = placement === 'start' ? 'sh-drawer-start' : 'sh-drawer-end';
   return (
-    <Drawer.Root open={open} onOpenChange={(details) => onOpenChange(details.open)} placement={placement} size="xs">
+    <Drawer.Root
+      open={open}
+      onOpenChange={(details) => onOpenChange(details.open)}
+      placement={placement}
+      size="xs"
+      finalFocusEl={finalFocusEl}
+    >
       <Portal>
         <Drawer.Backdrop bg="bg.scrim" />
         <Drawer.Positioner>
