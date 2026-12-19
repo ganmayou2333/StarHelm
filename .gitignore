@@ -14,5 +14,8 @@ web/package-lock.json
 # The prototype preview build is generated locally for gate checks.
 web/dist-prototype/
 
+# The skeleton build output is generated locally and is not committed.
+web/dist-skeleton/
+
 # StarHelm local test instances
 .starhelm/
