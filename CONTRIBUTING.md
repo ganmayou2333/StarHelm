@@ -16,6 +16,8 @@
 
 常规测试会跳过未配置的原生专项。交付时分别报告各套测试的通过、失败与跳过数；没有运行的路径标为未验证。
 
+目标为 `main` 的 PR（含 Draft）会触发 **PR CI** 工作流（`.github/workflows/pr-ci.yml`），在 Windows 和 Linux 上执行根目录与 web 的构建、类型检查，以及 `hub-static` 和 `hub-session-api` 两组定向回归。它只是基础构建检查，不替代上表的专项验证，也不运行真实 Agent 调用。
+
 ## 更新 Issue 与 PR
 
 接手、更新或关闭 Issue 按 [Issue 行动准则](docs/principles.md#6-issue-用来跟踪验收不只记录进度)执行。在 PR 中关联对应 Issue，说明改动范围、验证结果及未解决的风险。

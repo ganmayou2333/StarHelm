@@ -1,0 +1,218 @@
+name: PR CI
+
+# Runs on pull requests that target main, including drafts. The workflow uses
+# the pull_request event (not pull_request_target), so PR code never runs with
+# write permissions or repository secrets. Only trusted workflow code is
+# defined here; the PR's files are checked out and executed read-only. The
+# summary job only posts a PR comment and never checks out PR code.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke:
+    name: build-and-smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      # actions/checkout v7.0.1 (official, https://github.com/actions/checkout/releases/tag/v7.0.1)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # actions/setup-node v7.2.0 (official, https://github.com/actions/setup-node/releases/tag/v7.2.0)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build root
+        run: npm run build
+
+      - name: Install web dependencies
+        run: npm --prefix web install
+
+      - name: Web typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Web build
+        run: npm --prefix web run build
+
+      - name: Targeted regression tests
+        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js dist/test/hub-auth.test.js
+
+  summarize:
+    name: PR CI summary
+    needs: build-and-smoke
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      # actions/github-script v9.0.0 (official, https://github.com/actions/github-script/releases/tag/v9.0.0)
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          TRIGGER_EVENT: ${{ github.event_name }}
+          TRIGGER_ACTION: ${{ github.event.action }}
+          TESTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const runId = context.runId;
+            const runAttempt = context.runAttempt;
+            const runUrl = context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + runId;
+            const attemptUrl = runUrl + '/attempts/' + runAttempt;
+            const prNumber = context.payload.pull_request && context.payload.pull_request.number;
+            const headSha = process.env.TESTED_HEAD_SHA || '';
+            if (!prNumber || !headSha) {
+              console.log('No pull request number or tested head SHA; skipping CI summary.');
+              return;
+            }
+            const EXPECTED_PLATFORMS = ['ubuntu-latest', 'windows-latest'];
+            const BOT_LOGIN = 'github-actions[bot]';
+            const marker = '<!-- starhelm-pr-ci-summary:' + headSha + ' -->';
+            const trigger = (process.env.TRIGGER_EVENT || context.eventName) + (process.env.TRIGGER_ACTION ? ' (' + process.env.TRIGGER_ACTION + ')' : '');
+            const jobs = [];
+            for (let page = 1; ; page += 1) {
+              const response = await github.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, filter: 'latest', per_page: 100, page });
+              const pageJobs = response.data && Array.isArray(response.data.jobs) ? response.data.jobs : [];
+              jobs.push(...pageJobs);
+              if (pageJobs.length < 100) break;
+            }
+            const jobByPlatform = new Map();
+            for (const job of jobs) {
+              if (!job || typeof job.name !== 'string') continue;
+              const match = /^build-and-smoke \(([^)]+)\)$/.exec(job.name);
+              if (!match || !EXPECTED_PLATFORMS.includes(match[1])) continue;
+              if (!jobByPlatform.has(match[1])) jobByPlatform.set(match[1], job);
+            }
+            function failedStepsOf(job) {
+              if (!Array.isArray(job.steps)) return '';
+              return job.steps.filter((step) => step.conclusion === 'failure' || step.conclusion === 'timed_out').map((step) => step.name).join('、');
+            }
+            async function testCountsOf(job) {
+              if (job.status !== 'completed') return null;
+              try {
+                const response = await github.rest.actions.downloadJobLogsForWorkflowRun({ owner, repo, job_id: job.id });
+                let text = response.data;
+                if (typeof text !== 'string') {
+                  if (Buffer.isBuffer(text)) text = text.toString('utf8');
+                  else if (response.headers && typeof response.headers.location === 'string') {
+                    const logs = await fetch(response.headers.location);
+                    text = await logs.text();
+                  } else text = '';
+                }
+                if (typeof text !== 'string' || text === '') return null;
+                const clean = text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+                const total = /tests\s+(\d+)/.exec(clean);
+                if (!total) return null;
+                const passMatch = /pass\s+(\d+)/.exec(clean);
+                const failMatch = /fail\s+(\d+)/.exec(clean);
+                return { total: total[1], pass: passMatch ? passMatch[1] : '?', fail: failMatch ? failMatch[1] : '?' };
+              } catch (error) {
+                console.log('Could not read logs for job ' + job.name + ': ' + (error && error.message ? error.message : String(error)));
+                return null;
+              }
+            }
+            const rows = [];
+            const failedJobs = [];
+            const missingPlatforms = [];
+            const conclusions = [];
+            for (const platform of EXPECTED_PLATFORMS) {
+              const job = jobByPlatform.get(platform);
+              if (!job) {
+                missingPlatforms.push(platform);
+                conclusions.push('missing');
+                rows.push('| ' + platform + ' | missing | 日志计数不可用 | 预期作业缺失 |');
+                continue;
+              }
+              const conclusion = job.conclusion || job.status || 'unknown';
+              conclusions.push(conclusion);
+              const failedSteps = failedStepsOf(job);
+              if (conclusion === 'failure' || conclusion === 'timed_out') failedJobs.push({ platform, job });
+              const counts = await testCountsOf(job);
+              const countText = counts ? counts.total + ' 项（通过 ' + counts.pass + '，失败 ' + counts.fail + '）' : '日志计数不可用';
+              const detail = [];
+              if (failedSteps) detail.push('失败步骤：' + failedSteps);
+              detail.push('[作业](' + job.html_url + ')');
+              rows.push('| ' + platform + ' | ' + conclusion + ' | ' + countText + ' | ' + detail.join('；') + ' |');
+            }
+            let overall = 'success';
+            if (missingPlatforms.length > 0 || conclusions.some((conclusion) => conclusion !== 'success' && conclusion !== 'cancelled')) {
+              overall = 'failure';
+            } else if (conclusions.some((conclusion) => conclusion === 'cancelled')) {
+              overall = 'cancelled';
+            }
+            const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const currentHead = pr.data.head.sha;
+            let staleLine = '';
+            if (currentHead !== headSha) {
+              staleLine = '\n> ⚠️ 本次运行结束时 PR 当前 head 已为 `' + currentHead + '`；以下汇总只对应旧 head `' + headSha + '`，不适用于当前 head。\n';
+            }
+            const lines = [];
+            lines.push(marker);
+            lines.push('## PR CI 结果汇总');
+            lines.push('');
+            lines.push('- **受测 PR head SHA**：`' + headSha + '`');
+            lines.push('- **触发事件**：`' + trigger + '`（运行第 ' + runAttempt + ' 次尝试）');
+            lines.push('- **总体结论**：`' + overall + '`');
+            lines.push('- **Actions 运行**：' + runUrl);
+            lines.push('- **本次尝试**：第 ' + runAttempt + ' 次尝试 — ' + attemptUrl);
+            lines.push('- **预期平台**：`' + EXPECTED_PLATFORMS.join('`、`') + '`；缺少任一预期平台作业时，表中结论记为 `missing`，并按 `failure` 计入总体结论。');
+            lines.push('- **总体结论规则**：任一预期平台缺失、失败或为其他非 `success`/`cancelled` 结论时记为 `failure`；否则存在 `cancelled` 时记为 `cancelled`；全部预期平台均为 `success` 时记为 `success`（与作业返回顺序无关）。');
+            if (staleLine) lines.push(staleLine);
+            lines.push('');
+            lines.push('| 平台 | 作业结论 | 定向回归测试计数 | 失败步骤 / 作业链接 |');
+            lines.push('| --- | --- | --- | --- |');
+            for (const row of rows) lines.push(row);
+            if (missingPlatforms.length > 0) {
+              lines.push('');
+              lines.push('**缺失的预期平台作业**：');
+              for (const platform of missingPlatforms) {
+                lines.push('- ' + platform + '：未在本次运行中找到 `build-and-smoke (' + platform + ')` 作业（结论 `missing`，总体结论不能为 `success`）。');
+              }
+            }
+            if (failedJobs.length > 0) {
+              lines.push('');
+              lines.push('**失败作业链接**：');
+              for (const failed of failedJobs) lines.push('- ' + failed.platform + '：' + failed.job.html_url);
+            }
+            lines.push('');
+            lines.push('> 本汇总由 github-actions[bot] 根据本次 `PR CI` 运行结果自动发布，与 Lead 的正式审计记录相互独立。');
+            const body = lines.join('\n');
+            const comments = [];
+            for (let page = 1; ; page += 1) {
+              const response = await github.rest.issues.listComments({ owner, repo, issue_number: prNumber, per_page: 100, page });
+              comments.push(...response.data);
+              if (response.data.length < 100) break;
+            }
+            const existing = comments.find((comment) => {
+              const login = comment && comment.user && typeof comment.user.login === 'string' ? comment.user.login.toLowerCase() : '';
+              return login === BOT_LOGIN && typeof comment.body === 'string' && comment.body.includes(marker);
+            });
+            if (existing) {
+              const updated = await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+              console.log('Updated CI summary comment: ' + updated.data.html_url);
+            } else {
+              const created = await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+              console.log('Created CI summary comment: ' + created.data.html_url);
+            }
