@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, deleteSession, getSession, type RecyclePolicy } from '../api';
 import { describeUnconfirmedExit } from '../session-events';
 
@@ -24,9 +24,14 @@ export interface DeleteSessionProps {
   readonly onDeleted: () => void;
   /** The text of the button that opens the panel. */
   readonly label?: string;
+  /**
+   * When true the trigger renders as a plain quiet button (no danger styling)
+   * for use inside a MoreMenu panel.
+   */
+  readonly menuItem?: boolean;
 }
 
-export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSessionProps) {
+export function DeleteSession({ token, sessionId, onDeleted, label, menuItem }: DeleteSessionProps) {
   const [open, setOpen] = useState(false);
   const [policy, setPolicy] = useState<RecyclePolicy>('keep');
   const [busy, setBusy] = useState(false);
@@ -34,6 +39,22 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
   const [changes, setChanges] = useState<ReadonlyArray<{ status: string; path: string }>>([]);
   // What the delete does to the gate of the hub.
   const [warning, setWarning] = useState('');
+  // The confirm panel; focus moves here when it opens.
+  const panelRef = useRef<HTMLDivElement>(null);
+  // The trigger button; focus returns here on cancel.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // Move focus into the confirm panel as soon as it opens so keyboard users
+  // don't have to Tab all the way through the panel to reach its first action.
+  useEffect(() => {
+    if (!open) return;
+    requestAnimationFrame(() => {
+      const first = panelRef.current?.querySelector<HTMLElement>(
+        'button:not([disabled]), input, [tabindex]:not([tabindex="-1"])',
+      );
+      first?.focus();
+    });
+  }, [open]);
 
   // The evidence of the exit is read when the panel opens: the delete
   // does not lift the gate, and the person has to know that before the
@@ -83,7 +104,8 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
   if (!open) {
     return (
       <button
-        className="button button-danger"
+        ref={triggerRef}
+        className={menuItem ? 'button button-quiet more-menu-item' : 'button button-danger'}
         type="button"
         onClick={() => setOpen(true)}
       >
@@ -93,7 +115,7 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
   }
 
   return (
-    <div className="delete-panel" data-testid="delete-session-panel">
+    <div className="delete-panel" ref={panelRef} data-testid="delete-session-panel">
       <p className="delete-title">删除这个会话？</p>
       <p className="muted">工作树里有没提交的东西时，删除会被拒绝。</p>
       {warning && <p className="error">{warning}</p>}
@@ -129,7 +151,11 @@ export function DeleteSession({ token, sessionId, onDeleted, label }: DeleteSess
         <button className="button button-danger" type="button" disabled={busy} onClick={() => void remove()}>
           {busy ? '删除中…' : '确认删除'}
         </button>
-        <button className="button button-quiet" type="button" disabled={busy} onClick={() => setOpen(false)}>
+        <button className="button button-quiet" type="button" disabled={busy} onClick={() => {
+          setOpen(false);
+          // Return focus to the trigger so keyboard users can continue navigating.
+          requestAnimationFrame(() => triggerRef.current?.focus());
+        }}>
           取消
         </button>
       </div>

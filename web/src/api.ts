@@ -30,6 +30,7 @@ export interface SessionRow {
   readonly harness: string | null;
   readonly status: string;
   readonly workspace_path: string | null;
+  readonly workspace_repo_path?: string | null;
   readonly workspace_mode: string | null;
   readonly workspace_branch: string | null;
   readonly created_at: string;
@@ -88,6 +89,17 @@ export type RecyclePolicy = 'keep' | 'remove';
 
 /** The modes a session workspace can have. */
 export type WorkspaceMode = 'worktree' | 'directory';
+
+export type CreateSessionRequest = {
+  title: string;
+} & (
+  | { workspaceMode: 'worktree'; repoPath?: string }
+  | { workspaceMode: 'directory'; directoryPath: string }
+);
+
+export function createSession(token: string, request: CreateSessionRequest): Promise<{ session: SessionRow }> {
+  return apiRequest(token, '/api/sessions', { method: 'POST', body: request });
+}
 
 /** The request that points a session at another workspace. */
 export interface SwitchWorkspaceRequest {
