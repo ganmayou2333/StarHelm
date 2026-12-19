@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
@@ -92,17 +92,24 @@ function App() {
   const [defaultRepo, setDefaultRepo] = useState<string>('');
   const [blockers, setBlockers] = useState<ExitEvidence[]>([]);
   const [retrying, setRetrying] = useState(false);
+  // Only the newest read may write the connection, the sessions or the token
+  // state: a poll that answered later than a retry wins over the retry's
+  // stale refusal, and an old answer never replaces a newer list.
+  const requestSeq = useRef(0);
 
   const load = useCallback(async (value: string, silent = false) => {
+    const seq = ++requestSeq.current;
     if (!silent) setState('loading');
     try {
       const body = await listSessions(value);
+      if (seq !== requestSeq.current) return;
       setSessions(body.sessions);
       setDefaultRepo(body.defaults.repoPath ?? '');
       setBlockers(body.blockers);
       setDetail('');
       setState('ready');
     } catch (error) {
+      if (seq !== requestSeq.current) return;
       if (error instanceof ApiError && error.status === 401) {
         setState('unauthorized');
         return;

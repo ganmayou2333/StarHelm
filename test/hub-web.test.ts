@@ -131,7 +131,7 @@ test('the built application carries the actions of the session detail page', () 
   assert.match(text, /切换工作区/, 'the detail page can point a session at another workspace');
 });
 
-test('the built application carries the wall instruction entry and the offline notice', () => {
+test('the built application carries the wall instruction entry, its state copy and the offline notice', () => {
   const root = defaultWebRoot();
   if (!existsSync(path.join(root, 'index.html'))) {
     return;
@@ -144,6 +144,9 @@ test('the built application carries the wall instruction entry and the offline n
   assert.match(text, /这个会话没有在运行：先启动它，再发指令。/, 'a stopped session says to start it first');
   assert.match(text, /hub-offline/, 'the offline notice is rendered in the main column');
   assert.match(text, /中枢没有响应：它可能没有启动，或者网络断了。/, 'the offline notice is in words of the person');
+  assert.match(text, /正在读取会话，读完后才能选择会话。/, 'the instruction entry says it is reading the sessions');
+  assert.match(text, /无法读取会话：中枢可能没有启动，或者网络断了。/, 'an unreadable list is not called empty');
+  assert.match(text, /中枢未连接：下面是上一次读到的会话；连接恢复后再发送。/, 'the retained list is marked as not current');
 });
 
 test('the hub opens on the empty session wall and a deep link opens the detail page', { timeout: 180000 }, async (t) => {

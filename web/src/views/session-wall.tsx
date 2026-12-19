@@ -105,6 +105,20 @@ export function SessionWall({
   const canSendInstruction =
     !unauthorized && !sendingInstruction && instructionTarget !== null && instructionText.trim() !== '';
 
+  // The words of the instruction entry follow the state of the connection and
+  // of the read: an empty list means "no sessions" only after a successful read.
+  const instructionCopy = unauthorized
+    ? { placeholder: '连接后查看会话', hint: '连接中枢后才能发指令。' }
+    : loading
+      ? { placeholder: '正在读取会话…', hint: '正在读取会话，读完后才能选择会话。' }
+      : sessions.length === 0 && ready
+        ? { placeholder: '还没有会话', hint: '先新建一个会话，再给它发指令。' }
+        : sessions.length === 0
+          ? { placeholder: '无法读取会话', hint: '无法读取会话：中枢可能没有启动，或者网络断了。' }
+          : !ready
+            ? { placeholder: '选一个会话', hint: '中枢未连接：下面是上一次读到的会话；连接恢复后再发送。' }
+            : { placeholder: '选一个会话', hint: '只能发给运行中的会话；结果在会话详情的事件流里。' };
+
   async function create(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (submitting.current || !canCreate || !location.trim()) return;
@@ -274,7 +288,7 @@ export function SessionWall({
               }}
               disabled={sendingInstruction || unauthorized || sessions.length === 0}
             >
-              <option value="">{sessions.length === 0 ? '还没有会话' : '选一个会话'}</option>
+              <option value="">{instructionCopy.placeholder}</option>
               {sessions.map((session) => (
                 <option key={session.id} value={session.id}>
                   {(session.title || '未命名会话') + ' · ' + statusText(session.status)}
@@ -301,13 +315,7 @@ export function SessionWall({
             <button className="button button-primary" type="submit" disabled={!canSendInstruction}>
               {sendingInstruction ? '发送中…' : '发送'}
             </button>
-            <span className="muted">
-              {unauthorized
-                ? '连接中枢后才能发指令。'
-                : sessions.length === 0
-                  ? '先新建一个会话，再给它发指令。'
-                  : '只能发给运行中的会话；结果在会话详情的事件流里。'}
-            </span>
+            <span className="muted">{instructionCopy.hint}</span>
           </div>
           {instructionNotice !== '' && (
             <p className="error" role="alert" data-testid="wall-instruction-error">
