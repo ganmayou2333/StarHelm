@@ -44,9 +44,6 @@ jobs:
       - name: Build root
         run: npm run build
 
-      - name: Targeted regression tests
-        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js
-
       - name: Install web dependencies
         run: npm --prefix web install
 
@@ -55,3 +52,6 @@ jobs:
 
       - name: Web build
         run: npm --prefix web run build
+
+      - name: Targeted regression tests
+        run: node --test dist/test/hub-static.test.js dist/test/hub-session-api.test.js
