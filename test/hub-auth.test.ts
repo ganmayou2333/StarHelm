@@ -74,8 +74,8 @@ function currentUserSid(): string {
 let cachedAdministratorSid: string | undefined;
 
 /**
- * SID of the built-in Administrator account (RID 500). Win32 SDDL output names
- * this account LA, whereas icacls /save uses the full SID.
+ * SID of the built-in Administrator account (RID 500). Win32 SDDL can show
+ * this account as LA, while the expected DACL contains the full SID.
  */
 function administratorSid(): string {
   if (cachedAdministratorSid !== undefined) return cachedAdministratorSid;
