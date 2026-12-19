@@ -746,8 +746,8 @@ function Sidebar({
 
       <div className="sidebar-foot">
         <p className="hub-line">
-          <span className="status-dot status-done" aria-hidden="true" />
-          本机 Hub 已连接
+          <span className="status-dot" aria-hidden="true" />
+          原型 · 模拟会话
         </p>
         <div className="foot-actions">
           <AppearanceControl
