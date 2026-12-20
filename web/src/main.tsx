@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { ApiError, listSessions, type ExitEvidence, type SessionRow } from './api';
-import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
+import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE, WORKFLOW_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
 import { TodoCenter } from './views/todo-center';
 import { UsageQuotaBoard } from './views/usage-quota-board';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
+
+const WorkflowStudio = lazy(() => import('./views/workflow-studio'));
 
 /**
  * The shell of the hub.
@@ -138,8 +140,7 @@ function App() {
   }
 
   return (
-    <BrowserRouter>
-      <div className="app">
+    <div className="app">
         <ReminderWatcher token={token} unauthorized={state === 'unauthorized'} />
         <aside className="sidebar">
           <div className="brand"><span className="brand-mark" aria-hidden="true" />星枢</div>
@@ -231,12 +232,25 @@ function App() {
             />
           </Routes>
         </main>
-      </div>
-    </BrowserRouter>
+    </div>
   );
 }
 
 const container = document.getElementById('root');
 if (container) {
-  createRoot(container).render(<App />);
+  createRoot(container).render(
+    <BrowserRouter>
+      <Routes>
+        <Route
+          path={WORKFLOW_ROUTE}
+          element={
+            <Suspense fallback={<p role="status">正在打开工作流…</p>}>
+              <WorkflowStudio />
+            </Suspense>
+          }
+        />
+        <Route path="*" element={<App />} />
+      </Routes>
+    </BrowserRouter>,
+  );
 }

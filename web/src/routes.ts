@@ -20,6 +20,9 @@ export interface HubNavItem {
 /** The route of the todo centre. */
 export const TODO_ROUTE = '/todos';
 
+/** The route of the agent workflow canvas. */
+export const WORKFLOW_ROUTE = '/workflows';
+
 /**
  * The navigation of the hub.
  *
@@ -28,6 +31,7 @@ export const TODO_ROUTE = '/todos';
  */
 export const NAV_ITEMS: readonly HubNavItem[] = [
   { path: '/', label: '新建会话', end: true },
+  { path: WORKFLOW_ROUTE, label: 'Agent 工作流' },
   { path: TODO_ROUTE, label: '待办中心' },
   { path: '/usage', label: '额度与用量' },
 ];
