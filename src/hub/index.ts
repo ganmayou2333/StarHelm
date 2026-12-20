@@ -139,6 +139,8 @@ export type {
   WorkspaceRecycleResult,
   WorkspaceView,
 } from './workspace.js';
+export { HubTasks } from './tasks.js';
+export type { HubTaskResult, HubTasksOptions } from './tasks.js';
 export { EventBus } from './events.js';
 export type { EventBusOptions, EventListener, HubEvent, HubEventStore } from './events.js';
 export { SessionReason, SessionRuntime } from './session-runtime.js';

@@ -22,6 +22,7 @@ import {
   type HubReminderView,
 } from './reminders.js';
 import { hubTodos, TODO_LIMIT, type HubTodoView } from './todos.js';
+import type { HubTasks } from './tasks.js';
 import {
   createSessionWorkspace,
   describeSessionWorkspace,
@@ -76,6 +77,12 @@ export interface ApiDeps {
    * and the endpoints that need it say so when it is missing.
    */
   runtime?: SessionRuntime;
+  /**
+   * The controlled task service of the hub. The hub keeps it unset until a
+   * real controlled executor is configured (#118); task routes refuse
+   * instead of substituting a fake executor.
+   */
+  tasks?: HubTasks | undefined;
   /**
    * The directory Claude Code keeps its records in.
    *
@@ -193,7 +200,11 @@ function statusFor(code: string): number {
       return 401;
     case ErrorCode.HubForbidden:
       return 403;
+    case ErrorCode.HelmCallFailed:
+    case ErrorCode.ExecutorFailed:
+      return 502;
     case ErrorCode.HubNotFound:
+    case ErrorCode.TaskNotFound:
       return 404;
     case ErrorCode.HubMethodNotAllowed:
       return 405;
@@ -201,6 +212,8 @@ function statusFor(code: string): number {
       return 503;
     case ErrorCode.InvalidInput:
     case ErrorCode.ConfigInvalid:
+    case ErrorCode.HelmInvalidDraft:
+    case ErrorCode.HelmInvalidAcceptance:
     case ErrorCode.RepoNotGit:
     case ErrorCode.RepoNotFound:
     case ErrorCode.RepoNoCommit:
@@ -213,12 +226,27 @@ function statusFor(code: string): number {
     // The harness has no identity to act with: the person in front of the
     // screen has to log the harness in first.
     case ErrorCode.AdapterAuthRequired:
+    case ErrorCode.PermissionUnverified:
       return 403;
     // The request was understood but the state of the session says no: the
     // work tree holds work that was not committed, or the session is busy.
     case ErrorCode.WorktreeDirty:
     case ErrorCode.WorktreeMissing:
+    case ErrorCode.RepoDirty:
     case ErrorCode.TaskWrongState:
+    case ErrorCode.HelmRejected:
+    case ErrorCode.CheckFailed:
+    case ErrorCode.CheckEvidenceMissing:
+    case ErrorCode.EvidenceDrift:
+    case ErrorCode.ScopeViolation:
+    case ErrorCode.HistoryMutated:
+    case ErrorCode.BaselineDirty:
+    case ErrorCode.NoRequiredChecks:
+    case ErrorCode.TaskBusy:
+    case ErrorCode.ActiveTaskExists:
+    case ErrorCode.ApprovalRequired:
+    case ErrorCode.ApprovalMismatch:
+    case ErrorCode.LockUncertain:
     // A session whose exit was never confirmed blocks the new sessions:
     // the request was understood, but the state of the hub says no.
     case ErrorCode.ProcessUnconfirmed:
@@ -349,6 +377,99 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       claudeConfigDir: deps.claudeConfigDir,
     });
     return { status: 200, body: report };
+  }
+
+  if (path === '/api/tasks') {
+    if (method === 'GET') {
+      return { status: 200, body: { tasks: requireTasks(deps).list() } };
+    }
+    if (method === 'POST') {
+      const payload = parseJsonObject(request.body);
+      const idempotencyKey = headerOf(request, 'idempotency-key');
+      const created = await requireTasks(deps).create({
+        goal: payload.goal,
+        idempotencyKey,
+      });
+      return {
+        status: created.replayed ? 200 : 201,
+        body: { task: created.task, replayed: created.replayed },
+      };
+    }
+    throw methodNotAllowed(method);
+  }
+
+  if (path === '/api/tasks/recover') {
+    if (method !== 'POST') throw methodNotAllowed(method);
+    return { status: 200, body: { recovery: await requireTasks(deps).recover() } };
+  }
+
+  const taskMatch = /^\/api\/tasks\/([^/]+)(\/approve|\/reject|\/run|\/cancel|\/interruption\/resolve|\/cleanup|\/review|\/report)?$/.exec(
+    path,
+  );
+  if (taskMatch) {
+    const tasks = requireTasks(deps);
+    let taskId: string;
+    try {
+      taskId = decodeURIComponent(taskMatch[1] ?? '');
+    } catch {
+      fail(ErrorCode.InvalidInput, 'the task path contains invalid percent-encoding', {});
+    }
+    const action = taskMatch[2] ?? '';
+    if (action === '/approve') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      const payload = parseJsonObject(request.body);
+      const result = await tasks.approve(taskId, {
+        approvedBy: payload.approvedBy,
+        planHash: payload.planHash,
+      });
+      return { status: 200, body: result };
+    }
+    if (action === '/reject') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      const payload = parseJsonObject(request.body);
+      const result = await tasks.reject(taskId, {
+        rejectedBy: payload.rejectedBy,
+        reason: payload.reason,
+      });
+      return { status: 200, body: result };
+    }
+    if (action === '/run') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      return { status: 202, body: { task: await tasks.startRun(taskId) } };
+    }
+    if (action === '/cancel') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      const payload = parseJsonObject(request.body);
+      const result = await tasks.cancel(taskId, { reason: payload.reason });
+      return { status: 200, body: result };
+    }
+    if (action === '/interruption/resolve') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      const payload = parseJsonObject(request.body);
+      if (payload.confirmProcessesStopped !== true) {
+        fail(ErrorCode.InvalidInput, 'confirmProcessesStopped: true is required', {});
+      }
+      return { status: 200, body: { task: await tasks.resolveInterruption(taskId) } };
+    }
+    if (action === '/cleanup') {
+      if (method !== 'POST') throw methodNotAllowed(method);
+      const payload = parseJsonObject(request.body);
+      const cleanup = await tasks.cleanup(taskId, {
+        confirm: payload.confirm,
+        deleteBranch: payload.deleteBranch,
+      });
+      return { status: 200, body: { cleanup } };
+    }
+    if (action === '/review') {
+      if (method !== 'GET') throw methodNotAllowed(method);
+      return { status: 200, body: { review: await tasks.review(taskId) } };
+    }
+    if (action === '/report') {
+      if (method !== 'GET') throw methodNotAllowed(method);
+      return { status: 200, body: { report: await tasks.report(taskId) } };
+    }
+    if (method === 'GET') return { status: 200, body: { task: tasks.get(taskId) } };
+    throw methodNotAllowed(method);
   }
 
   const match = /^\/api\/sessions\/([^/]+)(\/events|\/exit\/acknowledge|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(
@@ -851,6 +972,28 @@ function parseEventRow(row: {
     created_at: row.created_at,
     expires_at: row.expires_at,
   };
+}
+
+function requireTasks(deps: ApiDeps): HubTasks {
+  const tasks = deps.tasks;
+  if (!tasks) {
+    fail(
+      ErrorCode.InvalidInput,
+      'this hub has no task service; controlled task execution is not configured',
+      {},
+    );
+  }
+  return tasks;
+}
+
+function headerOf(request: ApiRequest, name: string): string | undefined {
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(request.headers)) {
+    if (key.toLowerCase() === wanted && typeof value === 'string' && value.trim() !== '') {
+      return value.trim();
+    }
+  }
+  return undefined;
 }
 
 function requireWorkspaces(deps: ApiDeps): HubWorkspaces {

@@ -30,6 +30,7 @@ export const NAV_ITEMS: readonly HubNavItem[] = [
   { path: '/', label: '新建会话', end: true },
   { path: TODO_ROUTE, label: '待办中心' },
   { path: '/usage', label: '额度与用量' },
+  { path: '/tasks', label: '受控任务' },
 ];
 
 /**

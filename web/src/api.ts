@@ -1,6 +1,7 @@
 import { parseEventRow, type SessionEvent } from './session-events';
 import type { ReminderList, ReminderView } from './reminders';
 import type { TodoRequest, TodoView } from './todos';
+import { toHubTask, toHubTaskList, toHubTaskReview, type HubTask, type HubTaskReview } from './tasks';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
 import type {
   LocalUsageEntry,
@@ -118,9 +119,9 @@ export interface SwitchWorkspaceRequest {
 export async function apiRequest<T>(
   token: string,
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = { authorization: 'Bearer ' + token };
+  const headers: Record<string, string> = { authorization: 'Bearer ' + token, ...(init.headers ?? {}) };
   if (init.body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(path, {
     method: init.method ?? 'GET',
@@ -601,6 +602,109 @@ function asRecord(value: unknown): Record<string, unknown> {
 /** A number, when the value is one. */
 function numberOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** The controlled tasks of the hub (#119). */
+export async function listHubTasks(token: string): Promise<HubTask[]> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/tasks');
+  return toHubTaskList(body);
+}
+
+export async function getHubTask(token: string, taskId: string): Promise<HubTask> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/tasks/' + encodeURIComponent(taskId));
+  return toHubTask(body.task);
+}
+
+export async function createHubTask(
+  token: string,
+  goal: string,
+  idempotencyKey?: string,
+): Promise<{ task: HubTask; replayed: boolean }> {
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/tasks', {
+    method: 'POST',
+    body: { goal },
+    ...(idempotencyKey ? { headers: { 'idempotency-key': idempotencyKey } } : {}),
+  });
+  return { task: toHubTask(body.task), replayed: body.replayed === true };
+}
+
+export async function approveHubTask(
+  token: string,
+  taskId: string,
+  decision: { approvedBy: string; planHash: string },
+): Promise<{ task: HubTask; replayed: boolean }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/approve',
+    { method: 'POST', body: decision },
+  );
+  return { task: toHubTask(body.task), replayed: body.replayed === true };
+}
+
+export async function rejectHubTask(
+  token: string,
+  taskId: string,
+  decision: { rejectedBy: string; reason: string },
+): Promise<{ task: HubTask; replayed: boolean }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/reject',
+    { method: 'POST', body: decision },
+  );
+  return { task: toHubTask(body.task), replayed: body.replayed === true };
+}
+
+export async function runHubTask(token: string, taskId: string): Promise<{ task: HubTask }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/run',
+    { method: 'POST' },
+  );
+  return { task: toHubTask(body.task) };
+}
+
+export async function cancelHubTask(
+  token: string,
+  taskId: string,
+  reason?: string,
+): Promise<{ task: HubTask; replayed: boolean }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/cancel',
+    { method: 'POST', body: { reason: reason ?? '' } },
+  );
+  return { task: toHubTask(body.task), replayed: body.replayed === true };
+}
+
+export async function resolveHubTaskInterruption(token: string, taskId: string): Promise<{ task: HubTask }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/interruption/resolve',
+    { method: 'POST', body: { confirmProcessesStopped: true } },
+  );
+  return { task: toHubTask(body.task) };
+}
+
+export async function cleanupHubTask(
+  token: string,
+  taskId: string,
+  options: { confirm: true; deleteBranch?: boolean },
+): Promise<{ worktreeRemoved: boolean }> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/cleanup',
+    { method: 'POST', body: options },
+  );
+  const cleanup = (body.cleanup ?? {}) as Record<string, unknown>;
+  return { worktreeRemoved: cleanup.worktreeRemoved === true };
+}
+
+export async function getHubTaskReview(token: string, taskId: string): Promise<HubTaskReview> {
+  const body = await apiRequest<Record<string, unknown>>(
+    token,
+    '/api/tasks/' + encodeURIComponent(taskId) + '/review',
+  );
+  return toHubTaskReview(body.review);
 }
 
 /** Starts the harness of a session. */
