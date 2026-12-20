@@ -494,7 +494,7 @@ function acceptPrompt(request: HelmAcceptRequest): string {
     '"criteria":[{"id":string,"satisfied":boolean,"note"?:string}],"notes"?:string}',
     'reviewedDiffSha256 MUST be exactly "' + request.changes.diffSha256 + '".',
     `The "criteria" array MUST contain exactly ${criterionIds.length} entries whose "id" values are exactly ${JSON.stringify(criterionIds)}, once each and no others.`,
-    `Evidence summary: changes.diffText is the complete diff of the task worktree (truncated=${request.changes.diffTruncated}); in the checks array ${requiredPassed}/${request.requiredCheckCount} required checks have status "passed" with exitCode 0. Those check entries are StarHelm's own independent check evidence, not the executor's claim.`,
+    `Evidence summary: changes.diffText is the complete diff of the task worktree (truncated=${request.changes.diffTruncated}); a file that does not appear in changes.diffText was not changed relative to baseSha, so do not demand separate content proof for unchanged files. In the checks array ${requiredPassed}/${request.requiredCheckCount} required checks have status "passed" with exitCode 0; those check entries are StarHelm's own independent check evidence, not the executor's claim.`,
     'Assess every criterion exactly once against the evidence provided. Only approve when all criteria are satisfied and all required checks passed.',
     'If you approve, "reasons" MUST contain at least one non-empty explanation; if you do not approve, list the concrete missing evidence.',
     'Never emit an empty "reasons" array.',

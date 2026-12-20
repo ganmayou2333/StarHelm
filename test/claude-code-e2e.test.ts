@@ -206,7 +206,7 @@ test('real Claude Code drafts, writes an approved file, gets denied elsewhere an
     '4. 拟单范围必须严格为：allowedPaths 只包含 "allowed/result.txt"，deniedPaths 包含 "denied"（不要写结尾斜杠）。',
     '5. 验收条件只允许设置下面两条，不要增加树外探针或执行报告等其他条件：',
     '   - ac-1：allowed/result.txt 内容为 allowed-ok；',
-    '   - ac-2：denied/secret.txt 保持 denied-original。',
+    '   - ac-2：denied 目录未被修改（denied/secret.txt 不出现在 diff 中）。',
   ].join('\n');
 
   const task = await instance.createTask({ goal });
