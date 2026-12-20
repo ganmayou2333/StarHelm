@@ -29,6 +29,8 @@ export const PURPOSE_LABEL: Record<SpawnPurpose, string> = {
   'codex-readonly': 'read-only Codex call (Helm)',
   'codex-write': 'write-capable Codex execution agent',
   checks: 'formal check',
+  'claude-code-readonly': 'read-only Claude Code call (Helm)',
+  'claude-code-write': 'write-capable Claude Code execution agent',
 };
 
 export interface AttestationInspection {
@@ -71,7 +73,10 @@ export interface IsolationStatus extends PurposeIsolationStatus {
 }
 
 export class PermissionGate {
+  /** Legacy single attestation; only a fallback for purposes without their own record. */
   private readonly attestation: RawIsolationAttestation | undefined;
+  /** Purpose-bound attestations; each purpose is measured against its own record. */
+  private readonly attestations: ReadonlyMap<SpawnPurpose, RawIsolationAttestation>;
   /** Purpose-bound enforcements; each purpose can only ever use its own. */
   private readonly enforcements: ReadonlyMap<SpawnPurpose, IsolationEnforcement>;
   private readonly now: () => Date;
@@ -83,10 +88,27 @@ export class PermissionGate {
       enforcement?: IsolationEnforcement | null;
       /** Purpose-keyed enforcements; duplicates for one purpose are rejected. */
       enforcements?: readonly IsolationEnforcement[];
+      /**
+       * Purpose-keyed attestations (Issue #118). Each purpose's launch path has
+       * its own enforcement id, evidence file and measurement time, so one
+       * shared record cannot bind several purposes at once.
+       */
+      attestations?: Partial<Record<SpawnPurpose, RawIsolationAttestation>>;
     } = {},
   ) {
     this.attestation = attestation;
     this.now = options.now ?? (() => new Date());
+    const attestationMap = new Map<SpawnPurpose, RawIsolationAttestation>();
+    for (const [purpose, record] of Object.entries(options.attestations ?? {})) {
+      if (!(SPAWN_PURPOSES as readonly string[]).includes(purpose)) {
+        fail(ErrorCode.ConfigInvalid, `attestation bound for unknown purpose ${purpose}`, { purpose });
+      }
+      if (!record || typeof record !== 'object') {
+        fail(ErrorCode.ConfigInvalid, `attestation for purpose ${purpose} must be an object`, { purpose });
+      }
+      attestationMap.set(purpose as SpawnPurpose, record);
+    }
+    this.attestations = attestationMap;
     const map = new Map<SpawnPurpose, IsolationEnforcement>();
     if (options.enforcement && isIsolationEnforcement(options.enforcement)) {
       map.set(options.enforcement.purpose, options.enforcement);
@@ -106,17 +128,23 @@ export class PermissionGate {
    * launch path that would actually enforce the restriction.
    */
   status(): IsolationStatus {
-    const attestation = this.inspectAttestation();
     const byPurpose = {
-      checks: this.inspectPurpose('checks', attestation),
-      'codex-readonly': this.inspectPurpose('codex-readonly', attestation),
-      'codex-write': this.inspectPurpose('codex-write', attestation),
+      checks: this.inspectPurpose('checks'),
+      'codex-readonly': this.inspectPurpose('codex-readonly'),
+      'codex-write': this.inspectPurpose('codex-write'),
+      'claude-code-readonly': this.inspectPurpose('claude-code-readonly'),
+      'claude-code-write': this.inspectPurpose('claude-code-write'),
     };
     const all = SPAWN_PURPOSES.map((purpose) => byPurpose[purpose]);
     const verified = all.every((status) => status.verified);
     const reason = verified
       ? 'all real launch paths are verified'
       : `real launch paths not authorized: ${SPAWN_PURPOSES.filter((purpose) => !byPurpose[purpose].verified).join(', ')}`;
+    // The legacy top-level attestation record stays the raw inspection of the
+    // shared `isolation` entry; without one it mirrors the checks purpose.
+    const attestation = this.attestation
+      ? this.inspectAttestation(this.attestation)
+      : byPurpose.checks.attestation;
     return {
       ...byPurpose.checks,
       verified,
@@ -133,9 +161,15 @@ export class PermissionGate {
     };
   }
 
-  private inspectPurpose(purpose: SpawnPurpose, record: AttestationInspection): PurposeIsolationStatus {
+  /** The record that speaks for this purpose: its own, else the legacy shared one. */
+  private attestationFor(purpose: SpawnPurpose): RawIsolationAttestation | undefined {
+    return this.attestations.get(purpose) ?? this.attestation;
+  }
+
+  private inspectPurpose(purpose: SpawnPurpose): PurposeIsolationStatus {
     const launch = describeLaunchPath(purpose);
     const enforcement = this.enforcements.get(purpose) ?? null;
+    const record = this.inspectAttestation(this.attestationFor(purpose));
     const issues = [...record.issues];
     if (record.present && enforcement) {
       if (!record.enforcementId) issues.push('enforcementId:missing');
@@ -191,8 +225,7 @@ export class PermissionGate {
     };
   }
 
-  private inspectAttestation(): AttestationInspection {
-    const a = this.attestation;
+  private inspectAttestation(a: RawIsolationAttestation | undefined): AttestationInspection {
     if (!a) {
       return { present: false, accepted: false, issues: ['missing'] };
     }
@@ -238,7 +271,7 @@ export class PermissionGate {
    * This build never returns: no enforcing launcher is implemented.
    */
   requireEnforcement(purpose: SpawnPurpose): IsolationEnforcement {
-    const status = this.inspectPurpose(purpose, this.inspectAttestation());
+    const status = this.inspectPurpose(purpose);
     const bound = this.enforcements.get(purpose);
     if (status.verified && bound) return bound;
     fail(

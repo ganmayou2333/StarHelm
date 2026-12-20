@@ -184,6 +184,22 @@ await instance.readReport(task.id);                 // report.md + report.json
 - **不支持**：`node --test` 这类自带监督子进程的测试运行器在本机边界内跑不完（实测 60 s 与 10 s 两轮均在检查超时处被收止）。结果是**失败关闭**：任务 `failed` / `CHECK_FAILED`，检查记 `timed_out`，收据 `disposition=timeout`，绝不会悄悄算作通过。
 - **未验证**：真实项目的构建链（TS 编译、打包、外部工具链）需按项目各自实测后再纳入；未实测的工具链不要写进正式检查。
 
+## 受控 Claude Code（Issue #118）
+
+受控任务不经过普通会话的 ACP 适配器，也不复用普通会话的自动工具允许。`StarHelm.open({ configPath, claudeCode })` 让 Helm 拟单/验收（只读）与写入执行都通过各自经过验证的 Windows 启动路径，每次调用一个全新的一次性 CLI 进程：
+
+- `claudeCode.executable`：Claude Code CLI 的绝对路径（操作者已登录并授权的同一二进制）；提供 `claudeCode` 时不能再传 `helm`/`executor`。
+- 配置在仓库外同时提供 `claudeCodeReadonlyLaunchPath` 与 `claudeCodeWriteLaunchPath`，两段只接受 `windows-job-object-delegated-sandbox`，各自对应 `claude-code-readonly` / `claude-code-write` 用途；`checks` 仍用 `checksLaunchPath` 的 AppContainer。
+- 每个用途有独立 enforcementId、证据与测量时间，因此用 `isolationByPurpose` 按用途分别给出证明记录；旧 `isolation` 只作为未提供按用途记录时的兼容回退，仍必须与对应 enforcement 逐字段一致。未配置、用途不匹配、证明缺失或不匹配都在启动前拒绝（`PERMISSION_UNVERIFIED` / `CONFIG_INVALID`）。
+
+命令行固定为 `-p --restricted --strict-mcp-config --no-session-persistence --permission-mode manual --permission-prompts none --output-format json`，禁止 bypass/auto；只读调用 `--tools ""`（无工具）；写入调用 `--tools Read,Glob,Grep,Edit,Write --settings <按批准范围生成的权限规则>`，只允许 `scope.allowedPaths` 的 Write/Edit，并将 `scope.deniedPaths`、`.git/**`、`.claude/**` 显式拒绝。`--restricted` 会忽略用户、项目和本地 settings（含普通会话的 `permissions.allow`、hooks、MCP 配置）。
+
+模型通道与工具权限分开：宿主只从操作者 `~/.claude/settings.json` 的 `env` 读取固定白名单里的通道变量名（`CLAUDE_CODE_CHANNEL_ENV_ALLOWLIST`），通过启动器配置的 `envAllowlist` 转发；绝不写入参数或日志。执行器/检查日志、摘要与错误信息都经过脱敏。
+
+**边界如实标注**：Claude Code 两个用途采用 job-only（`windows-job-object-delegated-sandbox`）。StarHelm 以 Job 收敛进程树、保存与本次 `launchId` 绑定的退出收据；工作树写边界由 Claude Code 的 `--restricted` 文件工具边界与批准范围权限规则施加，报告边界标为 `agent-sandbox`，不宣称 AppContainer 文件系统隔离。正式必需检查仍由 StarHelm 独立启动（AppContainer），退出码与脱敏日志由核心采集；必需检查失败时任务失败，不进入人工审阅。正常停止会写绑定 `cancelled` 收据；宿主中断导致收据未闭合时，重启后任务标为 `interrupted` 并保留工作树，未确认退出阻断新任务、清理和人工解除，直到证据可确认。
+
+真实账户回归由 `test/claude-code-e2e.test.ts` 覆盖，仅在操作者设置 `STARHELM_CLAUDE_*` 环境变量后运行；未设置时跳过。替身与拒绝路径回归见 `test/claude-code.test.ts`。验收入口见 [Windows 开发与验收](docs/windows-development.md)。
+
 ## 流程与状态机
 
 ```
@@ -241,15 +257,16 @@ preparing ──> awaiting_approval ──> approved ──> running ──> che
 
 worktree 不是沙箱。真实执行必须**默认拒绝**，而且证明文件不能代替隔离：
 
-- 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过同用途的 `spawn` 启动进程。检查、Codex 只读、Codex 受限写入分别校验和报告；其中一条启用不会自动授权另外两条。配置文件和普通对象不能注册启动器。
+- 隔离被建模为**启动路径属性**，不是配置属性。`PermissionGate.requireEnforcement()` 返回一个带私有 brand 的 `IsolationEnforcement`，真实适配器只能通过同用途的 `spawn` 启动进程。检查、Codex 只读、Codex 受限写入、Claude Code 只读与 Claude Code 受限写入分别校验和报告；其中一条启用不会自动授权其他用途。`isolationByPurpose` 按用途分别绑定证明记录，每个用途的 enforcementId、机制、证据与测量时间都要逐字段匹配。配置文件和普通对象不能注册启动器。
 - `isolation` 证明文件只记录“有人在某台机器上测量过某个机制”，最多只能支持一个**已绑定且已实现**的 enforcement。没有为某个用途给出启动器配置时，该用途不装运，即使证明文件、`enforcementId`、证据内容全部完整，真实 Codex 与正式检查仍以 `PERMISSION_UNVERIFIED` 拒绝启动（回归测试会让检查命令写一个 marker 文件，并断言文件不存在）。`codex-write` 没有配置入口，因此始终拒绝。
-- `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
+- `LocalCheckExecutor`、`CodexCliExecutor`、`CodexCliHelm`、`ClaudeCodeExecutor`、`ClaudeCodeHelm` 在创建日志、构造参数之前就调用闸门；代码中不再保留普通 `child_process.spawn` 路径。
 - 没有“全权限/关闭沙箱/退回普通子进程/强制放行”的降级开关。普通测试中的 fake（`src/testing/fakes.ts`）不提供隔离；Windows 固定夹具在测试适配器中施加隔离，但不经过这三条生产启动路径。
 - Codex 参数集中构造：只读调用 `--sandbox read-only`；写入调用 `--sandbox workspace-write` 且附加 `sandbox_workspace_write.network_access=false`，明确区分“Codex 可以连模型服务”与“代理运行的命令可以联网”。危险参数（如 `--dangerously-bypass-approvals-and-sandbox`）会被直接拒绝。
+- Claude Code 参数同样集中构造（见「受控 Claude Code」）：固定 `--restricted`、严格 MCP 配置、无会话持久化、manual 权限模式与 `--permission-prompts none`，不允许 bypass/auto 或借用普通会话设置里的权限允许；写入规则只从已批准 scope 生成。
 
 ## 尚未接通 / 需要 Windows 实测
 
-1. **生产隔离启动路径**：仓库已提供[可单独安装和验证的 Windows 启动器](src/windows-launcher/README.md)。`checks` 与 `codex-readonly` 已有配置入口并在本机实测通过，但都需要操作者自行安装、验证并填写配置；启动器、固定夹具或证明文件都不能让任一生产用途自动放行。`codex-write` 仍未接入。
+1. **生产隔离启动路径**：仓库已提供[可单独安装和验证的 Windows 启动器](src/windows-launcher/README.md)。`checks`、`codex-readonly`、`claude-code-readonly` 与 `claude-code-write` 已有配置入口并在本机实测通过（Claude Code 受控入口尚未接入 Hub，#119 跟进），但都需要操作者自行安装、验证并填写配置；启动器、固定夹具或证明文件都不能让任一生产用途自动放行。`codex-write` 仍未接入。
 2. **真实 Codex CLI**：`CodexCliHelm` / `CodexCliExecutor` 已按 codex-cli `0.172.0` 的实测输出校准（`--json` 是 JSONL 事件流，答案在最后一个 `agent_message`）。AppContainer 路线被上游 `openai/codex#45871` 阻断，当前可用的只有 job-only + Codex 自身 `unelevated` 沙箱的候选配置，其只读边界由 Codex 承担、报告标注为 `agent-sandbox`，仍需操作者签收。
 3. **通用 Windows 检查**：已有 [AppContainer + Job Object 实验记录](experiments/windows-isolation/README.md)；真实工具链的支持范围见上文「正式检查的工具链范围（v0.1 实测口径）」，`node --test` 与 `npm` 包装器仍需专门的启动策略才能纳入。
 4. **进程树退出边界**：Windows 测试适配器绑定启动器写入的 Job 完成凭据；启动器崩溃且凭据缺失时，即使 PID 已消失，仍阻止新任务和工作树清理。默认路径仍不能用 `taskkill /T /F` 或 PID 探测证明整棵进程树退出。生产需要独立监督器或等效机制提供可恢复的退出证明。
@@ -277,6 +294,7 @@ scripts/install-windows-launcher.ps1  发布、安装并校验启动器
   checks.ts      独立正式检查执行器（默认，受闸门保护）
   check-completion.ts  校验 Windows 实验启动器的 Job 完成凭据
   codex.ts       真实 Codex 适配器（受闸门保护，尚未实测）
+  claude-code.ts 受控 Claude Code Helm / 执行器（Issue #118，受闸门保护）
   report.ts      报告模型与 Markdown 渲染
   testing/fakes.ts 确定性测试替身
 src/hub/         v1 宿主：配置与鉴权、SQLite 迁移与 store、HTTP API、事件总线、
@@ -302,6 +320,7 @@ test/            真实临时仓库上的端到端测试
 - 真实子进程崩溃：`interrupted`、不重派、存活子进程阻塞、确认退出后解除
 - 清理拒绝未保存改动、保留报告、显式删分支
 - Codex 参数边界、真实子进程存活与树杀
+- 受控 Claude Code：参数/权限规则边界、无闸门与用途边界不足拒绝、按用途 attestation、日志与通道秘密脱敏、监督通道停止、未确认收据跨重启阻断；真实账户 env-gated 回归覆盖批准写入、越界拒绝、独立检查与失败阻断、正常停止
 
 ## 贡献与致谢
 

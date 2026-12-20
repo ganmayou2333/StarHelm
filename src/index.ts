@@ -59,6 +59,21 @@ export {
   normalizeConfig,
 } from './config.js';
 export type { CheckConfig, LimitsConfig, RawIsolationAttestation, StarHelmConfig } from './config.js';
+export {
+  buildClaudeCodeArgs,
+  buildClaudeCodeSettings,
+  CLAUDE_CODE_CHANNEL_ENV_ALLOWLIST,
+  ClaudeCodeExecutor,
+  ClaudeCodeHelm,
+  extractClaudeStructuredAnswer,
+  readClaudeChannelEnv,
+  redactClaudeOutput,
+} from './claude-code.js';
+export type {
+  ClaudeCodeCliOptions,
+  ClaudeCodeMode,
+  ClaudeCodePermissionSettings,
+} from './claude-code.js';
 export { ErrorCode, StarHelmError, isStarHelmError } from './errors.js';
 export type { ErrorCodeValue } from './errors.js';
 export { isTerminal, TERMINAL_STATUSES, TRANSITIONS } from './state.js';

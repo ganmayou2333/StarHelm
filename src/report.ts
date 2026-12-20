@@ -308,6 +308,8 @@ export function renderReportMarkdown(model: ReportModel): string {
     checks: '正式检查',
     'codex-readonly': 'Codex 验收与拟单（只读）',
     'codex-write': 'Codex 执行（受限写入）',
+    'claude-code-readonly': 'Claude Code 验收与拟单（只读）',
+    'claude-code-write': 'Claude Code 执行（受限写入）',
   } as const;
   for (const purpose of Object.keys(permissionLabels) as (keyof typeof permissionLabels)[]) {
     const posture = model.permissions.byPurpose[purpose];

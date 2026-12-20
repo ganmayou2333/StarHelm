@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ErrorCode, fail } from './errors.js';
+import { SPAWN_PURPOSES, type SpawnPurpose } from './isolation.js';
 
 /**
  * Formal checks come from a local configuration file that lives OUTSIDE the
@@ -64,9 +65,19 @@ export interface StarHelmConfig {
   checks: CheckConfig[];
   limits: LimitsConfig;
   isolation?: RawIsolationAttestation;
+  /**
+   * 按用途各自的边界证明（Issue #118）。每个用途的启动路径都有独立的
+   * enforcementId / evidencePath / measuredAt，因此需要独立的证明记录；
+   * 旧的 `isolation` 字段继续作为未指定用途时的兼容回退。
+   */
+  isolationByPurpose?: Partial<Record<SpawnPurpose, RawIsolationAttestation>>;
   checksLaunchPath?: ChecksLaunchPathConfig;
   /** codex-readonly 用途的独立启动路径（Issue #5）：与 checks 用途互相独立。 */
   codexReadonlyLaunchPath?: ChecksLaunchPathConfig;
+  /** Claude Code 只读 Helm（草稿与验收）用途的独立启动路径（Issue #118）。 */
+  claudeCodeReadonlyLaunchPath?: ChecksLaunchPathConfig;
+  /** Claude Code 受控写入执行用途的独立启动路径（Issue #118）。 */
+  claudeCodeWriteLaunchPath?: ChecksLaunchPathConfig;
   configPath?: string;
 }
 
@@ -186,27 +197,27 @@ function parseLimits(raw: unknown): LimitsConfig {
   return limits;
 }
 
-function parseIsolation(raw: unknown): RawIsolationAttestation | undefined {
+function parseIsolation(raw: unknown, field = 'isolation'): RawIsolationAttestation | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    configError('config field "isolation" must be an object');
+    configError(`config field "${field}" must be an object`);
   }
   const input = raw as Record<string, unknown>;
-  const mechanism = requireString(input.mechanism, 'isolation.mechanism', 100);
-  const verifiedAt = requireString(input.verifiedAt, 'isolation.verifiedAt', 100);
+  const mechanism = requireString(input.mechanism, `${field}.mechanism`, 100);
+  const verifiedAt = requireString(input.verifiedAt, `${field}.verifiedAt`, 100);
   if (Number.isNaN(Date.parse(verifiedAt))) {
-    configError('isolation.verifiedAt must be an ISO timestamp', { verifiedAt });
+    configError(`${field}.verifiedAt must be an ISO timestamp`, { verifiedAt });
   }
-  const verifiedBy = requireString(input.verifiedBy, 'isolation.verifiedBy', 200);
-  const evidencePath = requireString(input.evidencePath, 'isolation.evidencePath', 4096);
+  const verifiedBy = requireString(input.verifiedBy, `${field}.verifiedBy`, 200);
+  const evidencePath = requireString(input.evidencePath, `${field}.evidencePath`, 4096);
   if (!path.isAbsolute(evidencePath)) {
-    configError('isolation.evidencePath must be absolute', { evidencePath });
+    configError(`${field}.evidencePath must be absolute`, { evidencePath });
   }
-  const enforcementId = optionalString(input.enforcementId, 'isolation.enforcementId', 100);
+  const enforcementId = optionalString(input.enforcementId, `${field}.enforcementId`, 100);
   if (enforcementId !== undefined && enforcementId.trim() === '') {
-    configError('isolation.enforcementId must not be empty when provided');
+    configError(`${field}.enforcementId must not be empty when provided`);
   }
-  const notes = optionalString(input.notes, 'isolation.notes', 2000);
+  const notes = optionalString(input.notes, `${field}.notes`, 2000);
   return {
     mechanism,
     verifiedAt,
@@ -215,6 +226,28 @@ function parseIsolation(raw: unknown): RawIsolationAttestation | undefined {
     ...(enforcementId === undefined ? {} : { enforcementId }),
     ...(notes === undefined ? {} : { notes }),
   };
+}
+
+/**
+ * Per-purpose attestations. Unknown purpose names are rejected instead of being
+ * silently ignored, so a typo can never look like "not configured yet".
+ */
+function parseIsolationByPurpose(
+  raw: unknown,
+): Partial<Record<SpawnPurpose, RawIsolationAttestation>> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    configError('config field "isolationByPurpose" must be an object');
+  }
+  const result: Partial<Record<SpawnPurpose, RawIsolationAttestation>> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(SPAWN_PURPOSES as readonly string[]).includes(key)) {
+      configError(`isolationByPurpose has an unknown purpose "${key}"`, { purpose: key });
+    }
+    const parsed = parseIsolation(value, `isolationByPurpose.${key}`);
+    if (parsed !== undefined) result[key as SpawnPurpose] = parsed;
+  }
+  return Object.keys(result).length === 0 ? undefined : result;
 }
 
 /** Resolves an existing, absolute file path for a config field. */
@@ -249,6 +282,10 @@ const CODEX_LAUNCH_MECHANISMS = [
   'windows-appcontainer-token',
   'windows-job-object-delegated-sandbox',
 ] as const;
+// Claude Code needs the user's model-channel environment and its own file-tool
+// confinement (`--restricted`) / permission rules; StarHelm confines the job
+// and records the launch receipt, while the payload's tool boundary is delegated.
+const CLAUDE_CODE_LAUNCH_MECHANISMS = ['windows-job-object-delegated-sandbox'] as const;
 
 function parseChecksLaunchPath(
   raw: unknown,
@@ -265,12 +302,12 @@ function parseChecksLaunchPath(
   if (!allowed.includes(mechanism)) {
     configError(`${field}.mechanism must be one of ${allowed.join(', ')}`, { mechanism });
   }
-  const launcherPath = resolveFile(input.launcherPath, 'checksLaunchPath.launcherPath');
-  const configPath = resolveFile(input.configPath, 'checksLaunchPath.configPath');
-  const manifestPathRaw = optionalString(input.manifestPath, 'checksLaunchPath.manifestPath', 4096);
+  const launcherPath = resolveFile(input.launcherPath, `${field}.launcherPath`);
+  const configPath = resolveFile(input.configPath, `${field}.configPath`);
+  const manifestPathRaw = optionalString(input.manifestPath, `${field}.manifestPath`, 4096);
   const manifestPath = manifestPathRaw === undefined ? undefined : path.resolve(manifestPathRaw);
   if (manifestPath !== undefined && !path.isAbsolute(manifestPath)) {
-    configError('checksLaunchPath.manifestPath must be absolute', { manifestPath });
+    configError(`${field}.manifestPath must be absolute`, { manifestPath });
   }
   // The trusted snapshot must live outside the target repository; a launcher or
   // config inside the repo could be rewritten by the very tasks it confines.
@@ -280,11 +317,11 @@ function parseChecksLaunchPath(
     ['manifestPath', manifestPath],
   ] as const) {
     if (target !== undefined && isPathInside(repoPath, target)) {
-      configError(`checksLaunchPath.${label} must live outside the target repository`, { path: target });
+      configError(`${field}.${label} must live outside the target repository`, { path: target });
     }
   }
-  const timeoutMs = optionalInt(input.timeoutMs, 'checksLaunchPath.timeoutMs', 1000);
-  const verifyTimeoutMs = optionalInt(input.verifyTimeoutMs, 'checksLaunchPath.verifyTimeoutMs', 1000);
+  const timeoutMs = optionalInt(input.timeoutMs, `${field}.timeoutMs`, 1000);
+  const verifyTimeoutMs = optionalInt(input.verifyTimeoutMs, `${field}.verifyTimeoutMs`, 1000);
   return {
     mechanism: mechanism as ChecksLaunchPathConfig['mechanism'],
     launcherPath,
@@ -344,9 +381,16 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
 
   const limits = parseLimits(input.limits);
   const isolation = parseIsolation(input.isolation);
+  const isolationByPurpose = parseIsolationByPurpose(input.isolationByPurpose);
   const checksLaunchPath = parseChecksLaunchPath(input.checksLaunchPath, repoPath);
   const codexReadonlyLaunchPath = parseChecksLaunchPath(
     input.codexReadonlyLaunchPath, repoPath, 'codexReadonlyLaunchPath', CODEX_LAUNCH_MECHANISMS,
+  );
+  const claudeCodeReadonlyLaunchPath = parseChecksLaunchPath(
+    input.claudeCodeReadonlyLaunchPath, repoPath, 'claudeCodeReadonlyLaunchPath', CLAUDE_CODE_LAUNCH_MECHANISMS,
+  );
+  const claudeCodeWriteLaunchPath = parseChecksLaunchPath(
+    input.claudeCodeWriteLaunchPath, repoPath, 'claudeCodeWriteLaunchPath', CLAUDE_CODE_LAUNCH_MECHANISMS,
   );
 
   return {
@@ -356,8 +400,11 @@ export function normalizeConfig(raw: unknown, options: { configPath?: string } =
     checks,
     limits,
     ...(isolation === undefined ? {} : { isolation }),
+    ...(isolationByPurpose === undefined ? {} : { isolationByPurpose }),
     ...(checksLaunchPath === undefined ? {} : { checksLaunchPath }),
     ...(codexReadonlyLaunchPath === undefined ? {} : { codexReadonlyLaunchPath }),
+    ...(claudeCodeReadonlyLaunchPath === undefined ? {} : { claudeCodeReadonlyLaunchPath }),
+    ...(claudeCodeWriteLaunchPath === undefined ? {} : { claudeCodeWriteLaunchPath }),
     ...(options.configPath ? { configPath: path.resolve(options.configPath) } : {}),
   };
 }

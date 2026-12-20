@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 
-export const SPAWN_PURPOSES = ['checks', 'codex-readonly', 'codex-write'] as const;
+export const SPAWN_PURPOSES = ['checks', 'codex-readonly', 'codex-write', 'claude-code-readonly', 'claude-code-write'] as const;
 export type SpawnPurpose = (typeof SPAWN_PURPOSES)[number];
 
 /**
@@ -147,6 +147,8 @@ const launchPaths: { -readonly [K in SpawnPurpose]: LaunchPathStatus } = {
   checks: unshipped(),
   'codex-readonly': unshipped(),
   'codex-write': unshipped(),
+  'claude-code-readonly': unshipped(),
+  'claude-code-write': unshipped(),
 };
 
 export function shipLaunchPath(purpose: SpawnPurpose): void {

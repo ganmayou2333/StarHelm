@@ -55,7 +55,7 @@ internal sealed record VerifyResult(
 
 internal static class ConfigLoader
 {
-  private static readonly string[] Purposes = ["checks", "codex-readonly", "codex-write"];
+  private static readonly string[] Purposes = ["checks", "codex-readonly", "codex-write", "claude-code-readonly", "claude-code-write"];
   private const string Mechanism = "windows-appcontainer-token";
   /// <summary>Job-only mode: process containment, sandbox delegated to the payload.</summary>
   internal const string DelegatedMechanism = "windows-job-object-delegated-sandbox";

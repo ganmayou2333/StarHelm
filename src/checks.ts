@@ -4,6 +4,7 @@ import type { CheckExecutor, CheckRunContext, CheckRunResult } from './agents.js
 import { commandLineOf, type CheckConfig } from './config.js';
 import { messageOf } from './errors.js';
 import { requestCancelLaunch } from './windows-launcher.js';
+import { redact } from './hub/adapters/claude-code/redact.js';
 import type { PermissionGate } from './permissions.js';
 import type { ProcessControl, ProcessRegistry } from './processes.js';
 
@@ -55,7 +56,7 @@ export class LocalCheckExecutor implements CheckExecutor {
     const startedAt = this.now();
     const log = createWriteStream(context.logPath, { flags: 'w' });
     const write = (text: string): void => {
-      if (!log.destroyed) log.write(text);
+      if (!log.destroyed) log.write(redact(text));
     };
     write('# StarHelm formal check\n');
     write(`# id: ${check.id}\n`);

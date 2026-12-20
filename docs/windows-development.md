@@ -114,6 +114,25 @@ npm run starhelm -- hub --no-open
 
 浏览器使用终端给出的本机地址，令牌存于 Hub 数据目录。分享日志前只保留脱敏结果。
 
+## 受控 Claude Code 验收（Issue #118）
+
+受控 Claude Code 真实回归 `dist/test/claude-code-e2e.test.ts` 只在操作者显式提供三个用途的已安装启动器快照与真实 CLI 路径时运行；未设置以下变量时整组跳过（替身与拒绝路径回归 `dist/test/claude-code.test.js` 不受影响）：
+
+- `STARHELM_CLAUDE_CHECKS_LAUNCHER` / `STARHELM_CLAUDE_CHECKS_MANIFEST` / `STARHELM_CLAUDE_CHECKS_CONFIG`
+- `STARHELM_CLAUDE_READONLY_LAUNCHER` / `STARHELM_CLAUDE_READONLY_MANIFEST` / `STARHELM_CLAUDE_READONLY_CONFIG`
+- `STARHELM_CLAUDE_WRITE_LAUNCHER` / `STARHELM_CLAUDE_WRITE_MANIFEST` / `STARHELM_CLAUDE_WRITE_CONFIG`
+- `STARHELM_CLAUDE_CLI`（绝对路径的 Claude Code CLI）
+- `STARHELM_CLAUDE_SNAPSHOT_ROOT`（位于启动器 `allowedRoots` 内的受信任目录）
+
+```powershell
+npm run build
+$env:STARHELM_CLAUDE_CLI = 'C:\path\to\claude.exe'
+# ...其余 STARHELM_CLAUDE_* 指向三个用途各自的安装快照
+node --test dist/test/claude-code-e2e.test.js
+```
+
+覆盖：真实拟单 → 人工批准 → 受控写入（允许文件写出，工作树内未获准文件与树外探针写入被拒且内容不变）→ StarHelm 独立必需检查 → 真实验收；必需检查失败时不进入人工审阅且日志脱敏；正常停止写入绑定 `cancelled` 收据；用途不匹配或边界证据不足在任何启动之前拒绝。真实宿主中断（强制结束宿主进程树后重启仍保留阻塞）由实机验收脚本验证，结果记入 [Issue #118 验收记录](acceptance/issue-118-controlled-claude-code.md)。
+
 ## 验收记录
 
 保存受测提交、Windows 与 Node.js 版本、桥接版本、脱敏配置标识、每个场景的验证命令、结果与证据路径。分别记录普通回归、桥接冒烟和正式端到端验收。遇到环境错误、失败或跳过时记下受影响的场景、原因及下一步。历史对话用人工构造的本地记录做回归夹具，单独验证真实允许的数据来源。

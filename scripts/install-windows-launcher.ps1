@@ -35,7 +35,7 @@ param(
   [string[]] $AllowedRoot = @(),
 
   [string[]] $Executable = @(),
-  [ValidateSet('checks', 'codex-readonly', 'codex-write')][string] $Purpose = 'checks',
+  [ValidateSet('checks', 'codex-readonly', 'codex-write', 'claude-code-readonly', 'claude-code-write')][string] $Purpose = 'checks',
   [string[]] $Capability = @(),
   [string[]] $EnvAllowlist = @(),
   [ValidateSet('appcontainer', 'job-only')][string] $TokenMode = 'appcontainer'

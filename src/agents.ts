@@ -127,7 +127,7 @@ export interface ExecutorContext {
    * Registers a child process so cancellation and crash recovery can find it.
    * The returned function records the exit; call it when the child closes.
    */
-  track(pid: number, role: string, command?: unknown): (exitCode: number | null) => void;
+  track(pid: number, role: string, command?: unknown, supervision?: SupervisedCheck): (exitCode: number | null) => void;
 }
 
 export interface ExecutorRequest {
