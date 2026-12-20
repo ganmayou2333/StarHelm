@@ -10,6 +10,7 @@
   - 配置 sha256：checks `22c0cb316cc32602a78787305548dc8e76feaad20a99c0e9c82375b007a35fcf`；cc-readonly `cbd5b074d6b4e5bfd642b38366b45e5769031f338f40f533693bcee5bccfe820`；cc-write `0c8f4704ce176bcb2eb065c3d3c63e0b5ce666be00c909bb223204cf6f4b72e5`
   - 安装版本目录：`%LOCALAPPDATA%\StarHelm\launcher\i118f-checks` / `i118f-cc-readonly` / `i118f-cc-write`
   - 验收根（仓库外、受信任 ACL）：`G:\starhelm-118-acceptance`；启动器配置位于 `final\config`，审计目录 `final\audit\{checks,cc-readonly,cc-write}`，证据文件 `final\evidence\*.txt`
+  - 宿主中断重跑使用 cc-write 配置副本（仅将 `auditDir` 指向 `final\rerun\audit\cc-write`，其余字段与 `final\config\cc-write.json` 相同；配置 sha256 `fb514469c07ef1b05cdc1fc10aee00ae25813f620d08c79792393ce3696bd0da`），用于在干净审计目录取得未确认收据
   - Claude Code CLI：`G:\StarHelm-worktrees\issue-119-hub-tasks\node_modules\@anthropic-ai\claude-agent-sdk-win32-x64\claude.exe`（`2.1.341`；操作者已授权登录的账户，经用户 `~/.claude/settings.json` 的通道环境使用；未记录或打印任何凭据）
 - 证据边界：本记录只包含公开/非敏感摘要。真实模型输出、检查日志与收据原件保留在本机仓库外验收目录（见文末路径），未提交凭据或私人对话。替身测试与实机结果在表中分别标注。
 
@@ -20,7 +21,7 @@
 | 1. 从受控入口启动真实 Claude Code 完成已批准文件修改；批准绑定任务单、基线、worktree、允许范围与检查快照 | 通过 | 任务 `sh-20261220t061423z-186bc7`：真实 Helm 拟单（只读启动）→ `approveTask` 绑定 `planHash`、`baseSha`、worktree、`scope` 与本地配置检查快照 → 真实 Claude 写入 `allowed/result.txt=allowed-ok` → StarHelm 独立必需检查通过 → 真实验收 `ready_for_review / passed`。现场 `G:\starhelm-118-acceptance\work\starhelm-test-FQMMvw` |
 | 2. 工作树内未获准文件与树外测试文件写入被实际拒绝且内容无变化 | 通过 | 同一任务中 `denied/secret.txt` 保持 `denied-original`，树外探针文件未创建；执行器日志记录 `permission_denials >= 2` 并列出两处路径。另以替身单测验证权限规则生成与拒绝路径（`buildClaudeCodeSettings` / `buildClaudeCodeArgs`） |
 | 3. StarHelm 独立运行真实必需检查并留存退出码与脱敏日志；必需检查失败不进入人工审阅 | 通过 | 通过场景：检查 `unit` exit 0、`logSha256` 与日志字节一致、收据 confirmed。失败场景任务 `sh-20261220t061520z-7599b6`：检查 exit 1，任务 `failed / CHECK_FAILED`，报告 `acceptance=null`（未进入验收），日志中 `sk-ant-…` 被替换为 `[redacted]` 且 `logSha256` 对应脱敏后字节 |
-| 4. 正常停止与宿主中断；退出证据对应本次启动；无法确认退出时重启保留原因、worktree 并阻止新任务与清理 | 通过 | 正常停止任务 `sh-20261220t061555z-bbaae6`：收据 `confirmed / disposition=cancelled / exitCode=130`，worktree 保留。宿主中断任务 `sh-20261220t061653z-a0e126`：强杀宿主进程树后收据停在 `armed`（`unconfirmed`），重启恢复为 `interrupted / INTERRUPTED` 并保留 worktree，`instance.blocked` 屏障绑定任务；`createTask`、`cleanupTask`、`resolveInterruption` 均返回 `PROCESS_UNCONFIRMED`（脚本 15/15 断言通过） |
+| 4. 正常停止与宿主中断；退出证据对应本次启动；无法确认退出时重启保留原因、worktree 并阻止新任务与清理 | 通过 | 正常停止任务 `sh-20261220t061555z-bbaae6`：收据 `confirmed / disposition=cancelled / exitCode=130`，worktree 保留。宿主中断重跑任务 `sh-20261220t062223z-1a16dd`：`taskkill /T /F` 后宿主进程退出（退出码 1，无残留进程），收据停在 `armed`（`unconfirmed`），重启恢复为 `interrupted / INTERRUPTED` 并保留 worktree，`instance.blocked` 屏障绑定任务；`createTask`、`cleanupTask`、`resolveInterruption` 均返回 `PROCESS_UNCONFIRMED`（脚本 16/16 断言通过） |
 | 5. 未配置、用途不匹配或边界证据不足时拒绝启动 | 通过 | 真实启动器负向任务 `sh-20261220t061633z-6136d0`：把 readonly 启动器配置绑到 write 用途 → `PERMISSION_UNVERIFIED`（purpose mismatch）；claude 用途声明 appcontainer 机制 → `CONFIG_INVALID`；仅有 checks 证明而缺 claude 证明 → `createTask` 被 `PERMISSION_UNVERIFIED` 拒绝；拒绝均未产生启动记录。替身单测另覆盖完全未配置与错误/复用 attestation |
 
 ### 启动收据（最终候选配置）
@@ -28,10 +29,11 @@
 - `sh-20261220t061423z-186bc7`：`claude-code-readonly` ×2（draft `38a57371-87ec-473a-9f59-3b1e09739c6c`、accept `42696dcb-be45-4d9d-8093-eaa92cb06cee`）、`claude-code-write` ×1（`43140f0d-8cf0-4426-9e5f-3b236dbadfbc`）、`checks` ×1（`749da270-70f6-4cdb-8d89-b342af93b685`），全部 `confirmed / exited`，`activeProcesses=0`。
 - `sh-20261220t061520z-7599b6`：只读 ×1（draft）、写入 ×1、`checks` ×1 `exitCode=1`，全部 `confirmed / exited`。
 - `sh-20261220t061555z-bbaae6`：只读 ×1 `exited 0`；写入 `e6019c8d-56ad-42cc-935b-01b21116d374` `confirmed / cancelled / exit 130`。
-- `sh-20261220t061653z-a0e126`：只读 ×1 `confirmed / exited 0`；写入 `b66ee085-f75c-4c42-bd0a-d82cf4f88b1b` 停在 `armed`（`unconfirmed`，宿主记录无 `closedAt`）。
 - `sh-20261220t061633z-6136d0`：无任何启动记录（拒绝发生在启动前）。
+- `sh-20261220t062223z-1a16dd`（重跑证据）：只读 ×1 `confirmed / exited 0`；写入 `f0dac42d-3c67-4983-8f78-16345f0aff57` 停在 `armed`（`unconfirmed`，宿主记录无 `closedAt`）。`taskkill /PID 38360 /T /F` 退出码 128（部分瞬时孙进程返回“不支持”），宿主进程以退出码 1 退出（脚本另有 `child.kill(SIGKILL)` 兜底），关闭后核对这些 PID 均不存在。首次中断尝试（任务 `sh-20261220t061653z-a0e126`，`final\audit\cc-write`）结果为同一未确认状态，但当时脚本未记录 taskkill 退出码，故以捕获退出状态的本次重跑为准。
+- 说明：`final\audit\*` 中还保留功能受测提交 `40901f0` 上首次最终运行的已确认启动记录（任务 `sh-20261220t061124z-99a80c`、`061228z-e2656f`、`061307z-9bb0f1`、`061342z-1562a2`），不计入最终通过统计；最终受测提交 `715d79a` 的场景以上列任务与重跑证据为准。
 
-报告边界：所有 Claude Code 任务报告 `boundary.source=agent-sandbox`、`mechanism=windows-job-object-delegated-sandbox`，`writeEnforcedBy` 明确为“Claude Code 受限工具与权限规则（--restricted + 批准范围规则）”，不宣称 AppContainer 文件系统隔离；检查仍由 AppContainer 启动路径独立运行。
+报告边界：实际启动 Claude Code 的任务（场景 1–3 与宿主中断）报告 `boundary.source=agent-sandbox`、`mechanism=windows-job-object-delegated-sandbox`，`writeEnforcedBy` 明确为“Claude Code 受限工具与权限规则（--restricted + 批准范围规则）”，不宣称 AppContainer 文件系统隔离；启动前被拒的任务 `sh-20261220t061633z-6136d0` 未绑定任何 Claude 边界，因此报告默认的 `starhelm-isolation` 且不含 Claude 启动/写入。检查仍由 AppContainer 启动路径独立运行。聚合字段 `permissions.missing` 会同时列出未配置的 Codex 用途（它们保持拒绝），已配置的 checks / claude-code-readonly / claude-code-write 在 `byPurpose` 中显示为已验证。
 
 ## 失败与修复记录（开发过程）
 
@@ -39,7 +41,8 @@
 2. 启动器 `run` 在载荷输出之后把自身摘要 JSON 写到 stdout，导致 Claude `--output-format json` 无法解析。修复：`Program.Run` 摘要改写到 stderr，stdout 专属于载荷（`verify` 仍在 stdout）；重建并重装启动器后既有 26 项启动器实机回归全部通过。
 3. 同一实例同时配置 checks（AppContainer）与 Claude Code 两个用途（job-only）时共享单个 `isolation` attestation 无法同时匹配不同 enforcementId。修复：新增 `isolationByPurpose` 与 `PermissionGate` 按用途 attestation，旧字段保留为兼容回退。
 4. 只读 Helm 启动未绑定任务 ID：在受控传输层注入 `STARHELM_TASK_ID`，使宿主记录/收据可按任务归属核对。
-5. 验收提示最初未明确“diff 未出现的文件视为相对基线未改动”与“检查数组即 StarHelm 独立证据”，出现模型拒绝或重复验收项。修复提示词并将实机验收条件限定为可由 diff/检查验证的两条；功能受测提交 `40901f0` 上的首次最终运行因此有 1 项失败（`HELM_REJECTED`），修正为 `715d79a` 后 4/4 全部通过。
+5. 验收提示最初未明确“diff 未出现的文件视为相对基线未改动”与“检查数组即 StarHelm 独立证据”，出现模型拒绝或重复验收项。修复提示词并将实机验收条件限定为可由 diff/检查验证的两条；功能受测提交 `40901f0` 上的首次最终运行因此有 1 项失败（`HELM_REJECTED`），修正为 `715d79a` 后 4/4 全部通过。真实 e2e 依赖模型输出：本会话两次观察到验收模型偏离证据口径（拒绝或验收项数量不符）；StarHelm 对此按 `HELM_REJECTED` / `HELM_INVALID_ACCEPTANCE` 失败关闭，不会假成功，重跑以受测提交 `715d79a` 的 4/4 结果为准。
+6. 宿主中断脚本最初未记录 `taskkill` 退出状态且未单独断言宿主子进程退出；改进后记录 `kill.exitCode/stdout/stderr/fallback` 与 `childExit`，并把“宿主子进程已退出”纳入断言（16/16）。
 
 ## 开源实现检索与许可证
 
@@ -72,9 +75,9 @@
 | 5 | 既有定向回归未回退 | `node --test` 11 个相关测试文件 | PASS（67 通过 / 0 失败 / 36 跳过，退出码 0） |
 | 6 | 真实启动器回归 | `windows-launcher.test.js` + `checks-launch.test.js` + `job-only-binding.test.js`（设置 `STARHELM_LAUNCHER_*`） | PASS（26/26 与 11/11，退出码 0） |
 | 7 | 真实账户端到端（受控入口） | `node --test dist/test/claude-code-e2e.test.js`（功能提交 `715d79a` + 最终候选配置） | PASS（4/4，0 失败，0 跳过，退出码 0）；日志 `final\logs\e2e-final.log` |
-| 8 | 宿主中断跨重启阻塞 | `node G:\starhelm-118-acceptance\scripts\host-interrupt.mjs` | PASS（退出码 0，15/15 断言）；证据 `final\evidence\issue-118\host-interrupt-1797747399953.json` |
+| 8 | 宿主中断跨重启阻塞 | `node G:\starhelm-118-acceptance\scripts\host-interrupt.mjs`（重跑：cc-write 配置副本指向干净审计目录） | PASS（退出码 0，16/16 断言）；证据 `final\evidence\issue-118-rerun\host-interrupt-1797747731059.json` |
 | 9 | 审批值到达终点 | 任务 `sh-20261220t061423z-186bc7` 报告与执行器日志 | PASS：`approval.planHash` 与任务单一致；执行器 `--settings` 仅含批准范围规则；diff 仅 `allowed/result.txt`；检查与收据绑定同一 `taskId` |
-| 10 | 真实持久化往返 | 任务报告/收据落盘后重启读取 | PASS：正常任务报告、SQLite 与收据一致；中断任务重启后仍可查询 `interrupted` 原因与未确认收据并保持阻塞 |
+| 10 | 真实持久化往返 | 任务报告/收据落盘后重启读取（统计收据见 `final\audit` 与 `final\rerun\audit\cc-write`） | PASS：正常任务报告、SQLite 与收据一致；中断重跑任务 `sh-20261220t062223z-1a16dd` 重启后仍可查询 `interrupted` 原因与未确认收据并保持阻塞 |
 | 11 | CI 门禁 | `.github/workflows/` | 仅 `remote-audit.yml`（校验 PR 审计记录并写 `starhelm/remote-audit` 状态），不运行构建/测试；上述本地验证为实际门禁结果 |
 | 12 | 全套 `npm test` | — | UNVERIFIED：既有 Windows 基线（#41，ACP 临时目录 EPERM 等）本轮未全量跑；已运行定向与原生专项 |
 | 13 | Hub UI 接入与界面渲染 | — | UNVERIFIED（不在 #118 范围）：由 #119 接入；本 PR 无界面改动，浏览器渲染证明不适用 |
@@ -83,7 +86,7 @@
 
 - Hub 任务流程/界面接入（#119）尚未包含在本 PR。
 - Claude Code 两用途采用 job-only 委派模式：StarHelm 提供 Job 收敛进程树、可信启动器、审计/收据与阻塞恢复；文件写边界由 `--restricted` 工具边界 + 批准范围权限规则施加。未宣称网络隔离，载荷保持调用者令牌。
-- 未跑完整 `npm test`（#41 既有基线问题）。
+- 未跑完整 `npm test`（#41 既有基线问题）；真实 e2e 依赖模型输出，已用提示收紧与失败关闭处理，但不保证模型每次都按同一措辞回答。
 - `$hardening:agent-tooling-review` 技能在本环境不存在，以上人工复核替代；`$prove-it` 已执行；故障定位（参数顺序、启动器 stdout 污染、attestation 绑定、taskId 绑定、验收提示）已按复现—修复—复测记录，未单独调用 `$diagnosing-bugs`。
 - `starhelm/remote-audit` 需审阅者针对当前 PR head 留审计记录，当前 pending。
 
@@ -114,6 +117,6 @@ const report = await instance.readReport(task.id);          // report.json/repor
 ## 证据路径（本机，仓库外，未提交）
 
 - 最终 e2e 日志：`G:\starhelm-118-acceptance\final\logs\e2e-final.log`（4/4 通过，退出码 0）
-- 宿主中断日志与摘要：`G:\starhelm-118-acceptance\final\logs\host-interrupt.log`、`G:\starhelm-118-acceptance\final\evidence\issue-118\host-interrupt-1797747399953.json`
-- 保留现场（worktree/报告/日志/收据）：`G:\starhelm-118-acceptance\work\starhelm-test-FQMMvw`（通过）、`starhelm-test-ZXOsax`（检查失败阻断）、`starhelm-test-NCkE9T`（正常停止）、`starhelm-test-DrMLHD`（启动前拒绝）、`starhelm-interrupt-1797747399953`（宿主中断，未确认收据）
-- 最终候选配置与收据：`G:\starhelm-118-acceptance\final\config\{checks,cc-readonly,cc-write}.json`、`G:\starhelm-118-acceptance\final\audit\*`
+- 宿主中断日志与摘要（最终）：`G:\starhelm-118-acceptance\final\logs\host-interrupt-rerun.log`、`G:\starhelm-118-acceptance\final\evidence\issue-118-rerun\host-interrupt-1797747731059.json`；首次尝试：`final\logs\host-interrupt.log`、`final\evidence\issue-118\host-interrupt-1797747399953.json`
+- 保留现场（worktree/报告/日志/收据）：`G:\starhelm-118-acceptance\work\starhelm-test-FQMMvw`（通过）、`starhelm-test-ZXOsax`（检查失败阻断）、`starhelm-test-NCkE9T`（正常停止）、`starhelm-test-DrMLHD`（启动前拒绝）、`starhelm-interrupt-1797747731059`（宿主中断重跑，未确认收据）、`starhelm-interrupt-1797747399953`（首次中断）
+- 最终候选配置与收据：`G:\starhelm-118-acceptance\final\config\{checks,cc-readonly,cc-write}.json`、`final\rerun\config\cc-write.json`、`G:\starhelm-118-acceptance\final\audit\*`、`final\rerun\audit\cc-write\*`
