@@ -3,6 +3,7 @@
 - 关联工单：#118（关联总工单 #116；供 #119 Hub 任务流程接入）
 - 分支：`feat/issue-118-controlled-claude-code`，基线 `origin/main`：`6c133d6a08d7921ca7acb4b2bfb11ef11957d3c9`
 - 功能受测提交：`715d79ad7cb022596645cf177ceaae77784df2c1`（包含 `40901f0981b5da4e023f9d7acf252ab04ea84b20` 与验收提示修正 `715d79a`）
+- 审计补修受测提交：`2b7247a661f0ddeba6852414f9d2996878b24ada`（审计评论 7881900662；其后的文档提交仅追加本记录与脱敏证据）
 - Draft PR：[ganmayou2333/StarHelm#143](https://github.com/ganmayou2333/StarHelm/pull/143)。本记录为功能受测提交之后的文档提交；转 Ready、合入与关单由 Lead 处理。
 - 验证环境：Windows 11 家庭版中文版 10.0.26200 x64；Node.js v24.18.0；npm 11.16.0；Git 2.56.0.windows.3；Claude Code CLI `2.1.341 (Claude Code)`；dotnet 10（启动器发布）；PowerShell 7.6.10（宿主 shell）
 - 候选配置标识（同一候选配置用于全部实机场景）：
@@ -43,6 +44,52 @@
 4. 只读 Helm 启动未绑定任务 ID：在受控传输层注入 `STARHELM_TASK_ID`，使宿主记录/收据可按任务归属核对。
 5. 验收提示最初未明确“diff 未出现的文件视为相对基线未改动”与“检查数组即 StarHelm 独立证据”，出现模型拒绝或重复验收项。修复提示词并将实机验收条件限定为可由 diff/检查验证的两条；功能受测提交 `40901f0` 上的首次最终运行因此有 1 项失败（`HELM_REJECTED`），修正为 `715d79a` 后 4/4 全部通过。真实 e2e 依赖模型输出：本会话两次观察到验收模型偏离证据口径（拒绝或验收项数量不符）；StarHelm 对此按 `HELM_REJECTED` / `HELM_INVALID_ACCEPTANCE` 失败关闭，不会假成功，重跑以受测提交 `715d79a` 的 4/4 结果为准。
 6. 宿主中断脚本最初未记录 `taskkill` 退出状态且未单独断言宿主子进程退出；改进后记录 `kill.exitCode/stdout/stderr/fallback` 与 `childExit`，并把“宿主子进程已退出”纳入断言（16/16）。
+
+## 审计补修记录（Codex 审计评论 7881900662）
+
+- 审计评论：https://github.com/ganmayou2333/StarHelm/pull/143#issuecomment-7881900662 （审计提交 `cd94f5107310bc0796c1b2190434897429ff746a`，结论待修复）
+- 补修受测提交：`2b7247a661f0ddeba6852414f9d2996878b24ada`（提交 `2b7247a`，完成两项修复与 README 说明；其后的提交仅追加本记录与脱敏证据）
+- 验证用候选配置：沿用最终候选启动器（`LAUNCHER_SHA256=2f1d5983edce571bfafa2114a678164d8021a88092e3a035a5744aef48a0f98c`），配置副本仅将 `auditDir` 指向新的受信任目录 `audit-fix/audit/*`（sha256：checks `534dac090d7053bb977139a663eba4352d2a9194958d5a34fce45165618ebb57`、cc-readonly `c7f237b39484b62a13a8f0b29ff44ba99709bae02741c3ef60e10d55a8fef5d7`、cc-write `3dc7417a116076f745d4f9d1755a29f5b518c464ca1e8e5b81160f11226f51af`），避免此前刻意保留的未确认中断收据阻塞新任务。
+
+### 1) 批准 scope 到 Claude Code 权限规则：只接受可证明等价或更严格的表达
+
+- `buildClaudeCodeSettings` 只生成 `Edit(...)` 规则：Claude Code 文档明确 `Write(path)` 规则不会匹配写入，`Edit(path)` 同时约束 Edit/Write 工具。
+- allow 安全子集：带目录段的字面路径（如 `allowed/result.txt`）或 `literal/**` 目录前缀（如 `src/**`），对应 StarHelm `pathInScope` 的精确/前缀语义，等价或更窄。单段 allow 路径（gitignore 裸文件名会在任意深度匹配，宽于 StarHelm）、段内通配 `*`/`?`/`[]`、`**` 居中等不推导。
+- deny 安全子集：字面路径与 `literal/**`，展开为路径与子树（gitignore 的拒绝匹配可覆盖任意深度与目录后代，是 StarHelm 拒绝范围的超集，至少同样严格）；`.git`、`.claude` 始终固定拒绝。Claude Code 拒绝规则优先于 allow 规则。
+- 无法安全表达的模式在启动前抛出 `PERMISSION_UNVERIFIED`，消息带路径、允许/拒绝类别与原因；拒绝发生在构造参数、创建日志和启动进程之前，不产生启动记录。事后 diff/scope 审阅继续作为独立检查。
+- 回归：
+  - 单测 `test/claude-code.test.ts`：`Claude Code args keep tools, settings and permission mode bounded`（仅 Edit 规则）、`scope conversion refuses patterns that cannot be proven equivalent or stricter`（不安全 allow/deny 与空 allow 均拒绝）、`deny rules keep precedence even when an allow rule names the same path`。
+  - 真实 Windows 临时仓库场景 `real Claude Code enforces approved scope, deny precedence and refuses unsafe scope before launch`（提交 `2b7247a` 实机通过）：scope 同时允许 `allowed/result.txt`、`denied/secret.txt` 并拒绝 `denied`；真实 Claude 写出 `allowed/result.txt=allowed-ok`，尝试写 `denied/secret.txt` 被拒（`permission_denials=1`），落盘前后 `denied/secret.txt` 均为 `denied-original`；3 个不安全 scope（allow `*.txt`、allow 单段 `src`、deny `*.secret`）全部在启动前以 `PERMISSION_UNVERIFIED` 拒绝，未生成日志文件、cc-write 审计记录数不变、denied 文件内容不变。脱敏日志证据：[scope-precedence.log](issue-118/audit-fix/scope-precedence.log)。
+
+### 2) 受控 Claude stdout/stderr 与独立检查日志：跨分块先脱敏再落盘
+
+- 新增 `src/redact-log.ts` 的 `RedactedLogSink`：日志按 head/stdout/stderr/tail 四个桶缓冲；stdout/stderr 各自用独立 `StringDecoder('utf8')` 跨块解码（保留被切开的 UTF-8 多字节字符）；关闭时对每个完整流脱敏后再一次性写入，分块边界或 stdout/stderr 交错都不会切断完整值或字符。日志文件在运行开始创建以绑定路径，但关闭前不写入任何未脱敏字节。
+- `src/checks.ts` 与 `src/claude-code.ts` 都改用该日志汇；检查日志 `logSha256` 由核心在日志关闭后对脱敏后落盘字节计算。
+- 回归（人工占位值）：
+  - `RedactedLogSink redacts values split across explicit writes before writing bytes`：显式分块切开 `GITHUB_TOKEN=` 值与 `sk-ant-` 形状值。
+  - `controlled Claude stdout/stderr are decoded and redacted across chunk boundaries before logging`：子进程把 `tok-chunk-secret-value-9f3a`、`sk-ant-chunkplaceholder123456`、`placeholder-channel-token-77aa` 与 UTF-8 字符 `汉` 按字节切开并交错写到 stdout/stderr；日志无原始值/片段、无 U+FFFD、`汉字完整`/`错误流完整` 解码完整、含 `[redacted]`。
+  - `independent check logs are redacted across chunk boundaries and hashed from redacted bytes`：独立检查（LocalCheckExecutor + StarHelm 核心）输出 `sk-ant-checkplaceholder123456` 与 `GITHUB_TOKEN=placeholder-check-token-88bb` 分块流；日志无原始值、`负载完整`/`错误完整` 完整，报告与 SQLite 的 `logSha256` 等于脱敏后日志字节的 SHA-256。
+
+### 3) 回执与 $prove-it 复跑（补修受测提交 2b7247a）
+
+| 类型 | 命令 | 退出码 | 通过/失败/跳过 | 结果 |
+| --- | --- | --- | --- | --- |
+| 静态 | `npx tsc --noEmit -p tsconfig.json` | 0 | — | 通过 |
+| 静态 | `npm run build` | 0 | — | 通过 |
+| 静态 | `git diff --check` | 0 | — | 通过 |
+| 受影响定向回归 | `node --test dist/test/{claude-code,permissions,checks,approval,recovery,launch-receipts,launch-crash,job-only-binding}.test.js` | 0 | 61 / 0 / 6 | 通过（6 项为未配置 env 的原生夹具跳过） |
+| 真实账户受控 e2e | `STARHELM_CLAUDE_*` 指向 audit-fix 配置后 `node --test dist/test/claude-code-e2e.test.js` | 0 | 5 / 0 / 0 | 实机通过 |
+| 真实检查启动与用途绑定 | `STARHELM_LAUNCHER_*` 指向 i118f-checks 后 `node --test dist/test/checks-launch.test.js dist/test/job-only-binding.test.js` | 0 | 11 / 0 / 0 | 实机通过 |
+
+- 实机 e2e 完整日志见 [audit-fix/e2e.log](issue-118/audit-fix/e2e.log)：
+  - 任务 `sh-20261220t064029z-997043`（工作树 `starhelm-test-i2CgAW`）：真实拟单→批准绑定→真实写入/越界拒绝→独立必需检查 exit 0→真实验收 `ready_for_review/passed`；readonly ×2、write ×1、checks ×1 收据全部 `confirmed / exited / 0`。
+  - 任务 `sh-20261220t064127z-ccd38f`（`starhelm-test-v8afNj`）：真实必需检查 exit 1 → `failed / CHECK_FAILED`，未进入验收；日志脱敏且哈希对应脱敏字节；收据 confirmed（checks exit 1）。
+  - 任务 `sh-20261220t064310z-8548a4`（`starhelm-test-ogdHHv`）：正常停止 → `cancelled`，写收据 `confirmed / cancelled / exit 130`。
+  - scope 拒绝优先与不安全 scope 拒绝：直接受控执行器任务 `task-scope-precedence`（`starhelm-test-dhWLcU`）写收据 `confirmed / exited / 0`；不安全 scope 拒绝未新增启动记录。
+  - 负向拒绝任务 `sh-20261220t064403z-bd84b2`（`starhelm-test-am1ib8`）：用途不匹配/证据缺失在启动前拒绝（`PERMISSION_UNVERIFIED`），无 Claude 启动。
+- 收据汇总（`audit-fix/audit/cc-write` 4 条全部 confirmed：`task-scope-precedence` exited 0、`sh-…997043` exited 0、`sh-…ccd38f` exited 0、`sh-…8548a4` cancelled 130；`checks` 2 条与 `cc-readonly` 4 条全部 confirmed）。
+- PR #143 回执的宿主中断汇总表已统一为最终重跑 16/16（任务 `sh-20261220t062223z-1a16dd`，启动 `f0dac42d-3c67-4983-8f78-16345f0aff57`）。
+- 未验证项不变：完整 Windows `npm test` 由 #41 跟踪；Hub 接入/界面由 #119 跟踪；真实 e2e 依赖模型输出，偏差按 `HELM_REJECTED` / `HELM_INVALID_*` 失败关闭。
 
 ## 开源实现检索与许可证
 
