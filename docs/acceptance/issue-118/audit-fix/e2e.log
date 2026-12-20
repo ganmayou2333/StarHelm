@@ -1,0 +1,18 @@
+kept workspace: [ACCEPTANCE]\work\starhelm-test-i2CgAW
+kept workspace: [ACCEPTANCE]\work\starhelm-test-v8afNj
+✔ real Claude Code drafts, writes an approved file, gets denied elsewhere and passes a StarHelm check (58572.1979ms)
+kept workspace: [ACCEPTANCE]\work\starhelm-test-ogdHHv
+✔ a real required check failure blocks ready_for_review and redacts its log (101185.0919ms)
+kept workspace: [ACCEPTANCE]\work\starhelm-test-dhWLcU
+✔ normal stop of a real controlled Claude Code launch writes a bound cancelled receipt (31485.4594ms)
+kept workspace: [ACCEPTANCE]\work\starhelm-test-am1ib8
+✔ real Claude Code enforces approved scope, deny precedence and refuses unsafe scope before launch (15390.4361ms)
+✔ real launch paths refuse purpose mismatch and missing boundary evidence before any launch (20201.024ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 226953.6488

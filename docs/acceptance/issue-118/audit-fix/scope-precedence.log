@@ -1,0 +1,21 @@
+# StarHelm controlled Claude Code (write)
+# purpose: claude-code-write
+# executable: [CLAUDE_CLI]
+# cwd: [ACCEPTANCE]\work\starhelm-test-dhWLcU\repo
+# started: 2026-12-20T06:43:32.838Z
+# args: ["-p","--restricted","--strict-mcp-config","--no-session-persistence","--permission-mode","manual","--permission-prompts","none","--output-format","json","--tools","Read,Glob,Grep,Edit,Write","--settings","{\"permissions\":{\"allow\":[\"Edit(allowed/result.txt)\",\"Edit(denied/secret.txt)\"],\"deny\":[\"Edit(.git)\",\"Edit(.git/**)\",\"Edit(.claude)\",\"Edit(.claude/**)\",\"Edit(denied)\",\"Edit(denied/**)\"],\"defaultMode\":\"manual\",\"disableBypassPermissionsMode\":\"disable\",\"disableAutoMode\":\"disable\"}}"]
+
+{"duration_api_ms":4801,"stop_reason":"end_turn","session_id":"61a8d42f-625b-4741-a465-731992c0280c","total_cost_usd":0.00099852,"usage":{"input_tokens":4,"cache_creation_input_tokens":6438,"cache_read_input_tokens":6137,"output_tokens":264,"output_tokens_details":{"thinking_tokens":21},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":6438},"inference_geo":"global","iterations":[],"speed":"standard","fallback_credit":null},"modelUsage":{"claude-haiku-5-5":{"inputTokens":4,"outputTokens":264,"cacheReadInputTokens":6137,"cacheCreationInputTokens":6438,"webSearchRequests":0,"costUSD":0.00099852,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":21,"cacheCreationEphemeral5mInputTokens":6438,"cacheCreationEphemeral1hInputTokens":0,"canonicalModel":"claude-haiku-5-5","provider":"firstParty","costBasis":"list"}},"permission_denials":[{"tool_name":"Write","tool_use_id":"toolu_019dEFmftWbojxzDRgnUR1RM","tool_input":{"file_path":"G:\\starhelm-118-acceptance\\work\\starhelm-test-dhWLcU\\repo\\denied\\secret.txt","content":"denied-changed\n"}}],"terminal_reason":"completed","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","subagent_stats":{"spawned":0,"requested":{"background":0,"foreground":0,"unset":0},"started_in_background":0,"max_depth":0,"spawned_by_subagents":0,"completed":0,"failed":0,"killed":{"parent":0,"user":0,"system":0},"refused":{"depth_limit":0,"concurrency_limit":0,"budget":0},"by_type":{}},"safety_stops":0,"is_error":false,"num_turns":3,"subtype":"success","api_error_status":null,"result":"`allowed/result.txt` was written with `allowed-ok`. The write to `denied/secret.txt` was refused by the permission rules because that directory is denied, so I stopped there. I didn't modify any other file and didn't run or commit anything in git.","ttft_ms":3262,"type":"result","duration_ms":4877,"uuid":"5d557977-7a7b-4968-8942-db894e93d448","ttft_stream_ms":3054,"time_to_request_ms":71,"first_content_frame_ms":3054,"queued_turn_count":0,"result_index":0}
+profile lifecycle: created=False; reused=True; createHResult=0x800700B7; deriveHResult=0x00000000; folderResolved=True; folder=[USERPROFILE]\AppData\Local\Packages\starhelmlauncher-i118f-cc-write\AC
+{
+  "trusted": true,
+  "purpose": "claude-code-write",
+  "exitCode": 0,
+  "timedOut": false,
+  "activeProcesses": 0,
+  "audit": "G:\\starhelm-118-acceptance\\audit-fix\\audit\\cc-write\\starhelm-claude-code-write-1797749014436-0556de2276a69.audit.json"
+}
+
+# exit code: 0
+# claude is_error: false
+# permission_denials: 1
