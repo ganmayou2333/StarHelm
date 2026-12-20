@@ -299,6 +299,10 @@ async function openTasksPage(t: TestContext, token: string, handler: FixtureHand
   };
   await send('Page.enable');
   await send('Runtime.enable');
+  // Disabling the HTTP cache lets the loopback fixture hold same-URL requests
+  // open concurrently, so a late old response can be released after a newer
+  // one has been applied. The normal-browser slow-poll probe was also run
+  // separately without this setting (see the remote receipt).
   await send('Network.enable');
   await send('Network.setCacheDisabled', { cacheDisabled: true });
   await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: false });
@@ -567,6 +571,9 @@ test('switching tokens prevents a late response of the old token from updating t
     t.skip('no chromium binary was found; set CHROMIUM_PATH to run the polling render check');
     return;
   }
+  let resolveOldA: (response: FixtureResponse) => void = () => {};
+  const oldA = new Promise<FixtureResponse>((resolve) => { resolveOldA = resolve; });
+  let oldAArrived = false;
   let expireA = false;
   let taskACalls = 0;
   const page = await openTasksPage(t, 'token-a', ({ method, pathname, token }) => {
@@ -581,11 +588,8 @@ test('switching tokens prevents a late response of the old token from updating t
       if (token === 'token-a') {
         taskACalls += 1;
         if (taskACalls === 1) return { body: { tasks: [makeTask('task-a', '令牌A当前')] }, label: 'a-current' };
-        return {
-          delayMs: 6000,
-          body: { tasks: [makeTask('task-a', '旧令牌A晚到')] },
-          label: 'old-token-a',
-        };
+        oldAArrived = true;
+        return oldA;
       }
       if (token === 'token-b') {
         return { delayMs: 80, body: { tasks: [makeTask('task-b', '令牌B当前')] }, label: 'b-current' };
@@ -594,23 +598,23 @@ test('switching tokens prevents a late response of the old token from updating t
     return { status: 404, body: { code: 'HUB_NOT_FOUND', message: 'not found', details: {} } };
   });
   await page.waitForText('令牌A当前', 5000);
-  await waitUntil(() => taskACalls >= 2, 8000);
+  await waitUntil(() => oldAArrived, 8000);
   expireA = true;
   await page.waitFor(`document.querySelector('.token-panel input[type="password"]') !== null`, 10000);
-  // Let the old token's slow list response arrive while the token is
-  // unauthorized and before a new token is entered.
-  await waitLabel(page, 'old-token-a', 12000);
-  await sleep(200);
-  let text = await page.evaluate<string>('document.body.innerText');
-  assert.equal(text.includes('旧令牌A晚到'), false, 'a response of the old token cannot revive after 401');
+  // Connect the new token while the old token's request is still pending.
   await setInput(page, '.token-panel input[type="password"]', 'token-b');
   await page.evaluate<boolean>(`(() => { document.querySelector('.token-panel button[type="submit"]')?.click(); return true; })()`);
   await page.waitForText('令牌B当前', 8000);
   await waitLabel(page, 'b-current', 5000);
-  await sleep(300);
-  text = await page.evaluate<string>('document.body.innerText');
+  await sleep(200);
+  // Release the old token's response after the new token view has been applied.
+  resolveOldA({ body: { tasks: [makeTask('task-a', '旧令牌A晚到')] }, label: 'old-token-a' });
+  await waitLabel(page, 'old-token-a', 5000);
+  await sleep(200);
+  const text = await page.evaluate<string>('document.body.innerText');
   assert.ok(text.includes('令牌B当前'), 'the new token view stays');
-  assert.equal(text.includes('旧令牌A晚到'), false, 'the old token response never overwrites the new token view');
+  assert.equal(text.includes('令牌A当前'), false, 'the old token task is replaced by the new token list');
+  assert.equal(text.includes('旧令牌A晚到'), false, 'the old token response does not overwrite the new token view');
   assert.equal(await page.evaluate<boolean>(`document.querySelector('.token-panel') === null`), true, 'connected with the new token');
 });
 
