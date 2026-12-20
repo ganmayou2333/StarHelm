@@ -1,10 +1,12 @@
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { CheckExecutor, CheckRunContext, CheckRunResult } from './agents.js';
 import { commandLineOf, type CheckConfig } from './config.js';
 import { messageOf } from './errors.js';
 import { requestCancelLaunch } from './windows-launcher.js';
 import { redact } from './hub/adapters/claude-code/redact.js';
+import { RedactedLogSink } from './redact-log.js';
 import type { PermissionGate } from './permissions.js';
 import type { ProcessControl, ProcessRegistry } from './processes.js';
 
@@ -54,9 +56,13 @@ export class LocalCheckExecutor implements CheckExecutor {
     mkdirSync(path.dirname(context.logPath), { recursive: true });
 
     const startedAt = this.now();
-    const log = createWriteStream(context.logPath, { flags: 'w' });
-    const write = (text: string): void => {
-      if (!log.destroyed) log.write(redact(text));
+    // Decode and redact the complete stream before any byte reaches the log:
+    // a secret value or a UTF-8 character can cross chunk boundaries.
+    const logSink = new RedactedLogSink(context.logPath, redact);
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    const write = (text: string, channel: 'head' | 'stdout' | 'stderr' | 'tail' = 'head'): void => {
+      logSink.write(channel, text);
     };
     write('# StarHelm formal check\n');
     write(`# id: ${check.id}\n`);
@@ -86,8 +92,8 @@ export class LocalCheckExecutor implements CheckExecutor {
 
     const pid = child.pid;
     let finishHandle: ((code: number | null) => void) | null = null;
-    child.stdout?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
-    child.stderr?.on('data', (chunk: Buffer) => write(chunk.toString('utf8')));
+    child.stdout?.on('data', (chunk: Buffer) => write(stdoutDecoder.write(chunk), 'stdout'));
+    child.stderr?.on('data', (chunk: Buffer) => write(stderrDecoder.write(chunk), 'stderr'));
 
     let killTimer: ReturnType<typeof setTimeout> | null = null;
     const kill = (): void => {
@@ -134,7 +140,7 @@ export class LocalCheckExecutor implements CheckExecutor {
       } catch (error) {
         requestGracefulStop();
         try { await Promise.race([closed, delay(this.killGraceMs + 15_000)]); }
-        finally { log.end(); }
+        finally { write(stdoutDecoder.end(), 'stdout'); write(stderrDecoder.end(), 'stderr'); await logSink.end(); }
         throw error;
       }
     }
@@ -173,15 +179,15 @@ export class LocalCheckExecutor implements CheckExecutor {
     else if (exitCode === 0) status = 'passed';
     else status = 'failed';
 
-    write(`\n# exit code: ${exitCode === null ? 'none' : exitCode}\n`);
-    write(`# duration_ms: ${durationMs}\n`);
-    write(`# status: ${status}\n`);
-    if (spawnError) write(`# error: ${spawnError}\n`);
-    if (timedOut) write(`# timed out after ${check.timeoutMs}ms\n`);
+    write(stdoutDecoder.end(), 'stdout');
+    write(stderrDecoder.end(), 'stderr');
+    write(`\n# exit code: ${exitCode === null ? 'none' : exitCode}\n`, 'tail');
+    write(`# duration_ms: ${durationMs}\n`, 'tail');
+    write(`# status: ${status}\n`, 'tail');
+    if (spawnError) write(`# error: ${spawnError}\n`, 'tail');
+    if (timedOut) write(`# timed out after ${check.timeoutMs}ms\n`, 'tail');
 
-    await new Promise<void>((resolve) => {
-      log.end(() => resolve());
-    });
+    await logSink.end();
 
     return {
       status,

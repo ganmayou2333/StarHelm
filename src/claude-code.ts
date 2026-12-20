@@ -26,9 +26,11 @@
  */
 
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { RedactedLogSink } from './redact-log.js';
 import type {
   ExecutionAgent,
   ExecutorContext,
@@ -102,32 +104,130 @@ export interface ClaudeCodePermissionSettings {
   };
 }
 
-/** Turns a StarHelm scope path into Claude Code file-permission path patterns. */
-function claudePathPatterns(raw: string): string[] {
-  const normalized = raw.replace(/\\/gu, '/').replace(/\/+$/u, '');
-  if (normalized === '') return [];
-  if (!normalized.includes('*')) return [normalized, normalized + '/**'];
-  return [normalized];
+// Claude Code reads file permission paths as gitignore patterns (single leading
+// / anchors settings, bare filenames match at any depth). StarHelm's pathInScope
+// has different rules. Only path shapes whose mapping is provably equivalent
+// (allow) or stricter (deny) are accepted; everything else is refused before a
+// process starts instead of being translated optimistically.
+const SAFE_CLAUDE_SEGMENT = /^[A-Za-z0-9._-]+$/u;
+
+interface ScopePathPattern {
+  readonly raw: string;
+  readonly normalized: string;
+  readonly segments: string[];
+}
+
+function scopeConversionError(
+  kind: 'allowed' | 'denied',
+  raw: unknown,
+  reason: string,
+): never {
+  const pathText = typeof raw === 'string' ? JSON.stringify(raw) : String(raw);
+  return fail(
+    ErrorCode.PermissionUnverified,
+    `approved scope ${kind} path ${pathText} cannot be safely expressed as a Claude Code file-permission rule: ${reason}`,
+    { kind, path: raw, reason },
+  );
+}
+
+function normalizeScopePatternForClaude(raw: unknown, kind: 'allowed' | 'denied'): ScopePathPattern {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return scopeConversionError(kind, raw, 'path must be a non-empty string');
+  }
+  const normalized = raw.replace(/\\/gu, '/');
+  if (normalized.startsWith('/') || /^[A-Za-z]:/u.test(normalized)) {
+    return scopeConversionError(kind, raw, 'absolute or drive-qualified paths are not repository-relative');
+  }
+  if (normalized.endsWith('/')) {
+    return scopeConversionError(kind, raw, 'trailing slash is not a canonical repository-relative path');
+  }
+  if (normalized.includes('\0')) {
+    return scopeConversionError(kind, raw, 'path contains NUL');
+  }
+  const segments = normalized.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return scopeConversionError(kind, raw, 'path contains empty, "." or ".." segments');
+  }
+  for (const segment of segments) {
+    if (segment !== '**' && segment.includes('**')) {
+      return scopeConversionError(kind, raw, 'consecutive ** must be a whole path segment');
+    }
+  }
+  return { raw, normalized, segments };
 }
 
 /**
  * Builds the Claude Code settings for one approved task scope.
  *
- * Deny rules are evaluated before allow rules by Claude Code. Hidden paths
- * that must never be modified by an execution agent stay explicitly denied.
+ * Claude Code evaluates deny rules before allow rules and matches Edit(path)
+ * for both the Edit and Write tools (Write(path) rules are accepted but never
+ * match a write). Every allow pattern must map to an equivalent or narrower
+ * rule; every deny pattern must map to an equal or broader rule so denied paths
+ * stay denied. Anything outside the provable subset refuses the launch.
  */
 export function buildClaudeCodeSettings(scope: HelmScope): ClaudeCodePermissionSettings {
+  if (!scope || !Array.isArray(scope.allowedPaths) || !Array.isArray(scope.deniedPaths)) {
+    fail(ErrorCode.InvalidInput, 'Claude Code settings require a scope with allowedPaths and deniedPaths arrays');
+  }
   const allow: string[] = [];
-  const deny: string[] = ['Write(.git/**)', 'Edit(.git/**)', 'Write(.claude/**)', 'Edit(.claude/**)'];
+  const deny: string[] = ['Edit(.git)', 'Edit(.git/**)', 'Edit(.claude)', 'Edit(.claude/**)'];
   for (const raw of scope.allowedPaths) {
-    for (const pattern of claudePathPatterns(raw)) {
-      allow.push('Write(' + pattern + ')', 'Edit(' + pattern + ')');
+    const pattern = normalizeScopePatternForClaude(raw, 'allowed');
+    const last = pattern.segments[pattern.segments.length - 1];
+    if (last === '**') {
+      const prefix = pattern.segments.slice(0, -1);
+      if (prefix.length === 0) {
+        scopeConversionError('allowed', raw, 'a bare ** pattern is not accepted; name the approved directory or file');
+      }
+      if (!prefix.every((segment) => SAFE_CLAUDE_SEGMENT.test(segment))) {
+        scopeConversionError('allowed', raw, 'wildcards or non-literal segments before /** are not accepted');
+      }
+      // Docs: Edit(src/**) as an allow rule matches <cwd>/src and files under it,
+      // which equals StarHelm's src/** (zero or more segments below src).
+      allow.push('Edit(' + prefix.join('/') + '/**)');
+      continue;
     }
+    if (pattern.segments.some((segment) => segment.includes('*'))) {
+      scopeConversionError('allowed', raw, 'wildcards inside a segment are not provably equivalent to gitignore matching');
+    }
+    if (pattern.segments.length < 2) {
+      scopeConversionError('allowed', raw, 'a single-segment allow path is matched at any depth by gitignore rules; add a directory segment to anchor it');
+    }
+    if (!pattern.segments.every((segment) => SAFE_CLAUDE_SEGMENT.test(segment))) {
+      scopeConversionError('allowed', raw, 'path contains characters with gitignore semantics that are not in the safe literal subset');
+    }
+    // A literal path containing a slash is anchored at cwd in gitignore
+    // patterns; it matches the path and, when it is a directory, its contents,
+    // which equals StarHelm's exact-or-prefix match for a bare path.
+    allow.push('Edit(' + pattern.normalized + ')');
+  }
+  if (allow.length === 0) {
+    fail(ErrorCode.PermissionUnverified, 'approved scope has no allowed path that can be safely expressed for Claude Code');
   }
   for (const raw of scope.deniedPaths) {
-    for (const pattern of claudePathPatterns(raw)) {
-      deny.push('Write(' + pattern + ')', 'Edit(' + pattern + ')');
+    const pattern = normalizeScopePatternForClaude(raw, 'denied');
+    const last = pattern.segments[pattern.segments.length - 1];
+    if (last === '**') {
+      const prefix = pattern.segments.slice(0, -1);
+      if (prefix.length === 0) {
+        scopeConversionError('denied', raw, 'a bare ** deny pattern is not accepted; deny explicit paths instead');
+      }
+      if (!prefix.every((segment) => SAFE_CLAUDE_SEGMENT.test(segment))) {
+        scopeConversionError('denied', raw, 'wildcards or non-literal segments before /** are not accepted');
+      }
+      const base = prefix.join('/');
+      // Deny matching in gitignore applies at any depth and to directory
+      // descendants; both rules are therefore at least as broad as StarHelm.
+      deny.push('Edit(' + base + ')', 'Edit(' + base + '/**)');
+      continue;
     }
+    if (pattern.segments.some((segment) => segment.includes('*'))) {
+      scopeConversionError('denied', raw, 'wildcards inside a deny path are not accepted; deny the explicit path');
+    }
+    if (!pattern.segments.every((segment) => SAFE_CLAUDE_SEGMENT.test(segment))) {
+      scopeConversionError('denied', raw, 'path contains characters with gitignore semantics that are not in the safe literal subset');
+    }
+    deny.push('Edit(' + pattern.normalized + ')', 'Edit(' + pattern.normalized + '/**)');
   }
   return {
     permissions: {
@@ -346,9 +446,13 @@ class ClaudeCodeCliTransport {
       };
     }
 
-    const log = params.logPath ? createWriteStream(params.logPath, { flags: 'w' }) : null;
-    const writeLog = (text: string): void => {
-      if (log && !log.destroyed) log.write(redactClaudeOutput(text, channelEnv));
+    // The whole stream is decoded and redacted together at end(); writing a
+    // per-chunk redaction would miss values split across chunk boundaries.
+    const logSink = params.logPath
+      ? new RedactedLogSink(params.logPath, (text) => redactClaudeOutput(text, channelEnv))
+      : null;
+    const writeLog = (text: string, channel: 'head' | 'stdout' | 'stderr' | 'tail' = 'head'): void => {
+      logSink?.write(channel, text);
     };
     const startedAt = new Date().toISOString();
     writeLog(
@@ -375,9 +479,8 @@ class ClaudeCodeCliTransport {
         windowsHide: true,
       });
     } catch (error) {
-      const text = redactClaudeOutput(messageOf(error), channelEnv);
-      writeLog('\n# spawn refused: ' + text + '\n');
-      if (log) await new Promise<void>((resolve) => log.end(() => resolve()));
+      writeLog('\n# spawn refused: ' + messageOf(error) + '\n', 'tail');
+      if (logSink) await logSink.end();
       throw error;
     }
 
@@ -388,8 +491,11 @@ class ClaudeCodeCliTransport {
     let outputTruncated = false;
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
+    // Separate decoders keep multi-byte UTF-8 sequences intact per stream.
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     child.stdout?.on('data', (chunk: Buffer) => {
-      writeLog(chunk.toString('utf8'));
+      writeLog(outDecoder.write(chunk), 'stdout');
       if (outBytes < maxBytes) {
         outChunks.push(chunk);
         outBytes += chunk.length;
@@ -397,7 +503,7 @@ class ClaudeCodeCliTransport {
       } else outputTruncated = true;
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      writeLog(chunk.toString('utf8'));
+      writeLog(errDecoder.write(chunk), 'stderr');
       if (errBytes < 64 * 1024) {
         errChunks.push(chunk);
         errBytes += chunk.length;
@@ -440,6 +546,8 @@ class ClaudeCodeCliTransport {
     if (params.signal.aborted && !stopRequested) requestStop();
     finishHandle?.(closed.code);
 
+    writeLog(outDecoder.end(), 'stdout');
+    writeLog(errDecoder.end(), 'stderr');
     const stdout = Buffer.concat(outChunks).toString('utf8');
     const stderr = Buffer.concat(errChunks).toString('utf8');
     const parsed = outputTruncated ? null : parseClaudeResultJson(stdout);
@@ -451,8 +559,9 @@ class ClaudeCodeCliTransport {
           ? '# claude is_error: ' + String(parsed.is_error === true) +
             '\n# permission_denials: ' + String(parsed.permission_denials?.length ?? 0) + '\n'
           : '# claude result: unreadable JSON\n'),
+      'tail',
     );
-    if (log) await new Promise<void>((resolve) => log.end(() => resolve()));
+    if (logSink) await logSink.end();
 
     return {
       channelEnv,

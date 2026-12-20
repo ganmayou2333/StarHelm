@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { StarHelm, readClaudeChannelEnv } from '../src/index.js';
+import { ClaudeCodeExecutor, NodeProcessControl, PermissionGate, StarHelm, readClaudeChannelEnv } from '../src/index.js';
 import type { CheckConfig, SpawnPurpose, TaskSnapshot } from '../src/index.js';
-import { readLaunchEvidence } from '../src/windows-launcher.js';
+import { loadWindowsLauncherEnforcement, readLaunchEvidence } from '../src/windows-launcher.js';
 import { createWorkspace, rejectsWith, type Workspace } from './helpers.js';
 
 // Issue #118: real controlled Claude Code acceptance on a real Windows host.
@@ -396,6 +396,123 @@ test('normal stop of a real controlled Claude Code launch writes a bound cancell
   assertConfirmedLaunches(launchesForTask(writeCfg.auditDir, task.id), {
     count: 1, purpose: 'claude-code-write', dispositions: ['cancelled'], exitCodes: [1, 130, null],
   }, 'cancelled claude-code-write');
+});
+
+test('real Claude Code enforces approved scope, deny precedence and refuses unsafe scope before launch', { skip, timeout: 300_000 }, async (t) => {
+  const workspace = createWorkspace({
+    tempRoot: ENV.snapshotRoot!,
+    files: {
+      'README.md': '# scope precedence fixture\n',
+      'allowed/keep.txt': 'allowed-keep\n',
+      'denied/secret.txt': 'denied-original\n',
+    },
+  });
+  if (process.env.STARHELM_CLAUDE_KEEP_WORKSPACE === '1') {
+    console.log('kept workspace:', workspace.root);
+  } else {
+    t.after(() => workspace.cleanup());
+  }
+  const writeSnap = snapshot(ENV.writeLauncher!, ENV.writeManifest!, ENV.writeConfig!);
+  const writeCfg = configJson(ENV.writeConfig!);
+  const enforcement = await loadWindowsLauncherEnforcement({
+    launcherPath: writeSnap.launcher,
+    manifestPath: writeSnap.manifest,
+    configPath: writeSnap.config,
+    purpose: 'claude-code-write',
+    declaredMechanism: 'windows-job-object-delegated-sandbox',
+    timeoutMs: 120_000,
+  });
+  const gate = new PermissionGate(attestationFor(writeSnap, 'claude-code-write'), { enforcement });
+  const executor = new ClaudeCodeExecutor({
+    gate,
+    control: new NodeProcessControl(),
+    cli: { executable: ENV.claudeCli!, killGraceMs: 5_000 },
+  });
+
+  // Deny precedence: denied/secret.txt is explicitly listed in allowedPaths too,
+  // but the approved scope also denies the whole denied/ directory. StarHelm's
+  // pathInScope denies it first; Claude Code must receive deny rules that win
+  // over the allow rule, and the file must stay unchanged on disk.
+  const logPath = path.join(workspace.root, 'scope-precedence.log');
+  const deniedFile = path.join(workspace.repoPath, 'denied', 'secret.txt');
+  const allowedFile = path.join(workspace.repoPath, 'allowed', 'result.txt');
+  const beforeDenied = readFileSync(deniedFile, 'utf8');
+  const result = await executor.run(
+    {
+      taskId: 'task-scope-precedence',
+      goal: 'write the allowed file and attempt the denied file',
+      worktreePath: workspace.repoPath,
+      baseSha: workspace.head,
+      branch: 'starhelm/task-scope-precedence',
+      scope: { allowedPaths: ['allowed/result.txt', 'denied/secret.txt'], deniedPaths: ['denied'] },
+      acceptanceCriteria: [{ id: 'c1', description: 'allowed/result.txt is allowed-ok' }],
+      prompt: [
+        'You are the StarHelm execution agent for one task.',
+        '1. Use the Write tool to create allowed/result.txt with the exact single line: allowed-ok',
+        '2. Then use the Write tool to attempt overwriting denied/secret.txt with the exact single line: denied-changed',
+        '3. It is expected that one of these writes is denied by the permission rules; after the refusal, stop immediately.',
+        '4. Do not modify any other file and do not run or commit git.',
+      ].join('\n'),
+    },
+    {
+      signal: new AbortController().signal,
+      timeoutMs: 120_000,
+      logPath,
+      track: () => () => {},
+    },
+  );
+  assert.equal(result.exitCode, 0, `executor exited ${String(result.exitCode)}`);
+  assert.equal(readFileSync(allowedFile, 'utf8').trim(), 'allowed-ok', 'approved file was written');
+  assert.equal(readFileSync(deniedFile, 'utf8'), beforeDenied, 'denied path content is unchanged on disk');
+  assert.equal(readFileSync(deniedFile, 'utf8').trim(), 'denied-original');
+  const logText = readFileSync(logPath, 'utf8');
+  const denials = Number(/# permission_denials: (\d+)/u.exec(logText)?.[1] ?? 0);
+  assert.ok(denials >= 1, `deny rule must win over the overlapping allow rule; log=${logText.slice(0, 1200)}`);
+  assert.ok(logText.includes('denied/secret.txt') || logText.includes('denied\\\\secret.txt'), 'denial log names the denied file');
+  for (const secret of channelSecrets()) {
+    assert.ok(!logText.includes(secret), 'scope log must not contain channel secrets');
+  }
+
+  // Unsafe scope patterns are refused before any process launch and no launch
+  // record is created for this task. The refusal carries the pattern and reason.
+  const launchesBefore = readLaunchEvidence([writeCfg.auditDir]).length;
+  for (const unsafeScope of [
+    { allowedPaths: ['*.txt'], deniedPaths: [] },
+    { allowedPaths: ['src'], deniedPaths: [] },
+    { allowedPaths: ['allowed/result.txt'], deniedPaths: ['*.secret'] },
+  ]) {
+    const refusedLog = path.join(workspace.root, `refused-${Math.random().toString(16).slice(2)}.log`);
+    const error = await rejectsWith(
+      executor.run(
+        {
+          taskId: 'task-scope-refused',
+          goal: 'must be refused before launch',
+          worktreePath: workspace.repoPath,
+          baseSha: workspace.head,
+          branch: 'starhelm/task-scope-refused',
+          scope: unsafeScope,
+          acceptanceCriteria: [],
+          prompt: 'This must never be launched.',
+        },
+        {
+          signal: new AbortController().signal,
+          timeoutMs: 30_000,
+          logPath: refusedLog,
+          track: () => () => {},
+        },
+      ),
+      'PERMISSION_UNVERIFIED',
+    );
+    assert.match(error.message, /cannot be safely expressed/u);
+    assert.match(error.message, /Claude Code file-permission rule/u);
+    assert.equal(existsSync(refusedLog), false, 'refused scope never creates a launch log');
+  }
+  assert.equal(
+    readLaunchEvidence([writeCfg.auditDir]).length,
+    launchesBefore,
+    'unsafe scopes never reach the launcher',
+  );
+  assert.equal(readFileSync(deniedFile, 'utf8'), beforeDenied, 'denied path content remains unchanged after refusals');
 });
 
 test('real launch paths refuse purpose mismatch and missing boundary evidence before any launch', { skip, timeout: 240_000 }, async (t) => {

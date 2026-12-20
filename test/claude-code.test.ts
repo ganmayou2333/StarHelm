@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import {
   ClaudeCodeExecutor,
   ClaudeCodeHelm,
+  FakeHelm,
   NodeProcessControl,
   PermissionGate,
   StarHelm,
@@ -24,15 +25,18 @@ import type {
   HelmCallContext,
   HelmDraftRequest,
   IsolationEnforcement,
+  SpawnPurpose,
 } from '../src/index.js';
 import { createIsolationEnforcement, shipLaunchPath } from '../src/isolation.js';
+import { RedactedLogSink } from '../src/redact-log.js';
 import { readLaunchEvidence } from '../src/windows-launcher.js';
-import { baseConfig, createWorkspace, rejectsWith } from './helpers.js';
+import { baseConfig, createApprovedTask, createWorkspace, executorWriting, rejectsWith } from './helpers.js';
 
-// The Claude Code launch paths are integrated in this build; tests exercise the
-// gate with purpose-bound enforcements minted here.
+// The launch paths are integrated in this build; tests exercise the gate with
+// purpose-bound enforcements minted here.
 shipLaunchPath('claude-code-readonly');
 shipLaunchPath('claude-code-write');
+shipLaunchPath('checks');
 
 const DELEGATED = 'windows-job-object-delegated-sandbox' as const;
 
@@ -70,7 +74,7 @@ function nodeSpawn(captured: CapturedSpawn[], script: string): IsolationEnforcem
 
 function makeEnforcement(
   root: string,
-  purpose: 'claude-code-readonly' | 'claude-code-write',
+  purpose: SpawnPurpose,
   spawn: IsolationEnforcement['spawn'],
 ): IsolationEnforcement {
   const evidencePath = writeEvidence(root, purpose);
@@ -83,6 +87,40 @@ function makeEnforcement(
     evidencePath,
     spawn,
   });
+}
+
+function delayedChunksScript(outText: string, errText: string, markers: string[]): string {
+  return `
+const outText = ${JSON.stringify(outText)};
+const errText = ${JSON.stringify(errText)};
+const markers = ${JSON.stringify(markers)};
+function cutsFor(text) {
+  const buf = Buffer.from(text, 'utf8');
+  const cuts = new Set();
+  for (const marker of markers) {
+    const at = buf.indexOf(Buffer.from(marker, 'utf8'));
+    if (at >= 0) cuts.add(at + Math.max(1, Math.floor(Buffer.byteLength(marker, 'utf8') / 2)));
+  }
+  const han = buf.indexOf(Buffer.from('汉', 'utf8'));
+  if (han >= 0) cuts.add(han + 1);
+  return [...cuts].filter((value) => value > 0 && value < buf.length).sort((a, b) => a - b);
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function writeChunked(stream, text) {
+  const buf = Buffer.from(text, 'utf8');
+  const cuts = cutsFor(text);
+  let start = 0;
+  for (const cut of cuts) {
+    stream.write(buf.subarray(start, cut));
+    await sleep(70);
+    start = cut;
+  }
+  stream.write(buf.subarray(start));
+}
+(async () => {
+  await Promise.all([writeChunked(process.stdout, outText), writeChunked(process.stderr, errText)]);
+})().catch((error) => { process.stderr.write(String(error)); process.exitCode = 1; });
+`;
 }
 
 function attestationOf(enforcement: IsolationEnforcement) {
@@ -147,7 +185,7 @@ function executorRequest(worktreePath: string): ExecutorRequest {
     worktreePath,
     baseSha: 'a'.repeat(40),
     branch: 'starhelm/task-claude-1',
-    scope: { allowedPaths: ['allowed/'], deniedPaths: ['denied/secret.txt'] },
+    scope: { allowedPaths: ['allowed/result.txt'], deniedPaths: ['denied/secret.txt'] },
     acceptanceCriteria: [{ id: 'c1', description: 'allowed file is written' }],
     prompt: 'PROMPT_MARKER_WRITE_ALLOWED_FILE',
   };
@@ -158,15 +196,19 @@ function helmContext(purpose: 'draft' | 'accept'): HelmCallContext {
 }
 
 test('Claude Code args keep tools, settings and permission mode bounded', () => {
-  const scope = { allowedPaths: ['allowed/', 'notes/todo.md'], deniedPaths: ['denied/secret.txt'] };
+  const scope = { allowedPaths: ['allowed/result.txt', 'notes/todo.md', 'src/lib/**'], deniedPaths: ['denied', 'denied/secret.txt'] };
   const settings = buildClaudeCodeSettings(scope);
   assert.deepEqual(settings.permissions.allow, [
-    'Write(allowed)', 'Edit(allowed)', 'Write(allowed/**)', 'Edit(allowed/**)',
-    'Write(notes/todo.md)', 'Edit(notes/todo.md)', 'Write(notes/todo.md/**)', 'Edit(notes/todo.md/**)',
+    'Edit(allowed/result.txt)',
+    'Edit(notes/todo.md)',
+    'Edit(src/lib/**)',
   ]);
-  assert.ok(settings.permissions.deny.includes('Write(.git/**)'));
-  assert.ok(settings.permissions.deny.includes('Edit(.claude/**)'));
-  assert.ok(settings.permissions.deny.includes('Write(denied/secret.txt)'));
+  assert.deepEqual(settings.permissions.deny, [
+    'Edit(.git)', 'Edit(.git/**)', 'Edit(.claude)', 'Edit(.claude/**)',
+    'Edit(denied)', 'Edit(denied/**)',
+    'Edit(denied/secret.txt)', 'Edit(denied/secret.txt/**)',
+  ]);
+  assert.ok(settings.permissions.allow.every((rule) => rule.startsWith('Edit(')), 'Write(path) rules do not match writes in Claude Code; only Edit(path) is emitted');
   assert.equal(settings.permissions.defaultMode, 'manual');
   assert.equal(settings.permissions.disableBypassPermissionsMode, 'disable');
   assert.equal(settings.permissions.disableAutoMode, 'disable');
@@ -443,8 +485,9 @@ test('write executor launches with approved rules, records the tracked process a
   const settings = JSON.parse(call.args[call.args.indexOf('--settings') + 1]!) as {
     permissions: { allow: string[]; deny: string[]; defaultMode: string };
   };
-  assert.ok(settings.permissions.allow.includes('Write(allowed/**)'));
-  assert.ok(settings.permissions.deny.includes('Write(denied/secret.txt)'));
+  assert.ok(settings.permissions.allow.includes('Edit(allowed/result.txt)'));
+  assert.ok(settings.permissions.deny.includes('Edit(denied/secret.txt)'));
+  assert.ok(settings.permissions.deny.includes('Edit(denied/secret.txt/**)'));
   assert.equal(settings.permissions.defaultMode, 'manual');
   assert.equal(call.options.cwd, workspace.repoPath);
   assert.equal(call.options.env.ANTHROPIC_AUTH_TOKEN, secret);
@@ -501,6 +544,156 @@ test('a stop request terminates a supervised Claude Code launch through the trac
   assert.notEqual(result.exitCode, 0);
   const logText = readFileSync(logPath, 'utf8');
   assert.match(logText, /# exit code:/u);
+});
+
+test('scope conversion refuses patterns that cannot be proven equivalent or stricter', () => {
+  const safe = buildClaudeCodeSettings({ allowedPaths: ['allowed/result.txt', 'src/**'], deniedPaths: ['denied', 'secrets/**'] });
+  assert.deepEqual(safe.permissions.allow, ['Edit(allowed/result.txt)', 'Edit(src/**)']);
+  assert.ok(safe.permissions.deny.includes('Edit(secrets)'));
+  assert.ok(safe.permissions.deny.includes('Edit(secrets/**)'));
+
+  const badAllowed = ['README.md', '*.txt', 'src/*', 'src/*.ts', 'src/**/file.txt', '**', 'src/a?.ts', 'src/[ab].ts', '!src/x', 'src/a b.ts', '/abs/path', 'C:/abs/path', 'src/../escape.txt', 'allowed/'];
+  for (const pattern of badAllowed) {
+    const message = (error: unknown) => String((error as { message?: string } | null)?.message ?? '');
+    assert.throws(
+      () => buildClaudeCodeSettings({ allowedPaths: [pattern], deniedPaths: [] }),
+      (error: unknown) => errorCodeOf(error) === 'PERMISSION_UNVERIFIED' && message(error).includes('cannot be safely expressed'),
+      `expected refusal for allowed pattern ${pattern}`,
+    );
+    assert.throws(
+      () => buildClaudeCodeArgs('write', { prompt: 'X', scope: { allowedPaths: [pattern], deniedPaths: [] } }),
+      (error: unknown) => errorCodeOf(error) === 'PERMISSION_UNVERIFIED',
+      `write args must refuse before launch for ${pattern}`,
+    );
+  }
+  const badDenied = ['*.secret', 'secrets/*', 'secrets/**/deep.txt', '**', 'secrets/a?.txt', 'secrets/[ab].txt', '!secrets/keep.txt', 'secrets/a b.txt', '/abs'];
+  for (const pattern of badDenied) {
+    assert.throws(
+      () => buildClaudeCodeSettings({ allowedPaths: ['allowed/result.txt'], deniedPaths: [pattern] }),
+      (error: unknown) => errorCodeOf(error) === 'PERMISSION_UNVERIFIED',
+      `expected refusal for denied pattern ${pattern}`,
+    );
+  }
+  assert.throws(
+    () => buildClaudeCodeSettings({ allowedPaths: [], deniedPaths: [] }),
+    (error: unknown) => errorCodeOf(error) === 'PERMISSION_UNVERIFIED',
+  );
+});
+
+test('deny rules keep precedence even when an allow rule names the same path', () => {
+  const settings = buildClaudeCodeSettings({
+    allowedPaths: ['denied/secret.txt', 'allowed/result.txt'],
+    deniedPaths: ['denied'],
+  });
+  assert.ok(settings.permissions.allow.includes('Edit(denied/secret.txt)'));
+  assert.ok(settings.permissions.deny.includes('Edit(denied)'));
+  assert.ok(settings.permissions.deny.includes('Edit(denied/**)'));
+  assert.ok(settings.permissions.deny.includes('Edit(.git/**)'));
+});
+
+test('RedactedLogSink redacts values split across explicit writes before writing bytes', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const logPath = path.join(workspace.root, 'chunked-sink.log');
+  const { redact } = await import('../src/hub/adapters/claude-code/redact.js');
+  const sink = new RedactedLogSink(logPath, redact);
+  sink.write('stdout', 'pre GITHUB_TO');
+  sink.write('stdout', 'KEN=placeholder-sink-value-4321 post sk-ant-');
+  sink.write('stdout', 'placeholder123456 end');
+  await sink.end();
+  const text = readFileSync(logPath, 'utf8');
+  assert.ok(!text.includes('placeholder-sink-value-4321'));
+  assert.ok(!text.includes('sk-ant-placeholder123456'));
+  assert.ok(text.startsWith('pre '));
+  assert.ok(text.includes('[redacted]'));
+  assert.ok(text.endsWith(' end'));
+});
+
+test('controlled Claude stdout/stderr are decoded and redacted across chunk boundaries before logging', async (t) => {
+  const workspace = createWorkspace();
+  t.after(() => workspace.cleanup());
+  const secret = 'tok-chunk-secret-value-9f3a';
+  const shape = 'sk-ant-chunkplaceholder123456';
+  const named = 'placeholder-channel-token-77aa';
+  const outText = `claude-out ${secret} ${shape} 汉字完整\n{"is_error":false,"result":"chunk-ok"}\n`;
+  const errText = `claude-err GITHUB_TOKEN=${named} ${shape} 错误流完整\n`;
+  const script = delayedChunksScript(outText, errText, [secret, shape, named]);
+  const captured: CapturedSpawn[] = [];
+  const enforcement = makeEnforcement(workspace.root, 'claude-code-write', nodeSpawn(captured, script));
+  const gate = new PermissionGate(undefined, {
+    enforcements: [enforcement],
+    attestations: { 'claude-code-write': attestationOf(enforcement) },
+  });
+  const logPath = path.join(workspace.root, 'chunked-claude.log');
+  const executor = new ClaudeCodeExecutor({
+    gate,
+    control: new NodeProcessControl(),
+    cli: { executable: process.execPath, channelEnv: { ANTHROPIC_AUTH_TOKEN: secret }, killGraceMs: 200 },
+  });
+  const result = await executor.run(executorRequest(workspace.repoPath), {
+    signal: new AbortController().signal,
+    timeoutMs: 30_000,
+    logPath,
+    track: () => () => {},
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.summary, 'chunk-ok');
+  const logText = readFileSync(logPath, 'utf8');
+  assert.ok(!logText.includes(secret), 'channel secret split across chunks must be redacted');
+  assert.ok(!logText.includes(shape), 'secret shape split across chunks must be redacted');
+  assert.ok(!logText.includes(named), 'named value split across chunks must be redacted');
+  assert.ok(!logText.includes('tok-chunk'), 'no secret fragment may be written');
+  assert.ok(!logText.includes('placeholder-channel-token'), 'no named value fragment may be written');
+  assert.ok(logText.includes('汉字完整'), 'multi-byte UTF-8 split across chunks must decode intact');
+  assert.ok(logText.includes('错误流完整'));
+  assert.ok(!logText.includes('\uFFFD'), 'no replacement character from split UTF-8 may reach the log');
+  assert.ok(logText.includes('claude-out'));
+  assert.ok(logText.includes('claude-err'));
+  assert.match(logText, /\[redacted\]/u);
+  assert.match(logText, /# exit code: 0/u);
+});
+
+test('independent check logs are redacted across chunk boundaries and hashed from redacted bytes', async (t) => {
+  const workspace = createWorkspace({
+    checks: [{
+      id: 'unit', title: 'chunked check', command: process.execPath, args: ['-e', '0'],
+      cwd: '.', required: true, timeoutMs: 30_000,
+    }],
+  });
+  t.after(() => workspace.cleanup());
+  const shape = 'sk-ant-checkplaceholder123456';
+  const named = 'placeholder-check-token-88bb';
+  const outText = `check-out ${shape} 负载完整\n`;
+  const errText = `check-err GITHUB_TOKEN=${named} 错误完整\n`;
+  const script = delayedChunksScript(outText, errText, [shape, named]);
+  const captured: CapturedSpawn[] = [];
+  const enforcement = makeEnforcement(workspace.root, 'checks', nodeSpawn(captured, script));
+  const instance = await StarHelm.open({
+    config: baseConfig(workspace, { isolation: attestationOf(enforcement) }),
+    helm: new FakeHelm(),
+    executor: executorWriting(),
+    isolationEnforcement: enforcement,
+  });
+  t.after(() => instance.close());
+  const task = await createApprovedTask(instance);
+  const finished = await instance.runTask(task.id);
+  assert.equal(finished.status, 'ready_for_review', `failure=${JSON.stringify(finished.failure)}`);
+  const report = workspace.readReportJson(finished) as Record<string, any>;
+  const view = report.checks[0];
+  assert.equal(view.status, 'passed');
+  assert.ok(view.logPath && existsSync(view.logPath));
+  const bytes = readFileSync(view.logPath);
+  const logText = bytes.toString('utf8');
+  assert.ok(!logText.includes(shape));
+  assert.ok(!logText.includes(named));
+  assert.ok(!logText.includes('placeholder-check-token'));
+  assert.match(logText, /\[redacted\]/u);
+  assert.ok(logText.includes('负载完整'));
+  assert.ok(logText.includes('错误完整'));
+  assert.ok(!logText.includes('\uFFFD'));
+  const redactedHash = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(view.logSha256, redactedHash, 'report hashes the redacted log bytes');
+  assert.equal(finished.checks[0].latestRun?.log_sha256, redactedHash);
 });
 
 test('a configured Claude Code launch path requires its own attestation and matching config', async (t) => {
