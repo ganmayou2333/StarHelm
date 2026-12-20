@@ -18,6 +18,7 @@ import {
   type HelmScope,
 } from './agents.js';
 import { LocalCheckExecutor } from './checks.js';
+import { ClaudeCodeExecutor, ClaudeCodeHelm, type ClaudeCodeCliOptions } from './claude-code.js';
 import { readLaunchEvidence, loadWindowsLauncherEnforcement, type LaunchEvidence } from './windows-launcher.js';
 import {
   checkSnapshot,
@@ -69,8 +70,15 @@ export interface StarHelmOptions {
   /** Parsed local config object, or a path to a JSON config outside the repo. */
   config?: unknown;
   configPath?: string;
-  helm: HelmAgent;
-  executor: ExecutionAgent;
+  helm?: HelmAgent;
+  executor?: ExecutionAgent;
+  /**
+   * Controlled Claude Code agents (Issue #118). When given, both Helm
+   * (draft/accept, purpose claude-code-readonly) and the write executor
+   * (purpose claude-code-write) run through the verified Windows launcher.
+   * Provide either this or helm/executor, not both.
+   */
+  claudeCode?: ClaudeCodeCliOptions;
   /** Defaults to the local-process runner, which refuses until isolation is attested. */
   checkExecutor?: CheckExecutor;
   /**
@@ -311,11 +319,24 @@ export class StarHelm {
     } else {
       fail(ErrorCode.ConfigInvalid, 'StarHelm.open requires config or configPath');
     }
-    if (!options.helm || typeof options.helm.draft !== 'function' || typeof options.helm.accept !== 'function') {
-      fail(ErrorCode.InvalidInput, 'a Helm agent implementing draft() and accept() is required');
-    }
-    if (!options.executor || typeof options.executor.run !== 'function') {
-      fail(ErrorCode.InvalidInput, 'an execution agent implementing run() is required');
+    const useClaudeCode = options.claudeCode !== undefined;
+    if (useClaudeCode) {
+      if (options.helm || options.executor) {
+        fail(ErrorCode.InvalidInput, 'provide either helm/executor or claudeCode, not both');
+      }
+      if (typeof options.claudeCode?.executable !== 'string' || !path.isAbsolute(options.claudeCode.executable)) {
+        fail(ErrorCode.InvalidInput, 'claudeCode.executable must be an absolute path');
+      }
+      if (!config.claudeCodeReadonlyLaunchPath || !config.claudeCodeWriteLaunchPath) {
+        fail(ErrorCode.PermissionUnverified, 'controlled Claude Code requires config.claudeCodeReadonlyLaunchPath and config.claudeCodeWriteLaunchPath');
+      }
+    } else {
+      if (!options.helm || typeof options.helm.draft !== 'function' || typeof options.helm.accept !== 'function') {
+        fail(ErrorCode.InvalidInput, 'a Helm agent implementing draft() and accept() is required');
+      }
+      if (!options.executor || typeof options.executor.run !== 'function') {
+        fail(ErrorCode.InvalidInput, 'an execution agent implementing run() is required');
+      }
     }
 
     mkdirSync(config.dataDir, { recursive: true });
@@ -373,7 +394,32 @@ export class StarHelm {
           ? { verifyTimeoutMs: config.codexReadonlyLaunchPath.verifyTimeoutMs } : {}),
       }));
     }
-    const gate = new PermissionGate(config.isolation, { now, enforcements });
+    for (const [purpose, section, field] of [
+      ['claude-code-readonly', config.claudeCodeReadonlyLaunchPath, 'claudeCodeReadonlyLaunchPath'],
+      ['claude-code-write', config.claudeCodeWriteLaunchPath, 'claudeCodeWriteLaunchPath'],
+    ] as const) {
+      if (!section) continue;
+      if (process.platform !== 'win32') {
+        fail(ErrorCode.ConfigInvalid, `config.${field} requires Windows`);
+      }
+      if (enforcements.some((item) => item.purpose === purpose)) {
+        fail(ErrorCode.ConfigInvalid, `provide either config.${field} or an explicit ${purpose} enforcement, not both`);
+      }
+      enforcements.push(await loadWindowsLauncherEnforcement({
+        launcherPath: section.launcherPath,
+        configPath: section.configPath,
+        purpose,
+        declaredMechanism: section.mechanism,
+        ...(section.manifestPath ? { manifestPath: section.manifestPath } : {}),
+        ...(section.timeoutMs !== undefined ? { timeoutMs: section.timeoutMs } : {}),
+        ...(section.verifyTimeoutMs !== undefined ? { verifyTimeoutMs: section.verifyTimeoutMs } : {}),
+      }));
+    }
+    const gate = new PermissionGate(config.isolation, {
+      now,
+      enforcements,
+      ...(config.isolationByPurpose ? { attestations: config.isolationByPurpose } : {}),
+    });
     const checkExecutor =
       options.checkExecutor ??
       new LocalCheckExecutor({
@@ -383,10 +429,16 @@ export class StarHelm {
         now,
       });
 
+    const helm = useClaudeCode
+      ? new ClaudeCodeHelm({ gate, control, cli: options.claudeCode! })
+      : options.helm!;
+    const executor = useClaudeCode
+      ? new ClaudeCodeExecutor({ gate, control, cli: options.claudeCode! })
+      : options.executor!;
     const instance = new StarHelm({
       config,
-      helm: options.helm,
-      executor: options.executor,
+      helm,
+      executor,
       checkExecutor,
       store,
       lock,
@@ -971,7 +1023,7 @@ export class StarHelm {
             signal: executorSignal,
             timeoutMs: executorTimeoutMs,
             logPath: executorLogPath,
-            track: (pid, role, command) => this.trackProcess(taskId, pid, role, command),
+            track: (pid, role, command, supervision) => this.trackProcess(taskId, pid, role, command, supervision),
           }),
           executorGuard.promise,
         ]);
@@ -1982,10 +2034,12 @@ export class StarHelm {
    */
   private describeBoundary(): ReportModel['boundary'] {
     const status = this.gate.status();
-    const delegated = Object.values(status.byPurpose).some(
-      (purpose) => purpose.mechanism === 'windows-job-object-delegated-sandbox',
-    );
-    if (!delegated) {
+    const delegated = 'windows-job-object-delegated-sandbox';
+    const claudeDelegated = status.byPurpose['claude-code-readonly'].mechanism === delegated ||
+      status.byPurpose['claude-code-write'].mechanism === delegated;
+    const codexDelegated = status.byPurpose['codex-readonly'].mechanism === delegated ||
+      status.byPurpose['codex-write'].mechanism === delegated;
+    if (!claudeDelegated && !codexDelegated) {
       return {
         source: 'starhelm-isolation',
         mechanism: status.byPurpose.checks.mechanism ?? null,
@@ -1993,9 +2047,17 @@ export class StarHelm {
         note: '写入范围由 StarHelm 自己施加的隔离机制限定。',
       };
     }
+    if (claudeDelegated) {
+      return {
+        source: 'agent-sandbox',
+        mechanism: delegated,
+        writeEnforcedBy: 'Claude Code 受限工具与权限规则（--restricted + 批准范围规则）',
+        note: 'StarHelm 以 Job 收敛进程树并保存本次启动的退出收据；Claude Code 写入范围由其受限模式与权限规则按批准范围施加，不宣称由 AppContainer 施加文件系统写限制。',
+      };
+    }
     return {
       source: 'agent-sandbox',
-      mechanism: 'windows-job-object-delegated-sandbox',
+      mechanism: delegated,
       writeEnforcedBy: '载荷自身的沙箱（Codex CLI --sandbox read-only）',
       note: 'StarHelm 只收敛进程树（Job）并提供一次性工作副本，不对载荷施加文件系统写限制。',
     };

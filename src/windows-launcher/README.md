@@ -13,7 +13,7 @@
 | 工作目录 | 必须在 `allowedRoots` 内且 ACL 可信；AppContainer 只获得该目录的 Modify 权限和 Low IL，退出时撤销该次授权。 |
 | 审计目录 | 必须位于仓库外且 ACL 可信；每次启动写独立 JSON 记录退出码、耗时、Job 活跃进程数与配置哈希。 |
 | 证明文件 | `evidencePath` 只是测量记录，不能替代启动器、配置或 ACL 校验。只有证明文件而无可信启动器时一律拒绝。 |
-| 用途 | `checks`、`codex-readonly`、`codex-write` 是三个独立用途；配置用途与调用用途不一致时拒绝。 |
+| 用途 | `checks`、`codex-readonly`、`codex-write`、`claude-code-readonly`、`claude-code-write` 是五个独立用途；配置用途与调用用途不一致时拒绝。 |
 
 没有普通子进程回退、全权限开关，也不接受任意命令。固定测试载荷只用于验收，不注册为生产执行器。
 
@@ -36,7 +36,7 @@ pwsh .\scripts\install-windows-launcher.ps1 `
 
 宿主在调用 `verify` 前，以及每次 `run` 前，独立读取该清单并重新核对启动器身份与 ACL；这一步不调用也不信任待验证启动器的自证。受保护安装目录、配置和审计目录只允许当前用户、SYSTEM、Administrators 写入；任务工作目录额外只接受本次 `verify` 返回的 profile SID 写入。任意 AppContainer SID 的写权限不算可信，其他 SID 的写权限会在启动前拒绝。
 
-其他用途需要各自独立的配置与证据；不要用 `checks` 配置启动 Codex。
+其他用途需要各自独立的配置与证据；不要用 `checks` 配置启动 Codex 或 Claude Code。
 
 ## AppContainer profile 生命周期
 
@@ -98,6 +98,15 @@ Codex 用途需要模型客户端在 AppContainer 内访问模型服务，因此
 宿主侧按白名单转发：`src/windows-launcher.ts` 只把调用方请求的、白名单内的变量值转给启动器进程，启动器再按同一名单挑选进入载荷环境——白名单始终是"已验证的启动器配置"的属性，而不是调用方说了算。
 
 安装脚本对应新增 `-Purpose`、`-Capability`、`-EnvAllowlist` 参数（`Purpose` 默认 `checks`）。
+
+## Claude Code 受控用途（Issue #118）
+
+`claude-code-readonly`（Helm 拟单/验收，无工具）与 `claude-code-write`（受控写入执行）是两个独立用途，只接受 job-only 配置（`tokenMode: "job-only"`、机制 `windows-job-object-delegated-sandbox`）；安装脚本的 `-Purpose` 已接受这两个值，`checks` 仍只接受 AppContainer。
+
+- 本机实测：Claude Code 文件工具在 AppContainer 内会因对卷根 `lstat` 得到 `EPERM` 而把合法路径误判为可疑并拒绝写入。因此 Claude Code 的文件写边界交给其自身 `--restricted` 与权限规则，StarHelm 只以 Job 收敛进程树并保存绑定退出收据（报告标为 `agent-sandbox`）。
+- job-only 载荷保持调用者令牌；启动器为它保留普通 Windows 环境，并只额外转发 `envAllowlist` 里的变量名（Claude Code 用途用模型通道变量名，如 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL` 等；值由宿主从操作者设置读取，不进入参数或日志）。
+- 安装脚本为 `claude-code-readonly` / `claude-code-write` 各自生成独立安装、配置、证据与审计目录；StarHelm 配置用 `claudeCodeReadonlyLaunchPath` / `claudeCodeWriteLaunchPath` 绑定，并用 `isolationByPurpose` 分别提供证明记录。
+- 启动器 `run` 的摘要 JSON 写到 stderr，stdout 留给载荷本身（Claude Code `--output-format json`）；`verify` 仍把验证 JSON 写在 stdout。
 
 ## codex 用途在 AppContainer 内的已知阻塞（Issue #5 实测）
 

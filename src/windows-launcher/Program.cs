@@ -113,6 +113,11 @@ internal static class Program
     // If the host that asked for this launch is already gone, do not create a
     // payload: record a closed receipt instead so a later recovery can prove
     // that nothing ran. IsolationEngine re-checks right before the claim too.
+    // The payload owns stdout: callers such as Claude Code --output-format json
+    // write their machine-readable answer there. The launcher's own run summary
+    // goes to stderr (next to the profile lifecycle line) so it can never
+    // corrupt or be mistaken for payload output. verify keeps stdout for host
+    // verification to parse.
     if (hostMissing || hostProcess is { HasExited: true })
     {
       IsolationEngine.WriteHostGoneReceipt(request);
@@ -125,7 +130,7 @@ internal static class Program
         activeProcesses = 0,
         disposition = "host-gone",
         audit,
-      }, Json), error: false);
+      }, Json), error: true);
       return 0;
     }
 
@@ -138,7 +143,7 @@ internal static class Program
       timedOut = result.TimedOut,
       activeProcesses = result.ActiveProcesses,
       audit,
-    }, Json), error: false);
+    }, Json), error: true);
     return result.ExitCode;
   }
 

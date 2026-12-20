@@ -204,9 +204,17 @@ function assertTrustedAcls(target: string, checkedPaths: string[], kind: 'protec
   const volumeRoot = path.parse(path.resolve(target)).root;
   const candidates = [target, ...(parent && parent !== volumeRoot ? [parent] : [])];
   for (const candidate of candidates) checkedPaths.push(candidate);
+  // Windows PowerShell 5.1 cannot autoload Microsoft.PowerShell.Security when
+  // the process inherits PowerShell 7 module paths from PSModulePath; pin its
+  // own module directory so host preflight stays independent of the caller shell.
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows';
   const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ACL_SCRIPT], {
     encoding: 'utf8', windowsHide: true, maxBuffer: 1024 * 1024,
-    env: { ...process.env, STARHELM_ACL_PATHS: JSON.stringify(candidates) },
+    env: {
+      ...process.env,
+      PSModulePath: path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+      STARHELM_ACL_PATHS: JSON.stringify(candidates),
+    },
   });
   const lines = output.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   const currentSid = lines.find((line) => line.startsWith('ME='))?.slice(3) ?? '';

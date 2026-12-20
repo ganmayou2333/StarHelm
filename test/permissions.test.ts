@@ -284,7 +284,7 @@ test('a configured attestation does not let a task run its formal checks', async
   assert.equal(report.permissions.enforcement.bound, false);
   assert.equal(report.permissions.enforcement.launchPathImplemented, false);
   assert.equal(report.permissions.attestation.accepted, true, 'the record is kept for audit');
-  for (const purpose of ['checks', 'codex-readonly', 'codex-write'] as const) {
+  for (const purpose of ['checks', 'codex-readonly', 'codex-write', 'claude-code-readonly', 'claude-code-write'] as const) {
     const posture = finished.permissions.byPurpose[purpose];
     assert.equal(posture.verified, false);
     assert.equal(posture.enforcement.launchPathImplemented, false);
@@ -293,6 +293,8 @@ test('a configured attestation does not let a task run its formal checks', async
   assert.deepEqual(report.permissions.byPurpose, finished.permissions.byPurpose);
   assert.match(workspace.readReportMarkdown(finished), /正式检查：否/);
   assert.match(workspace.readReportMarkdown(finished), /Codex 验收与拟单（只读）：否/);
+  assert.match(workspace.readReportMarkdown(finished), /Claude Code 验收与拟单（只读）：否/);
+  assert.match(workspace.readReportMarkdown(finished), /Claude Code 执行（受限写入）：否/);
   assert.doesNotMatch(workspace.readReportMarkdown(finished), /可作为授权：是/);
   assert.ok(finished.worktreeExists, 'scene preserved');
 });
