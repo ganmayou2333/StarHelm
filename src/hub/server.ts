@@ -8,6 +8,7 @@ import type { SessionRuntime } from './session-runtime.js';
 import { StaticHost, type StaticResponse } from './static.js';
 import { handleUpgrade } from './ws.js';
 import type { HubStore } from './store.js';
+import type { HubTasks } from './tasks.js';
 
 export interface HubServerOptions {
   store: HubStore;
@@ -27,6 +28,11 @@ export interface HubServerOptions {
    * the api does not need one.
    */
   runtime?: SessionRuntime;
+  /**
+   * The controlled task service. A host injects one when it has a task core
+   * instance; without it the task endpoints refuse.
+   */
+  tasks?: HubTasks | undefined;
   /**
    * The directory Claude Code keeps its records in.
    *
@@ -115,6 +121,7 @@ async function handleRequest(
       ...(options.now ? { now: options.now } : {}),
       ...(options.workspaces ? { workspaces: options.workspaces } : {}),
       ...(options.runtime ? { runtime: options.runtime } : {}),
+      ...(options.tasks ? { tasks: options.tasks } : {}),
       ...(options.openDirectory ? { openDirectory: options.openDirectory } : {}),
       ...(options.claudeConfigDir ? { claudeConfigDir: options.claudeConfigDir } : {}),
     };
@@ -127,6 +134,10 @@ async function handleRequest(
           host: request.headers.host,
           origin: request.headers.origin,
           authorization: request.headers.authorization,
+          'idempotency-key':
+            typeof request.headers['idempotency-key'] === 'string'
+              ? request.headers['idempotency-key']
+              : undefined,
         },
         body,
       },

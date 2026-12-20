@@ -7,6 +7,7 @@ import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
 import { TodoCenter } from './views/todo-center';
 import { UsageQuotaBoard } from './views/usage-quota-board';
+import { TasksView } from './views/tasks';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
 
@@ -215,6 +216,12 @@ function App() {
                   token={token}
                   unauthorized={state === 'unauthorized'}
                 />
+              }
+            />
+            <Route
+              path="/tasks"
+              element={
+                <TasksView token={token} unauthorized={state === 'unauthorized'} />
               }
             />
             {LEGACY_TODO_ROUTES.map((path) => (
