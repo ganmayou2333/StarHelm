@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { NAV_ITEMS, todoRedirect } from '../web/src/routes.js';
 import {
+  RefreshOrder,
   taskStatusIsTerminal,
   taskStatusText,
   toHubTask,
@@ -88,6 +89,48 @@ test('the task response readers keep plan, approval and review fields', () => {
   assert.equal(empty.id, '');
   assert.equal(empty.plan, null);
   assert.equal(empty.approval, null);
+});
+
+test('slow successive responses still apply while late old ones are refused', () => {
+  const order = new RefreshOrder('token-a', '');
+  const first = order.begin();
+  const second = order.begin();
+  assert.equal(order.accept(first), true, 'a response slower than the poll interval still advances the view');
+  assert.equal(order.accept(second), true, 'the next slow response advances the view again');
+  assert.equal(order.accept(first), false, 'a late response older than the applied one is refused');
+
+  const lateSuccess = order.begin();
+  const newer = order.begin();
+  assert.equal(order.accept(newer), true);
+  assert.equal(order.accept(lateSuccess), false, 'a late success cannot overwrite a newer applied result');
+  // A failure or 401 follows the same gate because acceptance happens before
+  // the outcome is written.
+});
+
+test('token, task scope and manual action changes invalidate pending responses', () => {
+  const order = new RefreshOrder('token-a', '');
+  const first = order.begin();
+  order.sync('token-b', '');
+  assert.equal(order.accept(first), false, 'a response from the previous token is refused');
+  order.sync('token-a', '');
+  assert.equal(order.accept(first), false, 'returning to the old token does not revive its old response');
+  const current = order.begin();
+  assert.equal(order.accept(current), true);
+
+  const taskOrder = new RefreshOrder('token-a', 'task-1');
+  const oldTask = taskOrder.begin();
+  taskOrder.sync('token-a', 'task-2');
+  assert.equal(taskOrder.accept(oldTask), false, 'a response of another selected task is refused');
+  taskOrder.sync('token-a', 'task-1');
+  assert.equal(taskOrder.accept(oldTask), false, 'switching back does not revive the old task response');
+  const switched = taskOrder.begin();
+  assert.equal(taskOrder.accept(switched), true);
+
+  const beforeAction = order.begin();
+  order.invalidate();
+  assert.equal(order.accept(beforeAction), false, 'a poll started before a manual action cannot apply');
+  const afterAction = order.begin();
+  assert.equal(order.accept(afterAction), true);
 });
 
 test('the built application carries the controlled task page', () => {

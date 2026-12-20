@@ -12,6 +12,7 @@ import {
   runHubTask,
 } from '../api';
 import {
+  RefreshOrder,
   taskStatusIsRunning,
   taskStatusIsTerminal,
   taskStatusText,
@@ -36,6 +37,10 @@ export interface TasksViewProps {
   readonly unauthorized: boolean;
 }
 
+function refreshAuthKey(token: string, unauthorized: boolean): string {
+  return unauthorized ? 'unauthorized:' + token : 'token:' + token;
+}
+
 function newIdempotencyKey(): string {
   try {
     return crypto.randomUUID();
@@ -58,51 +63,66 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const listSeq = useRef(0);
-  const taskSeq = useRef(0);
+  const tokenRef = useRef(token);
+  const unauthorizedRef = useRef(unauthorized);
+  const selectedIdRef = useRef(selectedId);
+  const listOrder = useRef(new RefreshOrder());
+  const taskOrder = useRef(new RefreshOrder());
+  // A response may update the list or the selected task only when it belongs
+  // to the current token and selection and is newer than every applied
+  // result. A slow poll therefore still advances the page, while an older
+  // success, failure or 401 never overwrites a newer applied view.
+  tokenRef.current = token;
+  unauthorizedRef.current = unauthorized;
+  selectedIdRef.current = selectedId;
+  listOrder.current.sync(refreshAuthKey(token, unauthorized), '');
+  taskOrder.current.sync(refreshAuthKey(token, unauthorized), selectedId);
 
   const refreshList = useCallback(async () => {
-    if (unauthorized) return;
-    const seq = listSeq.current + 1;
-    listSeq.current = seq;
+    const currentToken = tokenRef.current;
+    const blocked = unauthorizedRef.current;
+    listOrder.current.sync(refreshAuthKey(currentToken, blocked), '');
+    if (blocked) return;
+    const request = listOrder.current.begin();
     try {
-      const next = await listHubTasks(token);
-      if (listSeq.current === seq) setTasks(next);
+      const next = await listHubTasks(currentToken);
+      if (!listOrder.current.accept(request)) return;
+      setTasks(next);
+      setLoaded(true);
     } catch (error) {
-      if (listSeq.current === seq) setNotice(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (listSeq.current === seq) setLoaded(true);
+      if (!listOrder.current.accept(request)) return;
+      setNotice(error instanceof Error ? error.message : String(error));
+      setLoaded(true);
     }
-  }, [token, unauthorized]);
+  }, []);
 
-  const refreshTask = useCallback(
-    async (taskId: string) => {
-      if (unauthorized || taskId === '') return;
-      const seq = taskSeq.current + 1;
-      taskSeq.current = seq;
-      try {
-        const [nextTask, nextReview] = await Promise.all([
-          getHubTask(token, taskId),
-          getHubTaskReview(token, taskId),
-        ]);
-        if (taskSeq.current !== seq) return;
-        setTask(nextTask);
-        setReview(nextReview);
-      } catch (error) {
-        if (taskSeq.current === seq) {
-          setNotice(error instanceof Error ? error.message : String(error));
-        }
-      }
-    },
-    [token, unauthorized],
-  );
+  const refreshTask = useCallback(async (taskId: string) => {
+    const currentToken = tokenRef.current;
+    const blocked = unauthorizedRef.current;
+    const currentSelected = selectedIdRef.current;
+    taskOrder.current.sync(refreshAuthKey(currentToken, blocked), currentSelected);
+    if (blocked || taskId === '' || taskId !== currentSelected) return;
+    const request = taskOrder.current.begin();
+    try {
+      const [nextTask, nextReview] = await Promise.all([
+        getHubTask(currentToken, taskId),
+        getHubTaskReview(currentToken, taskId),
+      ]);
+      if (!taskOrder.current.accept(request)) return;
+      setTask(nextTask);
+      setReview(nextReview);
+    } catch (error) {
+      if (!taskOrder.current.accept(request)) return;
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
 
   useEffect(() => {
     void refreshList();
     if (unauthorized) return;
     const timer = setInterval(() => void refreshList(), 2500);
     return () => clearInterval(timer);
-  }, [refreshList, unauthorized]);
+  }, [refreshList, token, unauthorized]);
 
   useEffect(() => {
     if (selectedId === '') {
@@ -114,20 +134,33 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
     if (unauthorized) return;
     const timer = setInterval(() => void refreshTask(selectedId), 2500);
     return () => clearInterval(timer);
-  }, [selectedId, refreshTask, unauthorized]);
+  }, [selectedId, refreshTask, token, unauthorized]);
 
   useEffect(() => {
     if (task?.planHash) setPlanHashInput(task.planHash);
   }, [task?.planHash]);
 
+  function invalidateRefresh(): void {
+    listOrder.current.invalidate();
+    taskOrder.current.invalidate();
+  }
+
   async function act(action: () => Promise<void>): Promise<void> {
     setBusy(true);
     setNotice('');
+    const requestAuth = refreshAuthKey(tokenRef.current, unauthorizedRef.current);
+    invalidateRefresh();
     try {
       await action();
+      if (unauthorizedRef.current || refreshAuthKey(tokenRef.current, unauthorizedRef.current) !== requestAuth) return;
+      // Polls started while the action ran must not replace its result.
+      invalidateRefresh();
       await refreshList();
-      if (selectedId !== '') await refreshTask(selectedId);
+      const currentSelected = selectedIdRef.current;
+      if (currentSelected !== '') await refreshTask(currentSelected);
     } catch (error) {
+      if (unauthorizedRef.current || refreshAuthKey(tokenRef.current, unauthorizedRef.current) !== requestAuth) return;
+      invalidateRefresh();
       setNotice(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -144,15 +177,24 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
     setIdempotencyKey(key);
     setBusy(true);
     setNotice('');
+    const requestToken = tokenRef.current;
+    const requestAuth = refreshAuthKey(requestToken, unauthorizedRef.current);
+    invalidateRefresh();
     try {
-      const created = await createHubTask(token, goal.trim(), key);
+      const created = await createHubTask(requestToken, goal.trim(), key);
+      if (unauthorizedRef.current || refreshAuthKey(tokenRef.current, unauthorizedRef.current) !== requestAuth) return;
+      invalidateRefresh();
       setGoal('');
       setIdempotencyKey('');
+      selectedIdRef.current = created.task.id;
+      taskOrder.current.sync(requestAuth, created.task.id);
       setSelectedId(created.task.id);
       setTask(created.task);
       await refreshList();
       await refreshTask(created.task.id);
     } catch (error) {
+      if (unauthorizedRef.current || refreshAuthKey(tokenRef.current, unauthorizedRef.current) !== requestAuth) return;
+      invalidateRefresh();
       setNotice(error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
@@ -160,6 +202,8 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
   }
 
   function selectTask(taskId: string): void {
+    selectedIdRef.current = taskId;
+    taskOrder.current.sync(refreshAuthKey(tokenRef.current, unauthorizedRef.current), taskId);
     setSelectedId(taskId);
     const row = tasks.find((entry) => entry.id === taskId);
     if (row) setTask(row);

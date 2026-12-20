@@ -318,3 +318,68 @@ export function toHubTaskReview(value: unknown): HubTaskReview {
       : {}),
   };
 }
+
+/** One refresh request, tied to the token and selection it was started for. */
+export interface RefreshRequest {
+  readonly seq: number;
+  readonly epoch: number;
+  readonly token: string;
+  readonly scope: string;
+}
+
+/**
+ * Applies refresh responses in order for the current token and selection.
+ *
+ * A slow response may still advance the view as long as it belongs to the
+ * current context and is newer than every result already applied. A late
+ * response from an older request, or from a token, selection or manual action
+ * that has since changed, is refused and cannot overwrite the current view.
+ */
+export class RefreshOrder {
+  private nextSeq = 0;
+  private appliedSeq = 0;
+  private epoch = 0;
+  private token: string;
+  private scope: string;
+
+  constructor(token = '', scope = '') {
+    this.token = token;
+    this.scope = scope;
+  }
+
+  /** Moves to the current token and scope; a change invalidates pending requests. */
+  sync(token: string, scope: string): void {
+    if (token === this.token && scope === this.scope) return;
+    this.token = token;
+    this.scope = scope;
+    this.epoch += 1;
+  }
+
+  /** Invalidates requests started before this point, e.g. before a manual action. */
+  invalidate(): void {
+    this.epoch += 1;
+  }
+
+  /** Registers a new request for the current token and scope. */
+  begin(): RefreshRequest {
+    this.nextSeq += 1;
+    return { seq: this.nextSeq, epoch: this.epoch, token: this.token, scope: this.scope };
+  }
+
+  /** True when the request is current and newer than every applied response. */
+  canApply(request: RefreshRequest): boolean {
+    return (
+      request.epoch === this.epoch &&
+      request.token === this.token &&
+      request.scope === this.scope &&
+      request.seq > this.appliedSeq
+    );
+  }
+
+  /** Accepts the request as the latest applied response when it is current. */
+  accept(request: RefreshRequest): boolean {
+    if (!this.canApply(request)) return false;
+    this.appliedSeq = request.seq;
+    return true;
+  }
+}
