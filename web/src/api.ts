@@ -1,6 +1,13 @@
 import { parseEventRow, type SessionEvent } from './session-events';
 import type { ReminderList, ReminderView } from './reminders';
 import type { TodoRequest, TodoView } from './todos';
+import {
+  toHistoryDetail,
+  toHistoryReport,
+  type HistoryConversationDetail,
+  type HistoryReport,
+  type HistorySource,
+} from './history';
 import type { PermissionRequest, PermissionRequestEntry } from './permission-requests';
 import type {
   LocalUsageEntry,
@@ -601,6 +608,36 @@ function asRecord(value: unknown): Record<string, unknown> {
 /** A number, when the value is one. */
 function numberOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * The read-only history of the current repository.
+ *
+ * The report lists the conversations of the hub and of the local Claude Code
+ * records with metadata and states only; no message body is part of it.
+ */
+export async function listHistory(token: string, repo?: string): Promise<HistoryReport> {
+  const suffix = repo !== undefined && repo !== '' ? '?repo=' + encodeURIComponent(repo) : '';
+  const body = await apiRequest<Record<string, unknown>>(token, '/api/history' + suffix);
+  return toHistoryReport(body);
+}
+
+/** Reads the messages of one selected conversation only. */
+export async function getHistoryConversation(
+  token: string,
+  source: HistorySource,
+  conversationId: string,
+  repo?: string,
+): Promise<HistoryConversationDetail> {
+  const suffix = repo !== undefined && repo !== '' ? '?repo=' + encodeURIComponent(repo) : '';
+  const path =
+    '/api/history/' +
+    encodeURIComponent(source) +
+    '/' +
+    encodeURIComponent(conversationId) +
+    suffix;
+  const body = await apiRequest<Record<string, unknown>>(token, path);
+  return toHistoryDetail(body);
 }
 
 /** Starts the harness of a session. */
