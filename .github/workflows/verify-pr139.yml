@@ -1,0 +1,73 @@
+name: Verify PR 139 (temporary)
+
+# Temporary verification workflow for PR #139 at its current head. It lives
+# only on the independent branch verify/pr139-hosted-ci-a5cd157 and must not be
+# merged. Resident PR CI remains in #137.
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/pr139-hosted-ci-a5cd157]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-pr139-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      # actions/checkout v7.0.1 (official, https://github.com/actions/checkout/releases/tag/v7.0.1)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a5cd157944dbb8e86dd9e6ad39ef58b5125100b7
+          persist-credentials: false
+
+      - name: Record tested PR #139 head SHA
+        shell: bash
+        run: |
+          actual="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "Checked out SHA: ${actual}"
+          echo "Checked out tree: ${tree}"
+          {
+            echo "### PR #139 hosted verification"
+            echo ""
+            echo "- Tested SHA: \`${actual}\`"
+            echo "- Tested tree: \`${tree}\`"
+            echo "- Hosted runner: \`${RUNNER_OS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "${actual}" = "a5cd157944dbb8e86dd9e6ad39ef58b5125100b7"
+
+      # actions/setup-node v7.2.0 (official, https://github.com/actions/setup-node/releases/tag/v7.2.0)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build root
+        run: npm run build
+
+      - name: Install web dependencies
+        run: npm --prefix web install
+
+      - name: Web typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Web build
+        run: npm --prefix web run build
+
+      - name: Targeted regression tests
+        run: node --test dist/test/windows-token-acl.test.js dist/test/hub-auth.test.js dist/test/hub-static.test.js dist/test/hub-session-api.test.js
