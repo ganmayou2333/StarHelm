@@ -783,3 +783,264 @@ test('requires the bearer token and reports an unavailable repository context', 
   assert.equal(missing.body.status, 'missing');
   assert.equal(missing.body.available, false);
 });
+
+test('does not return compact summaries or meta records as user messages', async (t) => {
+  const fixture = await setup(t);
+  const summaryText = '自动摘要：这段内容不是用户原话';
+  const metaText = '内部元数据：这段内容不是用户原话';
+  const toolText = '工具结果旁的文本：不是用户原话';
+  const commandText = '<command-name>/compact</command-name>';
+  const otherSecret = 'B仓库的自动摘要秘密';
+  const mixed = writeTranscript(fixture.claudeConfigDir, 'proj-mixed', 'mixed-session', [
+    transcriptLine('user', '真实问题一', {
+      uuid: 'real-u-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:00.000Z',
+    }),
+    transcriptLine('assistant', '真实回答一', {
+      uuid: 'real-a-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:05.000Z',
+    }),
+    {
+      type: 'user',
+      isCompactSummary: true,
+      uuid: 'summary-u-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:06.000Z',
+      message: { role: 'user', content: summaryText },
+    },
+    {
+      type: 'user',
+      isMeta: true,
+      uuid: 'meta-u-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:07.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: metaText }] },
+    },
+    {
+      type: 'user',
+      uuid: 'tool-u-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:08.000Z',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tool-1', content: 'file text' },
+          { type: 'text', text: toolText },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      uuid: 'command-u-1',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:09.000Z',
+      message: { role: 'user', content: commandText },
+    },
+    transcriptLine('user', '真实问题二', {
+      uuid: 'real-u-2',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:10.000Z',
+    }),
+    transcriptLine('assistant', '真实回答二', {
+      uuid: 'real-a-2',
+      sessionId: 'mixed-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T11:00:15.000Z',
+    }),
+  ]);
+  const pseudoOnly = writeTranscript(fixture.claudeConfigDir, 'proj-pseudo', 'pseudo-only-session', [
+    {
+      type: 'user',
+      isCompactSummary: true,
+      uuid: 'pseudo-summary-u-1',
+      sessionId: 'pseudo-only-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T10:00:00.000Z',
+      message: { role: 'user', content: summaryText },
+    },
+    {
+      type: 'user',
+      isMeta: true,
+      uuid: 'pseudo-meta-u-1',
+      sessionId: 'pseudo-only-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T10:00:05.000Z',
+      message: { role: 'user', content: [{ type: 'text', text: metaText }] },
+    },
+    {
+      type: 'user',
+      uuid: 'pseudo-tool-u-1',
+      sessionId: 'pseudo-only-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T10:00:06.000Z',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tool-1', content: 'file text' },
+          { type: 'text', text: toolText },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      uuid: 'pseudo-command-u-1',
+      sessionId: 'pseudo-only-session',
+      cwd: fixture.repoA.repoPath,
+      timestamp: '2026-12-19T10:00:07.000Z',
+      message: { role: 'user', content: commandText },
+    },
+  ]);
+  const otherRepo = writeTranscript(fixture.claudeConfigDir, 'proj-other-mixed', 'other-mixed-session', [
+    transcriptLine('user', 'B仓库真实问题', {
+      uuid: 'other-real-u-1',
+      sessionId: 'other-mixed-session',
+      cwd: fixture.repoB.repoPath,
+      timestamp: '2026-12-19T09:00:00.000Z',
+    }),
+    {
+      type: 'user',
+      isCompactSummary: true,
+      uuid: 'other-summary-u-1',
+      sessionId: 'other-mixed-session',
+      cwd: fixture.repoB.repoPath,
+      timestamp: '2026-12-19T09:00:05.000Z',
+      message: { role: 'user', content: otherSecret },
+    },
+    {
+      type: 'user',
+      isMeta: true,
+      uuid: 'other-meta-u-1',
+      sessionId: 'other-mixed-session',
+      cwd: fixture.repoB.repoPath,
+      timestamp: '2026-12-19T09:00:06.000Z',
+      message: { role: 'user', content: 'B仓库的元数据秘密' },
+    },
+  ]);
+  const hashesBefore = [mixed, pseudoOnly, otherRepo].map((file) => sha256(file));
+
+  const listed = await readJson<HistoryReport>(
+    fixture.url + '/api/history?repo=' + encodeURIComponent(fixture.repoA.repoPath),
+    fixture.token,
+  );
+  assert.equal(listed.status, 200);
+  const mixedConversation = listed.body.claudeCode.conversations.find(
+    (entry) => entry.conversationId === 'mixed-session',
+  );
+  assert.ok(mixedConversation);
+  assert.equal(mixedConversation.status, 'ok');
+  assert.equal(mixedConversation.available, true);
+  const pseudoConversation = listed.body.claudeCode.conversations.find(
+    (entry) => entry.conversationId === 'pseudo-only-session',
+  );
+  assert.ok(pseudoConversation);
+  assert.equal(
+    pseudoConversation.status,
+    'unsupported',
+    'a transcript with only summary and meta records has no user message to list',
+  );
+  assert.equal(pseudoConversation.available, false);
+  assert.equal(
+    listed.body.claudeCode.conversations.some(
+      (entry) => entry.conversationId === 'other-mixed-session',
+    ),
+    false,
+    'the other repository transcript is not mixed into the current repository',
+  );
+  assert.ok(listed.body.claudeCode.excluded.otherRepository >= 1);
+  const listText = JSON.stringify(listed.body);
+  for (const secret of [summaryText, metaText, toolText, commandText, otherSecret, '真实问题一', '真实回答一']) {
+    assert.equal(listText.includes(secret), false, 'the list carries no message text: ' + secret);
+  }
+
+  const detail = await readJson<HistoryConversationDetail>(
+    fixture.url +
+      '/api/history/claude-code/mixed-session?repo=' +
+      encodeURIComponent(fixture.repoA.repoPath),
+    fixture.token,
+  );
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.status, 'ok');
+  assert.equal(detail.body.available, true);
+  assert.equal(detail.body.skippedLines, 0, 'generated and internal lines are ignored, not read errors');
+  assert.deepEqual(
+    detail.body.messages.map((message) => ({
+      role: message.role,
+      text: message.text,
+      messageId: message.ref.messageId,
+      line: message.locator.kind === 'claude-line' ? message.locator.line : 0,
+      uuid: message.locator.kind === 'claude-line' ? message.locator.uuid : null,
+    })),
+    [
+      { role: 'user', text: '真实问题一', messageId: 'real-u-1', line: 1, uuid: 'real-u-1' },
+      { role: 'assistant', text: '真实回答一', messageId: 'real-a-1', line: 2, uuid: 'real-a-1' },
+      { role: 'user', text: '真实问题二', messageId: 'real-u-2', line: 7, uuid: 'real-u-2' },
+      { role: 'assistant', text: '真实回答二', messageId: 'real-a-2', line: 8, uuid: 'real-a-2' },
+    ],
+    'the summary and meta lines are neither user messages nor shifted line locators',
+  );
+
+  const pseudoDetail = await readJson<HistoryConversationDetail>(
+    fixture.url +
+      '/api/history/claude-code/pseudo-only-session?repo=' +
+      encodeURIComponent(fixture.repoA.repoPath),
+    fixture.token,
+  );
+  assert.equal(pseudoDetail.status, 200);
+  assert.equal(pseudoDetail.body.status, 'unsupported');
+  assert.equal(pseudoDetail.body.available, false);
+  assert.equal(pseudoDetail.body.messages.length, 0);
+  assert.equal(pseudoDetail.body.skippedLines, 0);
+  assert.equal(JSON.stringify(pseudoDetail.body).includes(summaryText), false);
+  assert.equal(JSON.stringify(pseudoDetail.body).includes(metaText), false);
+  assert.equal(JSON.stringify(pseudoDetail.body).includes(toolText), false);
+  assert.equal(JSON.stringify(pseudoDetail.body).includes(commandText), false);
+
+  const otherDetail = await readJson<HistoryConversationDetail>(
+    fixture.url +
+      '/api/history/claude-code/other-mixed-session?repo=' +
+      encodeURIComponent(fixture.repoA.repoPath),
+    fixture.token,
+  );
+  assert.equal(otherDetail.status, 200);
+  assert.equal(otherDetail.body.status, 'missing');
+  assert.equal(otherDetail.body.messages.length, 0);
+  const otherDetailText = JSON.stringify(otherDetail.body);
+  assert.equal(otherDetailText.includes(otherSecret), false);
+  assert.equal(otherDetailText.includes('B仓库真实问题'), false);
+
+  // The list counts only real messages against its read bound: four real
+  // messages fit exactly, three do not, even with four pseudo-user lines present.
+  const exactReport = buildHistoryReport({
+    store: fixture.store,
+    repoPath: fixture.repoA.repoPath,
+    claudeConfigDir: fixture.claudeConfigDir,
+    limits: { maxMessages: 4 },
+  });
+  const exactConversation = exactReport.claudeCode.conversations.find(
+    (entry) => entry.conversationId === 'mixed-session',
+  );
+  assert.ok(exactConversation);
+  assert.equal(exactConversation.status, 'ok');
+  const underReport = buildHistoryReport({
+    store: fixture.store,
+    repoPath: fixture.repoA.repoPath,
+    claudeConfigDir: fixture.claudeConfigDir,
+    limits: { maxMessages: 3 },
+  });
+  const underConversation = underReport.claudeCode.conversations.find(
+    (entry) => entry.conversationId === 'mixed-session',
+  );
+  assert.ok(underConversation);
+  assert.equal(underConversation.status, 'limit-exceeded');
+
+  assert.deepEqual([mixed, pseudoOnly, otherRepo].map((file) => sha256(file)), hashesBefore);
+});

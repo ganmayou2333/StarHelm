@@ -414,6 +414,18 @@ function readPrefix(filePath: string, maxBytes: number): string {
   }
 }
 
+/** Whether a Claude Code content array carries a tool result block. */
+function claudeContentHasToolResult(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  return content.some((block) => asRecord(block).type === 'tool_result');
+}
+
+/** Whether a user line is only a Claude Code local command wrapper. */
+function claudeCommandWrapper(text: string): boolean {
+  const trimmed = text.trimStart();
+  return trimmed.startsWith('<command-name>') || trimmed.startsWith('<local-command-');
+}
+
 /** The text of a Claude Code message content, joining its text blocks. */
 function claudeContentText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -476,9 +488,14 @@ function readClaudeMetadataPrefix(text: string): ClaudeLineMeta {
  * Parses one Claude Code transcript for a conversation.
  *
  * Only top-level user and assistant text records of the main thread become
- * messages; tool results, thinking blocks, summaries and system records are
- * not conversation text. Every message carries its source, conversation id
- * and message id, and a line locator. The file is read, never written.
+ * messages. Tool results, thinking blocks, summaries and system records are
+ * not conversation text, and neither are compact summaries or meta records:
+ * those are generated or internal lines, not the user's own words (see the
+ * prompt classification in Agent HUD's Claude transcript rules at
+ * jazzenchen/agent-hud-open bcfebddb5de08717397140d5b23eb6197af6bbac,
+ * src/crates/agents/src/claude/transcript.rs, Apache-2.0). Every message
+ * carries its source, conversation id and message id, and a line locator.
+ * The file is read, never written.
  */
 function parseClaudeTranscript(
   filePath: string,
@@ -588,9 +605,17 @@ function parseClaudeTranscript(
 
     if (body.type !== 'user' && body.type !== 'assistant') continue;
     if (body.isSidechain === true) continue;
+    // Compact summaries and meta records are generated or internal lines.
+    // Agent HUD admits meta lines only for injected peer or rewake text; in
+    // this read-only history they are never the local user's own words.
+    if (body.isCompactSummary === true || body.isMeta === true) continue;
     const message = asRecord(body.message);
+    if (body.type === 'user') {
+      if (claudeContentHasToolResult(message.content)) continue;
+    }
     const messageText = claudeContentText(message.content);
     if (messageText.trim() === '') continue;
+    if (body.type === 'user' && claudeCommandWrapper(messageText)) continue;
     const uuid = typeof body.uuid === 'string' && body.uuid !== '' ? body.uuid : null;
     messageCount += 1;
     if (messageCount > limits.maxMessages) {
