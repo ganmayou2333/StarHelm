@@ -110,7 +110,8 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
       ]);
       if (!taskOrder.current.accept(request)) return;
       setTask(nextTask);
-      setReview(nextReview);
+      // Bind the review evidence to the selected task by its existing taskId.
+      setReview(nextReview.taskId === taskId ? nextReview : null);
     } catch (error) {
       if (!taskOrder.current.accept(request)) return;
       setNotice(error instanceof Error ? error.message : String(error));
@@ -125,9 +126,11 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
   }, [refreshList, token, unauthorized]);
 
   useEffect(() => {
+    // A task scope change (selection, token or auth state) starts without the
+    // previous scope's review evidence; the new evidence binds by taskId.
+    setReview(null);
     if (selectedId === '') {
       setTask(null);
-      setReview(null);
       return;
     }
     void refreshTask(selectedId);
@@ -190,6 +193,7 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
       taskOrder.current.sync(requestAuth, created.task.id);
       setSelectedId(created.task.id);
       setTask(created.task);
+      setReview(null);
       await refreshList();
       await refreshTask(created.task.id);
     } catch (error) {
@@ -202,9 +206,13 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
   }
 
   function selectTask(taskId: string): void {
+    const changed = selectedIdRef.current !== taskId;
     selectedIdRef.current = taskId;
     taskOrder.current.sync(refreshAuthKey(tokenRef.current, unauthorizedRef.current), taskId);
     setSelectedId(taskId);
+    // The previous task's review, diff and check evidence must not appear
+    // under the new task's title while its own responses are pending.
+    if (changed) setReview(null);
     const row = tasks.find((entry) => entry.id === taskId);
     if (row) setTask(row);
   }
@@ -398,7 +406,7 @@ export function TasksView({ token, unauthorized }: TasksViewProps) {
                 </button>
               </section>
 
-              {review !== null && (
+              {review !== null && review.taskId === task.id && (
                 <section className="task-block task-review" data-testid="task-review">
                   <h3>审阅</h3>
                   <p className="source-note">

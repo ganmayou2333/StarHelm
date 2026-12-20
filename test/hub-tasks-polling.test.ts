@@ -757,3 +757,187 @@ test('a manual action notice is not overwritten by a late poll failure or stale 
   assert.equal(heading, '提示任务', 'the old detail poll does not overwrite the current detail');
   assert.equal(text.includes('旧详情任务'), false);
 });
+
+function evidenceReview(
+  task: Record<string, unknown>,
+  kind: string,
+  file: string,
+  patchLine: string,
+  checkTitle: string,
+  logLine: string,
+): Record<string, unknown> {
+  return {
+    ...makeReview(task, kind),
+    checks: [
+      {
+        id: checkTitle.toLowerCase(),
+        title: checkTitle,
+        commandLine: 'node --test',
+        required: true,
+        status: 'passed',
+        exitCode: 0,
+        logAvailable: true,
+        logShaMatch: true,
+        logExcerpt: logLine,
+        logTruncated: false,
+      },
+    ],
+    changes: {
+      diffSha256: 'd'.repeat(64),
+      postCheckDiffSha256: 'd'.repeat(64),
+      files: [{ path: file, status: 'M' }],
+      shortStat: '1 file changed',
+      patch: patchLine,
+      patchTruncated: false,
+    },
+    acceptance: { approved: true, reasons: ['ok'] },
+    drift: { liveDiffSha256: 'd'.repeat(64), matchesCaptured: true, note: '一致' },
+  };
+}
+
+test('switching tasks hides A review, diff and check evidence until B answers', { timeout: 180000 }, async (t) => {
+  if (!findChromium()) {
+    t.skip('no chromium binary was found; set CHROMIUM_PATH to run the polling render check');
+    return;
+  }
+  let resolveBTask: (response: FixtureResponse) => void = () => {};
+  let resolveBReview: (response: FixtureResponse) => void = () => {};
+  const bTask = new Promise<FixtureResponse>((resolve) => { resolveBTask = resolve; });
+  const bReview = new Promise<FixtureResponse>((resolve) => { resolveBReview = resolve; });
+  let bTaskArrived = false;
+  let bReviewArrived = false;
+  const alpha = makeTask('task-a', 'TASK_ALPHA', { status: 'ready_for_review' });
+  const bravo = makeTask('task-b', 'TASK_BRAVO', { status: 'ready_for_review' });
+  const page = await openTasksPage(t, 'probe-token', ({ method, pathname }) => {
+    if (pathname === '/api/sessions') return { body: sessionsBody() };
+    if (pathname === '/api/reminders') return { body: { reminders: [] } };
+    if (pathname === '/api/tasks' && method === 'GET') {
+      return { body: { tasks: [alpha, bravo] } };
+    }
+    if (pathname === '/api/tasks/task-a' && method === 'GET') {
+      return { body: { task: alpha }, label: 'a-task' };
+    }
+    if (pathname === '/api/tasks/task-a/review' && method === 'GET') {
+      return {
+        body: { review: evidenceReview(alpha, 'AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE') },
+        label: 'a-review',
+      };
+    }
+    if (pathname === '/api/tasks/task-b' && method === 'GET') {
+      bTaskArrived = true;
+      return bTask;
+    }
+    if (pathname === '/api/tasks/task-b/review' && method === 'GET') {
+      bReviewArrived = true;
+      return bReview;
+    }
+    return { status: 404, body: { code: 'HUB_NOT_FOUND', message: 'not found', details: {} } };
+  });
+  await page.waitFor(`document.querySelectorAll('[data-testid="task-card"]').length === 2`);
+  await page.evaluate<boolean>(`(() => { const card = [...document.querySelectorAll('[data-testid="task-card"]')].find((b) => b.innerText.includes('TASK_ALPHA')); card?.click(); return true; })()`);
+  await page.waitForText('AUDIT_REVIEW_ALPHA', 5000);
+  await page.waitForText('ALPHA_DIFF_LINE', 5000);
+  await page.waitForText('ALPHA_LOG_LINE', 5000);
+  await page.waitFor(`document.querySelector('[data-testid="task-detail"] h2')?.textContent === 'TASK_ALPHA'`);
+  await page.evaluate<boolean>(`(() => { const card = [...document.querySelectorAll('[data-testid="task-card"]')].find((b) => b.innerText.includes('TASK_BRAVO')); card?.click(); return true; })()`);
+  await waitUntil(() => bTaskArrived && bReviewArrived, 4000);
+  await page.waitFor(`document.querySelector('[data-testid="task-detail"] h2')?.textContent === 'TASK_BRAVO'`, 5000);
+  const pending = await page.evaluate<string>('document.body.innerText');
+  const pendingHeading = await page.evaluate<string>(`document.querySelector('[data-testid="task-detail"] h2')?.textContent ?? ''`);
+  assert.equal(pendingHeading, 'TASK_BRAVO');
+  for (const evidence of ['AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE']) {
+    assert.equal(pending.includes(evidence), false, 'A evidence is hidden immediately after switching to B: ' + evidence);
+  }
+  assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-testid="task-review"]') === null`), true);
+  resolveBTask({ body: { task: bravo }, label: 'b-task' });
+  resolveBReview({
+    body: { review: evidenceReview(bravo, 'AUDIT_REVIEW_BRAVO', 'src/bravo.ts', 'BRAVO_DIFF_LINE', 'BRAVO_CHECK', 'BRAVO_LOG_LINE') },
+    label: 'b-review',
+  });
+  await waitLabel(page, 'b-task', 5000);
+  await waitLabel(page, 'b-review', 5000);
+  await page.waitForText('AUDIT_REVIEW_BRAVO', 5000);
+  await page.waitForText('src/bravo.ts', 5000);
+  await page.waitForText('BRAVO_DIFF_LINE', 5000);
+  await page.waitForText('BRAVO_LOG_LINE', 5000);
+  const after = await page.evaluate<string>('document.body.innerText');
+  const afterHeading = await page.evaluate<string>(`document.querySelector('[data-testid="task-detail"] h2')?.textContent ?? ''`);
+  assert.equal(afterHeading, 'TASK_BRAVO');
+  for (const evidence of ['AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE']) {
+    assert.equal(after.includes(evidence), false, 'only B evidence is shown after B answers: ' + evidence);
+  }
+  for (const evidence of ['AUDIT_REVIEW_BRAVO', 'src/bravo.ts', 'BRAVO_DIFF_LINE', 'BRAVO_CHECK', 'BRAVO_LOG_LINE']) {
+    assert.ok(after.includes(evidence), 'B evidence is shown: ' + evidence);
+  }
+});
+
+test('a failed B detail or review does not reuse A review evidence after switching', { timeout: 180000 }, async (t) => {
+  if (!findChromium()) {
+    t.skip('no chromium binary was found; set CHROMIUM_PATH to run the polling render check');
+    return;
+  }
+  let resolveBTask: (response: FixtureResponse) => void = () => {};
+  let resolveBReview: (response: FixtureResponse) => void = () => {};
+  const bTask = new Promise<FixtureResponse>((resolve) => { resolveBTask = resolve; });
+  const bReview = new Promise<FixtureResponse>((resolve) => { resolveBReview = resolve; });
+  let bTaskArrived = false;
+  let bReviewArrived = false;
+  const alpha = makeTask('task-a', 'TASK_ALPHA', { status: 'ready_for_review' });
+  const bravo = makeTask('task-b', 'TASK_BRAVO', { status: 'ready_for_review' });
+  const page = await openTasksPage(t, 'probe-token', ({ method, pathname }) => {
+    if (pathname === '/api/sessions') return { body: sessionsBody() };
+    if (pathname === '/api/reminders') return { body: { reminders: [] } };
+    if (pathname === '/api/tasks' && method === 'GET') {
+      return { body: { tasks: [alpha, bravo] } };
+    }
+    if (pathname === '/api/tasks/task-a' && method === 'GET') {
+      return { body: { task: alpha }, label: 'a-task' };
+    }
+    if (pathname === '/api/tasks/task-a/review' && method === 'GET') {
+      return {
+        body: { review: evidenceReview(alpha, 'AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE') },
+        label: 'a-review',
+      };
+    }
+    if (pathname === '/api/tasks/task-b' && method === 'GET') {
+      bTaskArrived = true;
+      return bTask;
+    }
+    if (pathname === '/api/tasks/task-b/review' && method === 'GET') {
+      bReviewArrived = true;
+      return bReview;
+    }
+    return { status: 404, body: { code: 'HUB_NOT_FOUND', message: 'not found', details: {} } };
+  });
+  await page.waitFor(`document.querySelectorAll('[data-testid="task-card"]').length === 2`);
+  await page.evaluate<boolean>(`(() => { const card = [...document.querySelectorAll('[data-testid="task-card"]')].find((b) => b.innerText.includes('TASK_ALPHA')); card?.click(); return true; })()`);
+  await page.waitForText('AUDIT_REVIEW_ALPHA', 5000);
+  await page.waitForText('ALPHA_DIFF_LINE', 5000);
+  await page.waitForText('ALPHA_LOG_LINE', 5000);
+  await page.evaluate<boolean>(`(() => { const card = [...document.querySelectorAll('[data-testid="task-card"]')].find((b) => b.innerText.includes('TASK_BRAVO')); card?.click(); return true; })()`);
+  await waitUntil(() => bTaskArrived && bReviewArrived, 4000);
+  await page.waitFor(`document.querySelector('[data-testid="task-detail"] h2')?.textContent === 'TASK_BRAVO'`, 5000);
+  const pending = await page.evaluate<string>('document.body.innerText');
+  for (const evidence of ['AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE']) {
+    assert.equal(pending.includes(evidence), false, 'A evidence is hidden immediately after switching to B: ' + evidence);
+  }
+  resolveBTask({ body: { task: bravo }, label: 'b-task' });
+  resolveBReview({
+    status: 500,
+    body: { code: 'HUB_ERROR', message: 'B 审阅读取失败', details: {} },
+    label: 'b-review-error',
+  });
+  await waitLabel(page, 'b-task', 5000);
+  await waitLabel(page, 'b-review-error', 5000);
+  await page.waitForText('B 审阅读取失败', 5000);
+  await sleep(200);
+  const after = await page.evaluate<string>('document.body.innerText');
+  const heading = await page.evaluate<string>(`document.querySelector('[data-testid="task-detail"] h2')?.textContent ?? ''`);
+  const notice = await page.evaluate<string>(`document.querySelector('[data-testid="tasks-notice"]')?.textContent ?? ''`);
+  assert.equal(heading, 'TASK_BRAVO');
+  assert.match(notice, /B 审阅读取失败/);
+  for (const evidence of ['AUDIT_REVIEW_ALPHA', 'src/alpha.ts', 'ALPHA_DIFF_LINE', 'ALPHA_CHECK', 'ALPHA_LOG_LINE']) {
+    assert.equal(after.includes(evidence), false, 'a failed B response does not reuse A evidence: ' + evidence);
+  }
+  assert.equal(await page.evaluate<boolean>(`document.querySelector('[data-testid="task-review"]') === null`), true);
+});
