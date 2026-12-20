@@ -23,7 +23,8 @@
     "web/src/reminders.ts",
     "web/src/notifications.ts",
     "web/src/routes.ts",
-    "web/src/todos.ts"
+    "web/src/todos.ts",
+    "web/src/history.ts"
   ],
   "exclude": ["dist", "node_modules"]
 }

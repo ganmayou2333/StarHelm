@@ -67,6 +67,26 @@ export type {
   LocalUsageReport,
 } from './local-records.js';
 export {
+  HISTORY_LIMITS,
+  HISTORY_SOURCES,
+  buildHistoryReport,
+  readHistoryConversation,
+} from './history.js';
+export type {
+  HistoryConversation,
+  HistoryConversationDetail,
+  HistoryLimits,
+  HistoryLocator,
+  HistoryMessage,
+  HistoryRef,
+  HistoryRepoContext,
+  HistoryReport,
+  HistoryRepositoryLink,
+  HistorySource,
+  HistorySourceReport,
+  HistoryStatus,
+} from './history.js';
+export {
   TODO_LIMIT,
   TODO_REASON_APPROVAL,
   TODO_REASON_INPUT,

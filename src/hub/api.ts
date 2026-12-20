@@ -14,6 +14,13 @@ import {
 import { buildUsageReport } from './usage-quota.js';
 import type { UsageQuotaReport } from './usage-quota.js';
 import {
+  buildHistoryReport,
+  readHistoryConversation,
+  type HistoryConversationDetail,
+  type HistoryReport,
+  type HistorySource,
+} from './history.js';
+import {
   pendingReminders,
   raiseReminders,
   raisedReminders,
@@ -349,6 +356,47 @@ async function route(request: ApiRequest, deps: ApiDeps): Promise<ApiResponse> {
       claudeConfigDir: deps.claudeConfigDir,
     });
     return { status: 200, body: report };
+  }
+
+  if (path === '/api/history') {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    // The history list is a read: it resolves the repository context, lists
+    // metadata and states, and never starts a session or sends a message.
+    const repo = optionalText(request.query.get('repo'));
+    const report: HistoryReport = buildHistoryReport({
+      store: deps.store,
+      repoPath: repo ?? deps.workspaces?.repoPath,
+      claudeConfigDir: deps.claudeConfigDir,
+      now: deps.now,
+    });
+    return { status: 200, body: report };
+  }
+
+  const historyMatch = /^\/api\/history\/([^/]+)\/([^/]+)$/.exec(path);
+  if (historyMatch) {
+    if (method !== 'GET') throw methodNotAllowed(method);
+    let source: string;
+    let conversationId: string;
+    try {
+      source = decodeURIComponent(historyMatch[1] ?? '');
+      conversationId = decodeURIComponent(historyMatch[2] ?? '');
+    } catch {
+      fail(ErrorCode.InvalidInput, 'the history path contains invalid percent-encoding', {});
+    }
+    if (source !== 'hub' && source !== 'claude-code') {
+      throw notFound('history source', source);
+    }
+    const repo = optionalText(request.query.get('repo'));
+    // Only the selected conversation is read for its message bodies; a
+    // record of another repository is reported as missing without content.
+    const detail: HistoryConversationDetail = readHistoryConversation({
+      store: deps.store,
+      source: source as HistorySource,
+      conversationId,
+      repoPath: repo ?? deps.workspaces?.repoPath,
+      claudeConfigDir: deps.claudeConfigDir,
+    });
+    return { status: 200, body: detail };
   }
 
   const match = /^\/api\/sessions\/([^/]+)(\/events|\/exit\/acknowledge|\/workspace\/open|\/workspace|\/start|\/prompt|\/stop)?$/.exec(

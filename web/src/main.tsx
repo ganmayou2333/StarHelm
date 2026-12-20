@@ -7,6 +7,7 @@ import { LEGACY_TODO_ROUTES, NAV_ITEMS, TODO_ROUTE } from './routes';
 import { ReminderWatcher } from './reminder-watcher';
 import { TodoCenter } from './views/todo-center';
 import { UsageQuotaBoard } from './views/usage-quota-board';
+import { HistoryView } from './views/history';
 import { SessionDetail } from './views/session-detail';
 import { SessionWall } from './views/session-wall';
 
@@ -214,6 +215,16 @@ function App() {
                 <UsageQuotaBoard
                   token={token}
                   unauthorized={state === 'unauthorized'}
+                />
+              }
+            />
+            <Route
+              path="/history"
+              element={
+                <HistoryView
+                  token={token}
+                  unauthorized={state === 'unauthorized'}
+                  defaultRepo={defaultRepo}
                 />
               }
             />
